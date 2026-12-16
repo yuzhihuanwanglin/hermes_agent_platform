@@ -18,6 +18,8 @@
 - 异步任务 Webhook 回调与 HMAC 签名
 - 租户隔离文件上传、下载和删除
 - 会话记忆与长期记忆管理
+- pgvector 语义检索、自动长期记忆提取、摘要压缩、90 天 TTL 和每 Agent 200 条上限
+- 记忆分页、检索、统计、去重合并和会话级清理
 - 最小化 React 运营后台
 
 ## 启动完整环境
@@ -50,6 +52,10 @@ uvicorn app.main:app --reload
 export OPENAI_API_KEY="..."
 export OPENAI_API_BASE="https://api.openai.com/v1"
 ```
+
+记忆模块默认使用 `text-embedding-3-small` 生成 1536 维向量。启用向量检索和自动提取需要配置兼容 OpenAI 的聊天与 Embeddings API；容器环境已使用 pgvector PostgreSQL 镜像并在迁移中启用扩展。可通过 `EMBEDDING_MODEL`、`MEMORY_AUTO_EXTRACT`、`MEMORY_TTL_DAYS` 和 `MEMORY_MAX_LONG_TERM_ENTRIES` 调整行为。
+
+记忆 API 支持 `GET /v1/memory?agent_id=...&q=...&offset=0&limit=50` 分页与语义检索、`GET /v1/memory/stats?agent_id=...` 统计、`DELETE /v1/memory/clear?agent_id=...&scope=session` 清理，以及 `DELETE /v1/memory/sessions/{session_id}?agent_id=...` 删除会话记忆。长期记忆过期项在访问时自动清理。
 
 创建租户需要管理员 Key：
 

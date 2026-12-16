@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import JSON, DateTime, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+from pgvector.sqlalchemy import Vector
 
 from app.database import Base
 
@@ -94,6 +95,7 @@ class MemorySession(Base):
     tenant_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     agent_id: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     external_session_id: Mapped[str] = mapped_column(String(128), index=True)
+    summary: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -108,4 +110,8 @@ class MemoryEntry(Base):
     scope: Mapped[str] = mapped_column(String(20), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    access_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

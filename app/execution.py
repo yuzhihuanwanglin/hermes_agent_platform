@@ -1,10 +1,18 @@
 from datetime import datetime
+import logging
+
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
+from app.memory import (
+    build_memory_context,
+    extract_long_term_memories,
+    save_conversation,
+)
 from app.models import Agent, Task
-from app.providers import chat_completion
-from app.memory import build_memory_context, save_conversation
+from app.providers import ModelProviderError, chat_completion
+
+logger = logging.getLogger(__name__)
 
 
 def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) -> bool:
@@ -25,6 +33,7 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
             agent_id=agent.id,
             memory_mode=agent.memory_mode,
             session_id=session_id,
+            query=prompt,
         )
         result = chat_completion(
             model=agent.model,
@@ -60,7 +69,15 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
                 prompt=prompt,
                 output=result["output"],
                 memory_mode=agent.memory_mode,
+                model=agent.model,
             )
+            if agent.memory_mode == "long_term":
+                try:
+                    extract_long_term_memories(
+                        db, task.tenant_id, agent.id, agent.model, prompt, result["output"]
+                    )
+                except (ModelProviderError, ValueError):
+                    logger.exception("Could not extract long-term memories for task %s", task.id)
         db.commit()
         return True
     return False

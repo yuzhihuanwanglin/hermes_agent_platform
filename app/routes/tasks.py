@@ -1,4 +1,5 @@
 from datetime import datetime
+import logging
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -7,14 +8,19 @@ from sqlalchemy.orm import Session
 from app.auth import get_tenant
 from app.database import get_db
 from app.execution import execute_task
+from app.memory import (
+    build_memory_context,
+    extract_long_term_memories,
+    save_conversation,
+)
 from app.models import Agent, Task
+from app.providers import ModelProviderError, chat_completion_stream
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
-from app.providers import chat_completion_stream
 from app.webhooks import validate_webhook_url
-from app.memory import build_memory_context, save_conversation
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
+logger = logging.getLogger(__name__)
 
 
 @router.post("/stream")
@@ -38,6 +44,7 @@ async def stream_task(
         agent_id=agent.id,
         memory_mode=agent.memory_mode,
         session_id=payload.session_id,
+        query=prompt,
     )
     output_chunks = []
 
@@ -60,7 +67,20 @@ async def stream_task(
             prompt=prompt,
             output="".join(output_chunks),
             memory_mode=agent.memory_mode,
+            model=agent.model,
         )
+        if agent.memory_mode == "long_term":
+            try:
+                extract_long_term_memories(
+                    db,
+                    tenant.id,
+                    agent.id,
+                    agent.model,
+                    prompt,
+                    "".join(output_chunks),
+                )
+            except (ModelProviderError, ValueError):
+                logger.exception("Could not extract long-term memories for agent %s", agent.id)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

@@ -62,7 +62,7 @@
 - [x] Compose 示例为每个 Agent 单独配置模型密钥环境变量；密钥轮换后需重建相应 OpenCode 服务。
 - [x] 默认固定 OpenCode 镜像版本为 `1.19.6`。
 - [x] 任务执行日志关联、重试尝试、耗时/成本字段和运行时容量告警已实现。
-- [ ] 配置 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并部署 008 迁移后，实测使用用户自有千问/DeepSeek Token 完成真实模型请求。当前自动化测试使用假凭证和 mock API，不会产生真实供应商调用。
+- [ ] 配置 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将数据库升级至当前迁移 head（`20261216_009`）后，实测使用用户自有千问/DeepSeek Token 完成真实模型请求。当前自动化测试使用假凭证和 mock API，不会产生真实供应商调用。
 
 ## 当前验证基线
 
@@ -70,7 +70,7 @@
 - 推理档位自动决策、未知模型回退、手动档位校验、任务结果元数据和 provider 参数映射测试通过。
 - `docker compose config` 与第二 Agent overlay 静态校验通过（使用临时验证值满足必填环境变量）；`npm --prefix web run build` 通过。
 - `python -m compileall -q app tests migrations` 通过；Alembic head 为 `20261216_009`。
-- 此前 PostgreSQL 环境已应用至 `20261216_007`；本次新增的 `20261216_008` 尚未在该环境应用。
+- 此前 PostgreSQL 环境已应用至 `20261216_007`；迁移 `20261216_008` 与 `20261216_009` 尚未在该环境应用。2026-12-16 本地复核时没有运行中的 Docker 容器，因此未执行数据库迁移。
 - Docker 端到端已验证 API→Celery Worker→本地 mock 的助理任务；OpenCode 容器认证、版本、工作区挂载和网络隔离已实测。
 - OpenCode 编程任务的真实模型推理、token SSE、文件差异与取消仍待可工作的模型端点完成端到端验收；本地 mock 流任务未观察到消息或 token，最终以 `SoftTimeLimitExceeded` 失败，真实供应商密钥未配置。
 - 本轮离线复核：OpenCode 客户端、异步任务入队、取消 API 和编程 SSE mock 测试共 7 项通过；它们不替代真实供应商端到端验收。

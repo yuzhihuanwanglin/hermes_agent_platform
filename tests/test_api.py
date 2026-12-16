@@ -341,7 +341,11 @@ def test_mixed_auto_route_runs_assistant_and_coding_subtasks(monkeypatch, tmp_pa
             json={
                 "agent_id": agent_id,
                 "input": {
-                    "prompt": "Explain HTTP caching and add a cache header to app.py"
+                    "prompt": (
+                        "Explain HTTP caching, add a cache header to app.py, "
+                        "explain the change, add a regression test to tests/test_tasks.py, "
+                        "and summarize the work"
+                    )
                 },
                 "route": "auto",
             },
@@ -358,27 +362,49 @@ def test_mixed_auto_route_runs_assistant_and_coding_subtasks(monkeypatch, tmp_pa
         assert [step["route"] for step in task.config_snapshot["execution_plan"]] == [
             "assistant",
             "coding",
+            "assistant",
+            "coding",
+            "assistant",
         ]
 
+        coding_outputs = iter(["Header added", "Regression test added"])
+        coding_changes = iter(["app.py", "tests/test_tasks.py"])
+
         def fake_coding_completion(**kwargs):
-            kwargs["on_text_delta"]("Code response")
+            output = next(coding_outputs)
+            changed_file = next(coding_changes)
+            kwargs["on_text_delta"](output)
             return {
-                "output": "Code response",
+                "output": output,
                 "model": "openai/gpt-4.1",
                 "usage": {},
                 "provider": "opencode",
-                "changes": [{"file": "app.py", "status": "modified"}],
+                "changes": [{"file": changed_file, "status": "modified"}],
                 "warnings": [],
             }
 
         with patch(
             "app.execution.chat_completion",
-            return_value={
-                "output": "Caching explained",
-                "model": "assistant-model",
-                "usage": {},
-                "provider": "assistant",
-            },
+            side_effect=[
+                {
+                    "output": "Caching explained",
+                    "model": "assistant-model",
+                    "usage": {},
+                    "provider": "assistant",
+                },
+                {
+                    "output": "The change adds a cache header.",
+                    "model": "assistant-model",
+                    "usage": {},
+                    "provider": "assistant",
+                },
+                {
+                    "output": "The header and regression test are complete.",
+                    "model": "assistant-model",
+                    "usage": {},
+                    "provider": "assistant",
+                },
+            ],
         ) as assistant_completion, patch(
             "app.execution.opencode_completion",
             side_effect=fake_coding_completion,
@@ -387,13 +413,25 @@ def test_mixed_auto_route_runs_assistant_and_coding_subtasks(monkeypatch, tmp_pa
         db.refresh(task)
         assert task.status == "succeeded"
         assert task.result["output"] == (
-            "Assistant response:\nCaching explained\n\nCoding result:\nCode response"
+            "Assistant response:\nCaching explained\n\n"
+            "Coding result:\nHeader added\n\n"
+            "Assistant response:\nThe change adds a cache header.\n\n"
+            "Coding result:\nRegression test added\n\n"
+            "Assistant response:\nThe header and regression test are complete."
         )
-        assert task.result["changes"] == [{"file": "app.py", "status": "modified"}]
+        assert task.result["changes"] == [
+            {"file": "app.py", "status": "modified"},
+            {"file": "tests/test_tasks.py", "status": "modified"},
+        ]
         assert task.result["metrics"]["attempt"] == 1
         assert task.result["metrics"]["duration_ms"] >= 0
-        assistant_completion.assert_called_once()
-        coding_completion.assert_called_once()
+        assert assistant_completion.call_count == 3
+        assert "Coding result:\nHeader added" in assistant_completion.call_args_list[1].kwargs["prompt"]
+        assert "Coding result:\nRegression test added" in assistant_completion.call_args_list[2].kwargs["prompt"]
+        coding_task_ids = [
+            call.kwargs["task_id"] for call in coding_completion.call_args_list
+        ]
+        assert len(set(coding_task_ids)) == 2
     finally:
         db.close()
 

@@ -11,6 +11,9 @@
 - Celery + Redis 异步任务队列
 - Alembic 数据库迁移
 - OpenAI-compatible 模型调用适配器
+- SSE 流式响应接口
+- 租户 API Key 哈希存储
+- 租户并发限额与工具目录
 - 最小化 React 运营后台
 
 ## 启动完整环境

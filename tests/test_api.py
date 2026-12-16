@@ -79,3 +79,66 @@ def test_async_task_is_queued_for_worker():
     assert task_response.status_code == 202
     assert task_response.json()["status"] == "queued"
     delay.assert_called_once_with(task_response.json()["id"])
+
+
+def test_tenant_cannot_access_another_tenant_agent():
+    first = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "First", "api_key": "first-api-key-123456"},
+    )
+    second = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Second", "api_key": "second-api-key-123456"},
+    )
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer first-api-key-123456"},
+        json={"name": "Private", "model": "gpt-4o-mini"},
+    )
+    agent_id = first_agent.json()["id"]
+
+    response = client.get(
+        f"/v1/agents/{agent_id}",
+        headers={"Authorization": "Bearer second-api-key-123456"},
+    )
+    assert response.status_code == 404
+
+
+def test_tenant_concurrency_limit_is_enforced():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Limited", "api_key": "limited-api-key-123456", "concurrency_limit": 1},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer limited-api-key-123456"},
+        json={"name": "Limited Agent", "model": "gpt-4o-mini"},
+    )
+    assert agent.status_code == 201
+
+    from app.database import SessionLocal
+    from app.models import Task
+    db = SessionLocal()
+    db.add(Task(
+        tenant_id=tenant.json()["id"],
+        agent_id=agent.json()["id"],
+        status="running",
+        mode="async",
+        input={"prompt": "Existing"},
+    ))
+    db.commit()
+    db.close()
+
+    response = client.post(
+        "/v1/tasks",
+        headers={"Authorization": "Bearer limited-api-key-123456"},
+        json={"agent_id": agent.json()["id"], "input": {"prompt": "Blocked"}, "mode": "async"},
+    )
+    assert response.status_code == 429

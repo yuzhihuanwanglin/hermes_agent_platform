@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
@@ -9,8 +10,38 @@ from app.execution import execute_task
 from app.models import Agent, Task
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
+from app.providers import chat_completion_stream
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
+
+
+@router.post("/stream")
+async def stream_task(
+    payload: TaskCreate,
+    db: Session = Depends(get_db),
+    authorization: str = Header(...),
+):
+    tenant = get_tenant(db, authorization)
+    agent = db.query(Agent).filter(
+        Agent.id == payload.agent_id,
+        Agent.tenant_id == tenant.id,
+        Agent.enabled.is_(True),
+    ).first()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Enabled Agent not found")
+    prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
+
+    async def event_stream():
+        async for chunk in chat_completion_stream(
+            model=agent.model,
+            prompt=prompt,
+            system_prompt=agent.system_prompt,
+            parameters=agent.model_parameters,
+        ):
+            yield f"data: {chunk}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @router.post("", response_model=TaskOut, status_code=202)
@@ -21,6 +52,12 @@ def create_task(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     tenant = get_tenant(db, authorization)
+    running = db.query(Task).filter(
+        Task.tenant_id == tenant.id,
+        Task.status.in_(("queued", "running")),
+    ).count()
+    if running >= tenant.concurrency_limit:
+        raise HTTPException(status_code=429, detail="Tenant concurrency limit exceeded")
     if idempotency_key:
         existing = db.query(Task).filter(Task.tenant_id == tenant.id, Task.idempotency_key == idempotency_key).first()
         if existing:

@@ -1,4 +1,5 @@
 from typing import Any
+from collections.abc import AsyncIterator
 
 import httpx
 
@@ -7,6 +8,56 @@ from app.config import settings
 
 class ModelProviderError(RuntimeError):
     pass
+
+
+async def chat_completion_stream(
+    model: str,
+    prompt: str,
+    system_prompt: str = "",
+    parameters: dict[str, Any] | None = None,
+) -> AsyncIterator[str]:
+    if not settings.openai_api_key:
+        raise ModelProviderError("OPENAI_API_KEY is not configured")
+    reserved_keys = {"model", "messages", "stream"}
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt or "You are a helpful assistant."},
+            {"role": "user", "content": prompt},
+        ],
+        "stream": True,
+        **{
+            key: value
+            for key, value in (parameters or {}).items()
+            if key not in reserved_keys
+        },
+    }
+    async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
+        async with client.stream(
+            "POST",
+            f"{settings.openai_api_base.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.openai_api_key}", "Content-Type": "application/json"},
+            json=payload,
+        ) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    import json
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                content = delta.get("content")
+                if content:
+                    yield content
 
 
 def chat_completion(

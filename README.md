@@ -57,7 +57,7 @@ export OPENAI_API_BASE="https://api.openai.com/v1"
 
 Docker Compose 中，`OPENAI_API_KEY` 供 Hermes 助理模型使用；OpenCode 运行时使用独立的 `OPENCODE_AGENT_DEFAULT_API_KEY`。不要把 Agent 运行时密钥复用到 Hermes 或其他 Agent。部署前还必须在 `.env` 设置非空的 `ADMIN_API_KEY` 和强随机 `OPENCODE_PASSWORD`。
 
-平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。每个租户也可通过 Agent API 为单个 Agent 选择 OpenAI、千问或 DeepSeek，并提交该 Agent 专属模型名和 API Token；Token 使用 Fernet 加密后保存。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。模型 Token 设置接口不返回明文 Token。
+平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。用户可在 Web 管理页面的“Agent 模型与 API Token”区域输入自己的租户 API Key，为单个 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并选择/填写模型 ID、设置该 Agent 专属 Token。也可直接调用下方 Agent API。Token 使用 Fernet 加密后保存；UI 不会在浏览器持久化或再次显示 Token。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。
 
 ```bash
 # 生成一次并安全保管 Fernet 密钥（不要提交到仓库）

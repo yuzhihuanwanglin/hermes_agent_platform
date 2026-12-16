@@ -32,7 +32,7 @@
 - [x] 返回 OpenCode 文件变更列表和补丁；差异不可用时在结果中明确返回 warning。
 - [x] 编程任务可传入受租户校验、大小受限的附件；Agent 系统提示和 Hermes 会话/长期记忆作为上下文传入，并保存完成后的对话。
 - [x] 请求支持 `route=auto|assistant|coding` 显式覆盖关键词分类。
-- [x] 平台管理员可通过环境变量配置默认聊天模型；Agent 租户可按 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并设置模型 ID 与自己的 API Token。
+- [x] 平台管理员可通过环境变量配置默认聊天模型；Agent 租户可在 API 和 Web 管理页面按 Agent 选择平台默认、OpenAI、千问或 DeepSeek，选择建议模型或输入自定义模型 ID，并设置自己的 API Token。
 - [x] Agent API Token 使用 Fernet 加密后保存；响应仅返回 Token 是否已配置。异步任务快照只保存加密后的凭证。
 - [x] OpenCode 客户端按 1.19.6 API 使用嵌套 `prompt` 输入并走 `prompt_async`；增量文本写入任务状态并通过 SSE token 事件发送。
 - [x] `route=auto` 支持将明确连接的混合请求拆分为最多 8 个顺序子任务，合并相邻同路由段并合并结果；后续子任务可参考前序结果。
@@ -67,7 +67,7 @@
 
 - `pytest -q`：57 项通过；覆盖 OpenCode 客户端/API mock、Agent 级服务商/模型选择、Token 加密与任务凭证快照、路由、混合多段执行、取消、SSE、附件、租户隔离和容量告警。
 - `docker compose config` 与第二 Agent overlay 静态校验通过；`npm --prefix web run build` 通过。
-- `python -m compileall -q app tests` 通过；Alembic head 为 `20261216_007`。
-- 已在 PostgreSQL 应用 Alembic 迁移，head 为 `20261216_007`。
+- `python -m compileall -q app tests migrations` 通过；Alembic head 为 `20261216_008`。
+- 此前 PostgreSQL 环境已应用至 `20261216_007`；本次新增的 `20261216_008` 尚未在该环境应用。
 - Docker 端到端已验证 API→Celery Worker→本地 mock 的助理任务；OpenCode 容器认证、版本、工作区挂载和网络隔离已实测。
 - OpenCode 编程任务的真实模型推理、token SSE、文件差异与取消仍待可工作的模型端点完成端到端验收；本地 mock 流任务未观察到消息或 token，最终以 `SoftTimeLimitExceeded` 失败，真实供应商密钥未配置。

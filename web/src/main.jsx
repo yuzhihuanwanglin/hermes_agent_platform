@@ -17,6 +17,17 @@ function App() {
   const [opencodeUrl, setOpencodeUrl] = useState("");
   const [runtimeState, setRuntimeState] = useState(null);
   const [runtimeMessage, setRuntimeMessage] = useState("");
+  const [tenantKey, setTenantKey] = useState("");
+  const [providerAgents, setProviderAgents] = useState([]);
+  const [providerAgentId, setProviderAgentId] = useState("");
+  const [providerOptions, setProviderOptions] = useState([]);
+  const [provider, setProvider] = useState("platform");
+  const [savedProvider, setSavedProvider] = useState("platform");
+  const [model, setModel] = useState("");
+  const [modelToken, setModelToken] = useState("");
+  const [modelTokenConfigured, setModelTokenConfigured] = useState(false);
+  const [providerLoading, setProviderLoading] = useState(false);
+  const [providerMessage, setProviderMessage] = useState("");
 
   async function load() {
     setError("");
@@ -41,6 +52,97 @@ function App() {
       const data = await response.json();
       setAgents(data);
       if (data.length && !selectedAgent) setSelectedAgent(data[0].id);
+    }
+  }
+
+  async function loadProviderAgentList(event) {
+    event.preventDefault();
+    setProviderMessage("");
+    try {
+      const [agentsResponse, optionsResponse] = await Promise.all([
+        fetch(`${api}/v1/agents`, {
+          headers: { Authorization: `Bearer ${tenantKey}` },
+        }),
+        fetch(`${api}/v1/agents/model-providers`),
+      ]);
+      const agentsData = await agentsResponse.json();
+      if (!agentsResponse.ok) {
+        setProviderAgents([]);
+        setProviderAgentId("");
+        setProviderMessage(agentsData.detail || "租户 API Key 无效，无法读取 Agent");
+        return;
+      }
+      const optionsData = await optionsResponse.json();
+      if (!optionsResponse.ok) {
+        setProviderMessage(optionsData.detail || "无法读取服务商和模型列表");
+        return;
+      }
+      setProviderAgents(agentsData);
+      setProviderOptions(optionsData.providers || []);
+      const nextAgentId = agentsData[0]?.id || "";
+      setProviderAgentId(nextAgentId);
+      if (nextAgentId) await loadModelProvider(nextAgentId, tenantKey);
+      else setProviderMessage("该租户还没有 Agent");
+    } catch (requestError) {
+      setProviderMessage(requestError.message || "读取 Agent 配置失败");
+    }
+  }
+
+  async function loadModelProvider(agentId, apiKey = tenantKey) {
+    if (!agentId || !apiKey) return;
+    setProviderMessage("");
+    setModelToken("");
+    setProviderLoading(true);
+    try {
+      const response = await fetch(`${api}/v1/agents/${agentId}/model-provider`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setProviderMessage(data.detail || "读取模型配置失败");
+        return;
+      }
+      setProvider(data.provider);
+      setSavedProvider(data.provider);
+      setModel(data.model);
+      setModelTokenConfigured(data.api_token_configured);
+    } catch (requestError) {
+      setProviderMessage(requestError.message || "读取模型配置失败");
+    } finally {
+      setProviderLoading(false);
+    }
+  }
+
+  async function saveModelProvider(event) {
+    event.preventDefault();
+    if (!providerAgentId) return;
+    setProviderMessage("");
+    const body = { provider, model: model.trim() };
+    if (provider !== "platform" && modelToken) body.api_token = modelToken;
+    try {
+      const response = await fetch(
+        `${api}/v1/agents/${providerAgentId}/model-provider`,
+        {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${tenantKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        setProviderMessage(data.detail || "保存模型配置失败");
+        return;
+      }
+      setSavedProvider(data.provider);
+      setModel(data.model);
+      setModelTokenConfigured(data.api_token_configured);
+      setModelToken("");
+      setProviderMessage("模型服务配置已保存");
+    } catch (requestError) {
+      setProviderMessage(requestError.message || "保存模型配置失败");
     }
   }
 
@@ -194,6 +296,93 @@ function App() {
           ))}
         </section>
       )}
+      <section style={{ marginTop: 32, border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
+        <h2>Agent 模型与 API Token</h2>
+        <p style={{ color: "#64748b" }}>
+          平台默认模型由管理员配置。也可以为每个 Agent 单独选择服务商、模型并设置 Token。
+          Token 仅在保存时发送，不会保存在浏览器或再次显示。
+        </p>
+        <form onSubmit={loadProviderAgentList} style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+          <input
+            type="password"
+            autoComplete="off"
+            value={tenantKey}
+            onChange={(event) => setTenantKey(event.target.value)}
+            placeholder="租户 API Key"
+            required
+            style={{ flex: 1, padding: 10 }}
+          />
+          <button type="submit" style={{ padding: "10px 18px" }}>读取我的 Agent</button>
+        </form>
+        {providerAgents.length > 0 && (
+          <form onSubmit={saveModelProvider}>
+            <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+              Agent
+              <select
+                value={providerAgentId}
+                onChange={async (event) => {
+                  setModelTokenConfigured(false);
+                  setModelToken("");
+                  const agentId = event.target.value;
+                  setProviderAgentId(agentId);
+                  await loadModelProvider(agentId);
+                }}
+              >
+                {providerAgents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>{agent.name}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+              模型服务商
+              <select
+                value={provider}
+                onChange={(event) => {
+                  setProvider(event.target.value);
+                  setModelToken("");
+                }}
+              >
+                {providerOptions.map((option) => (
+                  <option key={option.id} value={option.id}>{option.name}</option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+              模型
+              <input
+                list={`models-${provider}`}
+                value={model}
+                onChange={(event) => setModel(event.target.value)}
+                placeholder="例如 qwen-plus 或 deepseek-chat"
+                required
+              />
+              <datalist id={`models-${provider}`}>
+                {(providerOptions.find((option) => option.id === provider)?.models || []).map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+              <small style={{ color: "#64748b" }}>可选择建议项，也可以填写该服务商支持的其他模型 ID。</small>
+            </label>
+            {provider !== "platform" && (
+              <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+                API Token {modelTokenConfigured && savedProvider === provider ? "（已配置；留空则保留现有 Token）" : ""}
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={modelToken}
+                  onChange={(event) => setModelToken(event.target.value)}
+                  placeholder={modelTokenConfigured && savedProvider === provider ? "留空以保留当前 Token" : "输入此 Agent 专用 Token"}
+                  required={!modelTokenConfigured || savedProvider !== provider}
+                />
+              </label>
+            )}
+            <button type="submit" disabled={!providerAgentId || providerLoading}>
+              {providerLoading ? "读取中..." : "保存模型配置"}
+            </button>
+          </form>
+        )}
+        {providerMessage && <p role="status">{providerMessage}</p>}
+      </section>
       {runtimeAgents.length > 0 && (
         <section style={{ marginTop: 32, border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
           <h2>OpenCode 运行时</h2>

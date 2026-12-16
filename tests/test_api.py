@@ -83,6 +83,151 @@ def test_async_task_is_queued_for_worker():
     assert apply_async.call_args.kwargs["args"] == (task_response.json()["id"],)
 
 
+def test_coding_task_requires_registered_opencode_runtime(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Coding Tenant", "api_key": "coding-api-key-123456"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer coding-api-key-123456"},
+        json={"name": "Coding Agent"},
+    )
+    assert agent.status_code == 201
+
+    response = client.post(
+        "/v1/tasks",
+        headers={"Authorization": "Bearer coding-api-key-123456"},
+        json={
+            "agent_id": agent.json()["id"],
+            "input": {"prompt": "Fix the bug in app/routes/tasks.py"},
+        },
+    )
+    assert response.status_code == 409
+    assert "OpenCode runtime" in response.json()["detail"]
+
+
+def test_admin_can_assign_isolated_opencode_runtime(monkeypatch, tmp_path):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "opencode")
+    (tmp_path / "agent-one").mkdir()
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Runtime Tenant", "api_key": "runtime-api-key-123456"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer runtime-api-key-123456"},
+        json={"name": "Runtime Agent"},
+    )
+    agent_id = agent.json()["id"]
+
+    response = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-one", "opencode_url": "http://opencode:4096"},
+    )
+    assert response.status_code == 200
+    assert response.json()["workspace_path"] == "agent-one"
+    assert response.json()["coding_enabled"] is True
+
+    from app.database import SessionLocal
+    from app.models import Task
+
+    db = SessionLocal()
+    db.add(Task(
+        tenant_id=tenant.json()["id"],
+        agent_id=agent_id,
+        status="queued",
+        mode="async",
+        input={"prompt": "Queued coding task"},
+    ))
+    db.commit()
+    db.close()
+
+    blocked_reconfigure = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-one", "opencode_url": "http://opencode:4097"},
+    )
+    assert blocked_reconfigure.status_code == 409
+    blocked_remove = client.delete(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+    )
+    assert blocked_remove.status_code == 409
+
+    invalid_path = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "../outside", "opencode_url": "http://opencode:4096"},
+    )
+    assert invalid_path.status_code == 400
+
+    invalid_host = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-one", "opencode_url": "http://127.0.0.1:4096"},
+    )
+    assert invalid_host.status_code == 400
+
+
+def test_coding_task_is_queued_for_opencode(monkeypatch, tmp_path):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "opencode-two")
+    (tmp_path / "agent-two").mkdir()
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Coding Queue Tenant", "api_key": "coding-queue-key-123456"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer coding-queue-key-123456"},
+        json={"name": "Coding Queue Agent"},
+    )
+    assert agent.status_code == 201
+    agent_id = agent.json()["id"]
+    configured = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-two", "opencode_url": "http://opencode-two:4096"},
+    )
+    assert configured.status_code == 200
+
+    with patch("app.routes.tasks.execute_task_by_id.apply_async") as apply_async:
+        response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer coding-queue-key-123456"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "Fix the bug in app/routes/tasks.py"},
+                "mode": "sync",
+            },
+        )
+
+    assert response.status_code == 202
+    assert response.json()["mode"] == "async"
+    assert response.json()["status"] == "queued"
+    apply_async.assert_called_once()
+
+
 def test_tenant_cannot_access_another_tenant_agent():
     first = client.post(
         "/v1/admin/tenants",
@@ -185,6 +330,26 @@ def test_file_upload_download_and_tenant_isolation(tmp_path, monkeypatch):
     assert forbidden.status_code == 404
 
 
+def test_invalid_memory_mode_is_rejected():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory Validation", "api_key": "memory-validation-key-123"},
+    )
+    assert tenant.status_code == 201
+
+    response = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer memory-validation-key-123"},
+        json={
+            "name": "Invalid Memory Agent",
+            "model": "gpt-4o-mini",
+            "memory_mode": "invalid",
+        },
+    )
+    assert response.status_code == 422
+
+
 def test_long_term_memory_is_tenant_isolated():
     first = client.post(
         "/v1/admin/tenants",
@@ -234,3 +399,242 @@ def test_long_term_memory_is_tenant_isolated():
     )
     assert foreign.status_code == 200
     assert foreign.json()["data"] == []
+
+
+def test_memory_search_pagination_retention_and_clear(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "memory_max_long_term_entries", 2)
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory Lifecycle", "api_key": "memory-lifecycle-key-123"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+        json={"name": "Memory Lifecycle Agent", "memory_mode": "long_term"},
+    )
+    agent_id = agent.json()["id"]
+
+    first_memory_id = None
+    for content in (
+        "First distinct preference",
+        "First distinct preference",
+        "Second distinct preference",
+        "Third distinct preference",
+    ):
+        response = client.post(
+            "/v1/memory",
+            headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+            json={"agent_id": agent_id, "content": content},
+        )
+        assert response.status_code == 200
+        if first_memory_id is None:
+            first_memory_id = response.json()["id"]
+        elif content == "First distinct preference":
+            assert response.json()["id"] == first_memory_id
+
+    page = client.get(
+        f"/v1/memory?agent_id={agent_id}&q=Second&offset=0&limit=1",
+        headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+    )
+    assert page.status_code == 200
+    assert page.json()["total"] == 1
+    assert page.json()["data"][0]["content"] == "Second distinct preference"
+    assert page.json()["search_type"] == "text"
+
+    first_page = client.get(
+        f"/v1/memory?agent_id={agent_id}&offset=0&limit=1",
+        headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+    )
+    second_page = client.get(
+        f"/v1/memory?agent_id={agent_id}&offset=1&limit=1",
+        headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+    )
+    assert first_page.json()["total"] == 2
+    assert len(first_page.json()["data"]) == len(second_page.json()["data"]) == 1
+    assert first_page.json()["data"][0]["id"] != second_page.json()["data"][0]["id"]
+
+    stats = client.get(
+        f"/v1/memory/stats?agent_id={agent_id}",
+        headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+    )
+    assert stats.json()["long_term_entries"] == 2
+    assert stats.json()["long_term_limit"] == 2
+
+    cleared = client.delete(
+        f"/v1/memory/clear?agent_id={agent_id}&scope=long_term",
+        headers={"Authorization": "Bearer memory-lifecycle-key-123"},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["deleted_entries"] == 2
+
+
+def test_expired_long_term_memory_is_removed_on_access():
+    from datetime import datetime, timedelta
+
+    from app.database import SessionLocal
+    from app.models import MemoryEntry
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory Expiry", "api_key": "memory-expiry-key-123"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer memory-expiry-key-123"},
+        json={"name": "Expiry Agent"},
+    )
+    agent_id = agent.json()["id"]
+    created = client.post(
+        "/v1/memory",
+        headers={"Authorization": "Bearer memory-expiry-key-123"},
+        json={"agent_id": agent_id, "content": "Expired fact"},
+    )
+    db = SessionLocal()
+    try:
+        entry = db.query(MemoryEntry).filter(
+            MemoryEntry.id == created.json()["id"]
+        ).one()
+        entry.expires_at = datetime.utcnow() - timedelta(days=1)
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        f"/v1/memory?agent_id={agent_id}",
+        headers={"Authorization": "Bearer memory-expiry-key-123"},
+    )
+    assert response.status_code == 200
+    assert response.json()["total"] == 0
+
+
+def test_session_memory_can_be_deleted():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Session Cleanup", "api_key": "session-cleanup-key-123"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer session-cleanup-key-123"},
+        json={"name": "Session Cleanup Agent"},
+    )
+    agent_id = agent.json()["id"]
+    created = client.post(
+        "/v1/memory",
+        headers={"Authorization": "Bearer session-cleanup-key-123"},
+        json={
+            "agent_id": agent_id,
+            "content": "Temporary session fact",
+            "scope": "session",
+            "session_id": "cleanup-session",
+        },
+    )
+    assert created.status_code == 200
+
+    deleted = client.delete(
+        f"/v1/memory/sessions/cleanup-session?agent_id={agent_id}",
+        headers={"Authorization": "Bearer session-cleanup-key-123"},
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted_entries"] == 1
+    listed = client.get(
+        f"/v1/memory?agent_id={agent_id}&scope=session",
+        headers={"Authorization": "Bearer session-cleanup-key-123"},
+    )
+    assert listed.json()["total"] == 0
+
+
+def test_long_term_memory_is_extracted_after_task():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory Extraction", "api_key": "memory-extraction-key-123"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer memory-extraction-key-123"},
+        json={"name": "Extraction Agent", "memory_mode": "long_term"},
+    )
+    agent_id = agent.json()["id"]
+    task_result = {
+        "output": "I will keep that in mind.",
+        "model": "gpt-4o-mini",
+        "usage": {},
+        "provider": "openai-compatible",
+    }
+    extraction_result = {"output": '{"memories":["The user prefers concise answers"]}'}
+    with patch("app.execution.chat_completion", return_value=task_result), patch(
+        "app.memory.chat_completion", return_value=extraction_result
+    ), patch("app.memory._create_embedding", return_value=None):
+        response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer memory-extraction-key-123"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "Please keep answers short"},
+                "mode": "sync",
+            },
+        )
+    assert response.json()["status"] == "succeeded"
+    memories = client.get(
+        f"/v1/memory?agent_id={agent_id}&scope=long_term",
+        headers={"Authorization": "Bearer memory-extraction-key-123"},
+    )
+    assert memories.json()["total"] == 1
+    assert memories.json()["data"][0]["content"] == "The user prefers concise answers"
+
+
+def test_session_memory_is_summarized_and_rotated():
+    from app.database import SessionLocal
+    from app.memory import compact_session_memory
+    from app.models import MemoryEntry, MemorySession
+
+    db = SessionLocal()
+    session = MemorySession(
+        tenant_id="summary-test-tenant",
+        agent_id="summary-test-agent",
+        external_session_id="summary-test-session",
+    )
+    db.add(session)
+    db.commit()
+    db.refresh(session)
+    db.add_all([
+        MemoryEntry(
+            tenant_id=session.tenant_id,
+            agent_id=session.agent_id,
+            memory_session_id=session.id,
+            scope="session",
+            role="user" if index % 2 == 0 else "assistant",
+            content=f"Conversation message {index}",
+        )
+        for index in range(42)
+    ])
+    db.commit()
+
+    try:
+        with patch(
+            "app.memory.chat_completion",
+            return_value={"output": "Important preference summary"},
+        ):
+            compact_session_memory(db, session, "test-model")
+        remaining = db.query(MemoryEntry).filter(
+            MemoryEntry.memory_session_id == session.id
+        ).count()
+        db.refresh(session)
+        assert remaining == 20
+        assert session.summary == "Important preference summary"
+    finally:
+        db.query(MemoryEntry).filter(
+            MemoryEntry.memory_session_id == session.id
+        ).delete(synchronize_session=False)
+        db.delete(session)
+        db.commit()
+        db.close()

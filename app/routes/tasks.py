@@ -1,20 +1,47 @@
+import asyncio
 from datetime import datetime
+import logging
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
+from app.config import settings
 from app.database import get_db
 from app.execution import execute_task
+from app.memory import (
+    build_memory_context,
+    extract_long_term_memories,
+    save_conversation,
+)
 from app.models import Agent, Task
+from app.opencode import opencode_completion
+from app.providers import ModelProviderError, chat_completion_stream
+from app.routing import classify_task
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
-from app.providers import chat_completion_stream
 from app.webhooks import validate_webhook_url
-from app.memory import build_memory_context, save_conversation
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
+logger = logging.getLogger(__name__)
+
+
+def _validate_coding_runtime(agent: Agent) -> None:
+    if not agent.coding_workspace or not agent.opencode_base_url:
+        raise HTTPException(
+            status_code=409,
+            detail="This coding task requires an admin-registered OpenCode runtime for the Agent",
+        )
+    if not settings.opencode_password:
+        raise HTTPException(status_code=503, detail="OpenCode authentication is not configured")
+
+
+def _sse_text(output: str):
+    for line in output.splitlines():
+        yield f"data: {line}\n"
+    yield "\n"
 
 
 @router.post("/stream")
@@ -32,12 +59,33 @@ async def stream_task(
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
+    route = classify_task(prompt)
+    if route == "coding":
+        _validate_coding_runtime(agent)
+
+        async def coding_event_stream():
+            result = await asyncio.to_thread(
+                opencode_completion,
+                tenant.id,
+                agent.id,
+                payload.session_id or "default",
+                uuid4().hex,
+                prompt,
+                agent.opencode_base_url,
+            )
+            for event in _sse_text(str(result["output"])):
+                yield event
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(coding_event_stream(), media_type="text/event-stream")
+
     memory_session_id, memory_context = build_memory_context(
         db=db,
         tenant_id=tenant.id,
         agent_id=agent.id,
         memory_mode=agent.memory_mode,
         session_id=payload.session_id,
+        query=prompt,
     )
     output_chunks = []
 
@@ -60,7 +108,20 @@ async def stream_task(
             prompt=prompt,
             output="".join(output_chunks),
             memory_mode=agent.memory_mode,
+            model=agent.model,
         )
+        if agent.memory_mode == "long_term":
+            try:
+                extract_long_term_memories(
+                    db,
+                    tenant.id,
+                    agent.id,
+                    agent.model,
+                    prompt,
+                    "".join(output_chunks),
+                )
+            except (ModelProviderError, ValueError):
+                logger.exception("Could not extract long-term memories for agent %s", agent.id)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -86,15 +147,25 @@ def create_task(
         if existing:
             return existing
 
-    agent = db.query(Agent).filter(Agent.id == payload.agent_id, Agent.tenant_id == tenant.id, Agent.enabled.is_(True)).first()
+    agent = db.query(Agent).filter(
+        Agent.id == payload.agent_id,
+        Agent.tenant_id == tenant.id,
+        Agent.enabled.is_(True),
+    ).with_for_update().first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
+    prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
+    route = classify_task(prompt)
+    backend = "opencode" if route == "coding" else "hermes"
+    if backend == "opencode":
+        _validate_coding_runtime(agent)
+    execution_mode = "async" if backend == "opencode" else payload.mode
 
     task = Task(
         tenant_id=tenant.id,
         agent_id=agent.id,
         idempotency_key=idempotency_key,
-        mode=payload.mode,
+        mode=execution_mode,
         priority=payload.priority,
         webhook_url=payload.webhook_url,
         webhook_secret=payload.webhook_secret,
@@ -108,13 +179,16 @@ def create_task(
             "model_parameters": agent.model_parameters,
             "tools": agent.tools,
             "memory_mode": agent.memory_mode,
+            "execution_backend": backend,
+            "coding_workspace": agent.coding_workspace if backend == "opencode" else None,
+            "opencode_base_url": agent.opencode_base_url if backend == "opencode" else None,
         },
     )
     db.add(task)
     db.commit()
     db.refresh(task)
 
-    if payload.mode == "async":
+    if execution_mode == "async":
         celery_priority = max(0, min(9, (100 - payload.priority) // 10))
         execute_task_by_id.apply_async(
             args=(task.id,),

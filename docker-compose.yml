@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_DB: hermes
       POSTGRES_USER: hermes
@@ -44,6 +44,15 @@ services:
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
+      MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
+      MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
+      OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_WORKSPACE_ROOT: /workspace
+      OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
@@ -61,6 +70,7 @@ services:
         condition: service_completed_successfully
     volumes:
       - file_storage:/data/files
+      - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:ro
 
   worker:
     build: .
@@ -70,6 +80,13 @@ services:
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
+      MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
+      MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
+      OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
@@ -86,7 +103,25 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      opencode:
+        condition: service_started
+
+  opencode:
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:latest}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+    expose:
+      - "4096"
+    volumes:
+      - ${OPENCODE_AGENT_WORKSPACE_HOST_PATH:-./workspaces/default}:/workspace:rw
+      - opencode_data:/root/.local/share/opencode
+      - opencode_config:/root/.config/opencode
 
 volumes:
   postgres_data:
   file_storage:
+  opencode_data:
+  opencode_config:

@@ -121,3 +121,38 @@ def chat_completion(
         "usage": usage,
         "provider": "openai-compatible",
     }
+
+
+def create_embedding(text: str) -> list[float]:
+    if not settings.openai_api_key:
+        raise ModelProviderError("OPENAI_API_KEY is not configured")
+    try:
+        response = httpx.post(
+            f"{settings.openai_api_base.rstrip('/')}/embeddings",
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={"model": settings.embedding_model, "input": text},
+            timeout=settings.model_request_timeout_seconds,
+        )
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise ModelProviderError(
+            f"Embedding provider returned HTTP {exc.response.status_code}: "
+            f"{exc.response.text[:500]}"
+        ) from exc
+    except httpx.TimeoutException as exc:
+        raise ModelProviderError("Embedding provider request timed out") from exc
+    except httpx.RequestError as exc:
+        raise ModelProviderError(f"Embedding provider request failed: {exc}") from exc
+
+    data = response.json().get("data") or []
+    embedding = data[0].get("embedding") if data else None
+    if (
+        not isinstance(embedding, list)
+        or len(embedding) != 1536
+        or any(not isinstance(value, (int, float)) for value in embedding)
+    ):
+        raise ModelProviderError("Embedding provider returned an invalid 1536-dimensional vector")
+    return [float(value) for value in embedding]

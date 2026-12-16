@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -9,6 +10,15 @@ class Settings(BaseSettings):
     admin_api_key: str = "change-me"
     openai_api_base: str = "https://api.openai.com/v1"
     openai_api_key: str | None = None
+    embedding_model: str = "text-embedding-3-small"
+    memory_auto_extract: bool = True
+    memory_ttl_days: int = Field(default=90, ge=1)
+    memory_max_long_term_entries: int = Field(default=200, ge=1)
+    opencode_password: str | None = None
+    opencode_model: str = "openai/gpt-4.1"
+    opencode_timeout_seconds: int = Field(default=270, ge=1)
+    opencode_workspace_root: str = "./workspaces"
+    opencode_runtime_hosts: str = "opencode"
     model_request_timeout_seconds: float = 60
     task_max_runtime_seconds: int = 300
     task_retry_limit: int = 3

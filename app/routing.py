@@ -1,0 +1,35 @@
+import re
+
+
+_CODE_ACTION = re.compile(
+    r"\b(?:implement|write\s+code|generate\s+code|debug|fix|refactor|review|"
+    r"build|compile|migrate|add|modify|update|remove|optimize|"
+    r"run\s+(?:the\s+)?(?:tests?|pytest|unittest|build|compile))\b|"
+    r"编写|写代码|生成代码|实现|修复|调试|重构|审查|修改|新增|添加|迁移|编译|优化|运行",
+    re.IGNORECASE,
+)
+_CODE_CONTEXT = re.compile(
+    r"\b(?:code|script|source|repository|repo|function|class|module|api|endpoint|"
+    r"database|schema|migration|bug|stack\s*trace|traceback|exception|compiler|"
+    r"package|dependency|javascript|typescript|python|rust|golang|java|sql|html|"
+    r"css|react|fastapi|docker|pytest|unittest|tests?|pull\s+request)\b|"
+    r"代码|脚本|程序|仓库|项目|函数|类|模块|接口|数据库|迁移|缺陷|错误|异常|堆栈|"
+    r"编译|依赖|测试|前端|后端|组件|接口|部署",
+    re.IGNORECASE,
+)
+_CODE_FILE_OR_TRACE = re.compile(
+    r"```|(?:^|\s)[\w./-]+\.(?:py|pyi|js|jsx|ts|tsx|go|rs|java|kt|c|cc|cpp|h|hpp|"
+    r"cs|rb|php|sql|html|css|json|ya?ml)(?:[:#]\d+)?\b|"
+    r"traceback \(most recent call last\)|\bat line \d+\b",
+    re.IGNORECASE,
+)
+
+
+def classify_task(prompt: str) -> str:
+    """Route implementation/debugging requests to OpenCode, and other requests to Hermes."""
+    normalized = prompt.strip()
+    if _CODE_FILE_OR_TRACE.search(normalized):
+        return "coding"
+    if _CODE_ACTION.search(normalized) and _CODE_CONTEXT.search(normalized):
+        return "coding"
+    return "assistant"

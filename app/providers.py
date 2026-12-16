@@ -15,16 +15,16 @@ async def chat_completion_stream(
     prompt: str,
     system_prompt: str = "",
     parameters: dict[str, Any] | None = None,
+    context: list[dict[str, str]] | None = None,
 ) -> AsyncIterator[str]:
     if not settings.openai_api_key:
         raise ModelProviderError("OPENAI_API_KEY is not configured")
     reserved_keys = {"model", "messages", "stream"}
     payload = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt or "You are a helpful assistant."},
-            {"role": "user", "content": prompt},
-        ],
+        "messages": [{"role": "system", "content": system_prompt or "You are a helpful assistant."}]
+        + list(context or [])
+        + [{"role": "user", "content": prompt}],
         "stream": True,
         **{
             key: value
@@ -65,6 +65,7 @@ def chat_completion(
     prompt: str,
     system_prompt: str = "",
     parameters: dict[str, Any] | None = None,
+    context: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     if not settings.openai_api_key:
         raise ModelProviderError("OPENAI_API_KEY is not configured")
@@ -77,10 +78,9 @@ def chat_completion(
     }
     payload: dict[str, Any] = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt or "You are a helpful assistant."},
-            {"role": "user", "content": prompt},
-        ],
+        "messages": [{"role": "system", "content": system_prompt or "You are a helpful assistant."}]
+        + list(context or [])
+        + [{"role": "user", "content": prompt}],
         **extra_parameters,
     }
 

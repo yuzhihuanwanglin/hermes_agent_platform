@@ -183,3 +183,54 @@ def test_file_upload_download_and_tenant_isolation(tmp_path, monkeypatch):
         headers={"Authorization": "Bearer file-second-api-key-123"},
     )
     assert forbidden.status_code == 404
+
+
+def test_long_term_memory_is_tenant_isolated():
+    first = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory First", "api_key": "memory-first-api-key-123"},
+    )
+    second = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory Second", "api_key": "memory-second-api-key-123"},
+    )
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer memory-first-api-key-123"},
+        json={
+            "name": "Memory Agent",
+            "model": "gpt-4o-mini",
+            "memory_mode": "long_term",
+        },
+    )
+    assert agent.status_code == 201
+
+    created = client.post(
+        "/v1/memory",
+        headers={"Authorization": "Bearer memory-first-api-key-123"},
+        json={
+            "agent_id": agent.json()["id"],
+            "content": "The customer prefers concise answers",
+            "scope": "long_term",
+        },
+    )
+    assert created.status_code == 200
+
+    own = client.get(
+        f"/v1/memory?agent_id={agent.json()['id']}",
+        headers={"Authorization": "Bearer memory-first-api-key-123"},
+    )
+    assert own.status_code == 200
+    assert len(own.json()["data"]) == 1
+
+    foreign = client.get(
+        f"/v1/memory?agent_id={agent.json()['id']}",
+        headers={"Authorization": "Bearer memory-second-api-key-123"},
+    )
+    assert foreign.status_code == 200
+    assert foreign.json()["data"] == []

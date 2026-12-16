@@ -25,11 +25,12 @@ def test_chat_completion_calls_openai_compatible_api(monkeypatch):
             prompt="Say hello",
             system_prompt="Be concise",
             parameters={"temperature": 0.2, "model": "override", "messages": []},
+            context=[{"role": "assistant", "content": "Remember this"}],
         )
 
     assert result["output"] == "Hello from model"
     assert result["usage"]["total_tokens"] == 7
     payload = post.call_args.kwargs["json"]
     assert payload["model"] == "test-model"
-    assert payload["messages"][1]["content"] == "Say hello"
+    assert payload["messages"][-1]["content"] == "Say hello"
     assert payload["temperature"] == 0.2

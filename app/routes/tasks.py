@@ -12,6 +12,7 @@ from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.providers import chat_completion_stream
 from app.webhooks import validate_webhook_url
+from app.memory import build_memory_context, save_conversation
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 
@@ -31,6 +32,14 @@ async def stream_task(
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
+    memory_session_id, memory_context = build_memory_context(
+        db=db,
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        memory_mode=agent.memory_mode,
+        session_id=payload.session_id,
+    )
+    output_chunks = []
 
     async def event_stream():
         async for chunk in chat_completion_stream(
@@ -38,9 +47,20 @@ async def stream_task(
             prompt=prompt,
             system_prompt=agent.system_prompt,
             parameters=agent.model_parameters,
+            context=memory_context,
         ):
+            output_chunks.append(chunk)
             yield f"data: {chunk}\n\n"
         yield "data: [DONE]\n\n"
+        save_conversation(
+            db=db,
+            tenant_id=tenant.id,
+            agent_id=agent.id,
+            memory_session_id=memory_session_id,
+            prompt=prompt,
+            output="".join(output_chunks),
+            memory_mode=agent.memory_mode,
+        )
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -81,6 +101,7 @@ def create_task(
         input={
             **payload.input,
             "file_ids": payload.file_ids,
+            "session_id": payload.session_id,
         },
         config_snapshot={
             "model": agent.model,

@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.models import Agent, Task
 from app.providers import chat_completion
+from app.memory import build_memory_context, save_conversation
 
 
 def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) -> bool:
@@ -17,11 +18,20 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
 
     try:
         prompt = str(task.input.get("prompt") or task.input.get("message") or "")
+        session_id = str(task.input.get("session_id") or "") or None
+        memory_session_id, context = build_memory_context(
+            db=db,
+            tenant_id=task.tenant_id,
+            agent_id=agent.id,
+            memory_mode=agent.memory_mode,
+            session_id=session_id,
+        )
         result = chat_completion(
             model=agent.model,
             prompt=prompt,
             system_prompt=agent.system_prompt,
             parameters=agent.model_parameters,
+            context=context,
         )
         task.progress = 100
         task.status = "succeeded"
@@ -41,6 +51,16 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
         if re_raise:
             raise
     else:
+        if agent.memory_mode != "none":
+            save_conversation(
+                db=db,
+                tenant_id=task.tenant_id,
+                agent_id=agent.id,
+                memory_session_id=memory_session_id,
+                prompt=prompt,
+                output=result["output"],
+                memory_mode=agent.memory_mode,
+            )
         db.commit()
         return True
     return False

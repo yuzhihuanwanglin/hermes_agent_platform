@@ -83,6 +83,151 @@ def test_async_task_is_queued_for_worker():
     assert apply_async.call_args.kwargs["args"] == (task_response.json()["id"],)
 
 
+def test_coding_task_requires_registered_opencode_runtime(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Coding Tenant", "api_key": "coding-api-key-123456"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer coding-api-key-123456"},
+        json={"name": "Coding Agent"},
+    )
+    assert agent.status_code == 201
+
+    response = client.post(
+        "/v1/tasks",
+        headers={"Authorization": "Bearer coding-api-key-123456"},
+        json={
+            "agent_id": agent.json()["id"],
+            "input": {"prompt": "Fix the bug in app/routes/tasks.py"},
+        },
+    )
+    assert response.status_code == 409
+    assert "OpenCode runtime" in response.json()["detail"]
+
+
+def test_admin_can_assign_isolated_opencode_runtime(monkeypatch, tmp_path):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "opencode")
+    (tmp_path / "agent-one").mkdir()
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Runtime Tenant", "api_key": "runtime-api-key-123456"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer runtime-api-key-123456"},
+        json={"name": "Runtime Agent"},
+    )
+    agent_id = agent.json()["id"]
+
+    response = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-one", "opencode_url": "http://opencode:4096"},
+    )
+    assert response.status_code == 200
+    assert response.json()["workspace_path"] == "agent-one"
+    assert response.json()["coding_enabled"] is True
+
+    from app.database import SessionLocal
+    from app.models import Task
+
+    db = SessionLocal()
+    db.add(Task(
+        tenant_id=tenant.json()["id"],
+        agent_id=agent_id,
+        status="queued",
+        mode="async",
+        input={"prompt": "Queued coding task"},
+    ))
+    db.commit()
+    db.close()
+
+    blocked_reconfigure = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-one", "opencode_url": "http://opencode:4097"},
+    )
+    assert blocked_reconfigure.status_code == 409
+    blocked_remove = client.delete(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+    )
+    assert blocked_remove.status_code == 409
+
+    invalid_path = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "../outside", "opencode_url": "http://opencode:4096"},
+    )
+    assert invalid_path.status_code == 400
+
+    invalid_host = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-one", "opencode_url": "http://127.0.0.1:4096"},
+    )
+    assert invalid_host.status_code == 400
+
+
+def test_coding_task_is_queued_for_opencode(monkeypatch, tmp_path):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "opencode-two")
+    (tmp_path / "agent-two").mkdir()
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Coding Queue Tenant", "api_key": "coding-queue-key-123456"},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer coding-queue-key-123456"},
+        json={"name": "Coding Queue Agent"},
+    )
+    assert agent.status_code == 201
+    agent_id = agent.json()["id"]
+    configured = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "agent-two", "opencode_url": "http://opencode-two:4096"},
+    )
+    assert configured.status_code == 200
+
+    with patch("app.routes.tasks.execute_task_by_id.apply_async") as apply_async:
+        response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer coding-queue-key-123456"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "Fix the bug in app/routes/tasks.py"},
+                "mode": "sync",
+            },
+        )
+
+    assert response.status_code == 202
+    assert response.json()["mode"] == "async"
+    assert response.json()["status"] == "queued"
+    apply_async.assert_called_once()
+
+
 def test_tenant_cannot_access_another_tenant_agent():
     first = client.post(
         "/v1/admin/tenants",

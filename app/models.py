@@ -36,6 +36,8 @@ class Agent(Base):
     model_parameters: Mapped[dict] = mapped_column(JSON, default=dict)
     tools: Mapped[list] = mapped_column(JSON, default=list)
     memory_mode: Mapped[str] = mapped_column(String(30), default="session")
+    coding_workspace: Mapped[str | None] = mapped_column(String(1024))
+    opencode_base_url: Mapped[str | None] = mapped_column(String(2048), unique=True, index=True)
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

@@ -10,6 +10,7 @@ from app.memory import (
     save_conversation,
 )
 from app.models import Agent, Task
+from app.opencode import opencode_completion
 from app.providers import ModelProviderError, chat_completion
 
 logger = logging.getLogger(__name__)
@@ -26,22 +27,43 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
 
     try:
         prompt = str(task.input.get("prompt") or task.input.get("message") or "")
-        session_id = str(task.input.get("session_id") or "") or None
-        memory_session_id, context = build_memory_context(
-            db=db,
-            tenant_id=task.tenant_id,
-            agent_id=agent.id,
-            memory_mode=agent.memory_mode,
-            session_id=session_id,
-            query=prompt,
-        )
-        result = chat_completion(
-            model=agent.model,
-            prompt=prompt,
-            system_prompt=agent.system_prompt,
-            parameters=agent.model_parameters,
-            context=context,
-        )
+        backend = task.config_snapshot.get("execution_backend", "hermes")
+        memory_session_id = None
+        if backend == "opencode":
+            base_url = task.config_snapshot.get("opencode_base_url")
+            if not base_url:
+                raise ValueError("OpenCode runtime is not configured for this task")
+            if (
+                base_url != agent.opencode_base_url
+                or task.config_snapshot.get("coding_workspace") != agent.coding_workspace
+            ):
+                raise ValueError("OpenCode runtime configuration changed after the task was queued")
+            result = opencode_completion(
+                tenant_id=task.tenant_id,
+                agent_id=agent.id,
+                external_session_id=str(task.input.get("session_id") or "default"),
+                task_id=task.id,
+                prompt=prompt,
+                opencode_base_url=base_url,
+            )
+        elif backend == "hermes":
+            memory_session_id, context = build_memory_context(
+                db=db,
+                tenant_id=task.tenant_id,
+                agent_id=agent.id,
+                memory_mode=agent.memory_mode,
+                session_id=str(task.input.get("session_id") or "") or None,
+                query=prompt,
+            )
+            result = chat_completion(
+                model=agent.model,
+                prompt=prompt,
+                system_prompt=agent.system_prompt,
+                parameters=agent.model_parameters,
+                context=context,
+            )
+        else:
+            raise ValueError(f"Unknown task execution backend: {backend}")
         task.progress = 100
         task.status = "succeeded"
         task.result = {
@@ -49,6 +71,7 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
             "model": result["model"],
             "usage": result["usage"],
             "provider": result["provider"],
+            "execution_backend": backend,
             "memory_mode": agent.memory_mode,
         }
         task.completed_at = datetime.utcnow()
@@ -60,7 +83,8 @@ def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) 
         if re_raise:
             raise
     else:
-        if agent.memory_mode != "none":
+        backend = task.config_snapshot.get("execution_backend", "hermes")
+        if backend == "hermes" and agent.memory_mode != "none":
             save_conversation(
                 db=db,
                 tenant_id=task.tenant_id,

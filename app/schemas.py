@@ -37,6 +37,11 @@ class AgentUpdate(BaseModel):
     enabled: bool | None = None
 
 
+class AgentCodingRuntimeUpdate(BaseModel):
+    workspace_path: str = Field(min_length=1, max_length=1024)
+    opencode_url: str = Field(min_length=1, max_length=2048)
+
+
 class AgentOut(AgentCreate):
     id: str
     tenant_id: str

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from celery import Celery
 
 from app.config import settings
@@ -13,10 +15,12 @@ celery_app.conf.update(
     task_acks_late=True,
     worker_prefetch_multiplier=1,
     task_reject_on_worker_lost=True,
+    task_soft_time_limit=settings.task_max_runtime_seconds,
+    task_time_limit=settings.task_max_runtime_seconds + 30,
 )
 
 
-@celery_app.task(name="tasks.execute", bind=True, max_retries=3)
+@celery_app.task(name="tasks.execute", bind=True, max_retries=settings.task_retry_limit)
 def execute_task_by_id(self, task_id: str) -> None:
     from app.database import SessionLocal
     from app.execution import execute_task
@@ -35,6 +39,20 @@ def execute_task_by_id(self, task_id: str) -> None:
             task.error = "Agent not found"
             db.commit()
             return
-        execute_task(db, task, agent)
+        try:
+            execute_task(db, task, agent, re_raise=True)
+        except Exception as exc:
+            db.refresh(task)
+            if task.status == "cancelled":
+                return
+            if self.request.retries < settings.task_retry_limit:
+                raise self.retry(
+                    exc=exc,
+                    countdown=settings.task_retry_backoff_seconds * (2 ** self.request.retries),
+                )
+            task.status = "failed"
+            task.error = str(exc)
+            task.completed_at = datetime.utcnow()
+            db.commit()
     finally:
         db.close()

@@ -86,7 +86,12 @@ def create_task(
     db.refresh(task)
 
     if payload.mode == "async":
-        execute_task_by_id.delay(task.id)
+        celery_priority = max(0, min(9, (100 - payload.priority) // 10))
+        execute_task_by_id.apply_async(
+            args=(task.id,),
+            task_id=task.id,
+            priority=celery_priority,
+        )
         return task
 
     execute_task(db, task, agent)

@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     openai_api_base: str = "https://api.openai.com/v1"
     openai_api_key: str | None = None
     model_request_timeout_seconds: float = 60
+    task_max_runtime_seconds: int = 300
+    task_retry_limit: int = 3
+    task_retry_backoff_seconds: int = 5
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

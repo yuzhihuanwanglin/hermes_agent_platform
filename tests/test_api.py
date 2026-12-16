@@ -69,7 +69,7 @@ def test_async_task_is_queued_for_worker():
     )
     assert agent_response.status_code == 201
 
-    with patch("app.routes.tasks.execute_task_by_id.delay") as delay:
+    with patch("app.routes.tasks.execute_task_by_id.apply_async") as apply_async:
         task_response = client.post(
             "/v1/tasks",
             headers={"Authorization": "Bearer async-api-key-123456"},
@@ -78,7 +78,8 @@ def test_async_task_is_queued_for_worker():
 
     assert task_response.status_code == 202
     assert task_response.json()["status"] == "queued"
-    delay.assert_called_once_with(task_response.json()["id"])
+    apply_async.assert_called_once()
+    assert apply_async.call_args.kwargs["args"] == (task_response.json()["id"],)
 
 
 def test_tenant_cannot_access_another_tenant_agent():

@@ -6,10 +6,10 @@ from app.models import Agent, Task
 from app.providers import chat_completion
 
 
-def execute_task(db: Session, task: Task, agent: Agent) -> None:
+def execute_task(db: Session, task: Task, agent: Agent, re_raise: bool = False) -> bool:
     db.refresh(task)
     if task.status == "cancelled":
-        return
+        return False
     task.status = "running"
     task.started_at = datetime.utcnow()
     task.progress = 10
@@ -37,7 +37,13 @@ def execute_task(db: Session, task: Task, agent: Agent) -> None:
         task.status = "failed"
         task.error = str(exc)
         task.completed_at = datetime.utcnow()
-    db.commit()
+        db.commit()
+        if re_raise:
+            raise
+    else:
+        db.commit()
+        return True
+    return False
 
 
 def execute_task_by_id(task_id: str) -> None:

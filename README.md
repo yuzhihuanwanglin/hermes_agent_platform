@@ -57,7 +57,7 @@ export OPENAI_API_BASE="https://api.openai.com/v1"
 
 Docker Compose 中，`OPENAI_API_KEY` 供 Hermes 助理模型使用；OpenCode 运行时使用独立的 `OPENCODE_AGENT_DEFAULT_API_KEY`。不要把 Agent 运行时密钥复用到 Hermes 或其他 Agent。部署前还必须在 `.env` 设置非空的 `ADMIN_API_KEY` 和强随机 `OPENCODE_PASSWORD`。
 
-平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。用户可在 Web 管理页面的“Agent 模型与 API Token”区域输入自己的租户 API Key，为单个 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并选择/填写模型 ID、设置该 Agent 专属 Token。也可直接调用下方 Agent API。Token 使用 Fernet 加密后保存；UI 不会在浏览器持久化或再次显示 Token。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。
+平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。用户可在 Web 管理页面的“Agent 模型与 API Token”区域输入自己的租户 API Key，为单个 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并选择/填写模型 ID、设置该 Agent 专属 Token。每个 Agent 还可选择 `standard`、`high`、`max` 或 `auto` 推理档位；`auto` 不会切换模型，而是针对已选模型选择推理强度。`standard` 使用模型默认行为；架构/根因/跨模块等复杂信号或至少 1800 字符选 `max`，分析/比较/规划信号或至少 500 字符选 `high`，其余选 `standard`。只有已识别支持 `reasoning_effort` 的模型才会收到 `high`/`max` 参数；自动模式遇到未确认支持的模型会回退到 `standard`，手动选择则明确报错。任务请求可用 `model_tier` 覆盖 Agent 默认值。该档位只用于 Hermes 助理调用（包括混合任务中的助理步骤），不影响 OpenCode 编程任务。也可直接调用下方 Agent API。Token 使用 Fernet 加密后保存；UI 不会在浏览器持久化或再次显示 Token。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。
 
 ```bash
 # 生成一次并安全保管 Fernet 密钥（不要提交到仓库）
@@ -67,7 +67,7 @@ python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 curl -X PUT http://localhost:8000/v1/agents/<agent-id>/model-provider \
   -H "Authorization: Bearer <tenant-api-key>" \
   -H "Content-Type: application/json" \
-  -d '{"provider":"qwen","model":"qwen-plus","api_token":"<qwen-api-token>"}'
+  -d '{"provider":"qwen","model":"qwen-plus","model_tier":"auto","api_token":"<qwen-api-token>"}'
 ```
 
 可选 `provider` 为 `platform`、`openai`、`qwen`、`deepseek`；`GET /v1/agents/model-providers` 提供各服务商的常用模型建议，`model` 可填写服务商支持的其他模型 ID。`GET /v1/agents/{agent_id}/model-provider` 只返回 provider、模型名和 Token 是否已配置，不会暴露密钥。该 Agent 配置用于 Hermes 助理调用；OpenCode 编程运行时的供应商和密钥仍由管理员按独立运行时配置。记忆 Embeddings 仍使用平台默认配置。

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import Any
 from collections.abc import AsyncIterator
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -17,6 +18,7 @@ class ModelProviderError(RuntimeError):
 class ProviderCredentials:
     api_base: str
     api_key: str
+    provider: str = "openai-compatible"
 
 
 _PROVIDER_BASES = {
@@ -58,9 +60,20 @@ def provider_credentials(
 ) -> ProviderCredentials:
     provider = (snapshot or {}).get("model_provider", agent.model_provider)
     if provider == "platform":
+        base = settings.openai_api_base
+        hostname = (urlsplit(base).hostname or "").lower()
+        if "deepseek" in hostname:
+            provider = "deepseek"
+        elif "dashscope" in hostname or "maas.aliyuncs.com" in hostname:
+            provider = "qwen"
+        elif hostname == "api.openai.com":
+            provider = "openai"
+        else:
+            provider = "openai-compatible"
         return ProviderCredentials(
-            api_base=settings.openai_api_base,
+            api_base=base,
             api_key=settings.openai_api_key or "",
+            provider=provider,
         )
     base = _PROVIDER_BASES.get(provider)
     if base is None:
@@ -75,6 +88,7 @@ def provider_credentials(
     return ProviderCredentials(
         api_base=base,
         api_key=decrypt_credential(encrypted_key),
+        provider=provider,
     )
 
 
@@ -111,32 +125,42 @@ async def chat_completion_stream(
             if key not in reserved_keys
         },
     }
-    async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
-        async with client.stream(
-            "POST",
-            f"{credentials.api_base.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {credentials.api_key}", "Content-Type": "application/json"},
-            json=payload,
-        ) as response:
-            response.raise_for_status()
-            async for line in response.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if data == "[DONE]":
-                    break
-                try:
-                    import json
-                    chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                choices = chunk.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-                content = delta.get("content")
-                if content:
-                    yield content
+    try:
+        async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
+            async with client.stream(
+                "POST",
+                f"{credentials.api_base.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {credentials.api_key}", "Content-Type": "application/json"},
+                json=payload,
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        import json
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    content = delta.get("content")
+                    if content:
+                        yield content
+    except httpx.HTTPStatusError as exc:
+        raise ModelProviderError(
+            f"Model provider returned HTTP {exc.response.status_code}: "
+            f"{exc.response.text[:500]}"
+        ) from exc
+    except httpx.TimeoutException as exc:
+        raise ModelProviderError("Model provider request timed out") from exc
+    except httpx.RequestError as exc:
+        raise ModelProviderError(f"Model provider request failed: {exc}") from exc
 
 
 def chat_completion(

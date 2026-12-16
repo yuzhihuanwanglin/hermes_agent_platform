@@ -24,7 +24,12 @@ def test_chat_completion_calls_openai_compatible_api(monkeypatch):
             model="test-model",
             prompt="Say hello",
             system_prompt="Be concise",
-            parameters={"temperature": 0.2, "model": "override", "messages": []},
+            parameters={
+                "temperature": 0.2,
+                "reasoning_effort": "max",
+                "model": "override",
+                "messages": [],
+            },
             context=[{"role": "assistant", "content": "Remember this"}],
         )
 
@@ -34,6 +39,7 @@ def test_chat_completion_calls_openai_compatible_api(monkeypatch):
     assert payload["model"] == "test-model"
     assert payload["messages"][-1]["content"] == "Say hello"
     assert payload["temperature"] == 0.2
+    assert payload["reasoning_effort"] == "max"
 
 
 def test_chat_completion_uses_selected_agent_provider_credentials(monkeypatch):

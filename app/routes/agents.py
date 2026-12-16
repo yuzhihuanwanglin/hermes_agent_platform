@@ -59,6 +59,7 @@ def get_agent_model_provider(
         "agent_id": agent.id,
         "provider": agent.model_provider,
         "model": agent.model,
+        "model_tier": agent.model_tier,
         "api_token_configured": bool(agent.model_api_key_encrypted),
     }
 
@@ -108,6 +109,7 @@ def update_agent_model_provider(
 
     agent.model_provider = payload.provider
     agent.model = payload.model
+    agent.model_tier = payload.model_tier
     agent.model_api_key_encrypted = encrypted_key
     db.commit()
     db.refresh(agent)
@@ -115,6 +117,7 @@ def update_agent_model_provider(
         "agent_id": agent.id,
         "provider": agent.model_provider,
         "model": agent.model,
+        "model_tier": agent.model_tier,
         "api_token_configured": bool(agent.model_api_key_encrypted),
     }
 

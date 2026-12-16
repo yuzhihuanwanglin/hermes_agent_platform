@@ -14,6 +14,7 @@ from app.memory import (
     extract_long_term_memories,
     save_conversation,
 )
+from app.model_tiers import model_parameters_for_tier, select_model_tier
 from app.config import settings
 from app.models import Agent, FileAsset, Task
 from app.opencode import OpenCodeCancelled, opencode_completion
@@ -94,6 +95,7 @@ def execute_task(
     task.started_at = datetime.utcnow()
     task.progress = 10
     db.commit()
+    tier_decisions = []
     logger.info(
         "Task execution started",
         extra={
@@ -200,6 +202,9 @@ def execute_task(
                 warnings = []
                 usage = {}
                 cost = 0
+                requested_tier = task.config_snapshot.get(
+                    "model_tier", agent.model_tier
+                )
                 for step_index, step in enumerate(execution_plan, start=1):
                     db.refresh(task)
                     if task.status == "cancelled":
@@ -222,12 +227,22 @@ def execute_task(
                         if isinstance(part.get("warnings"), list):
                             warnings.extend(part["warnings"])
                     else:
+                        tier_decision = select_model_tier(
+                            requested_tier=requested_tier,
+                            prompt=step["prompt"],
+                            provider=credentials,
+                            model=model,
+                        )
+                        tier_decisions.append(tier_decision)
                         part = chat_completion(
                             model=model,
                             prompt=step_prompt,
                             system_prompt=agent.system_prompt,
-                            parameters=task.config_snapshot.get(
-                                "model_parameters", agent.model_parameters
+                            parameters=model_parameters_for_tier(
+                                task.config_snapshot.get(
+                                    "model_parameters", agent.model_parameters
+                                ),
+                                tier_decision,
                             ),
                             context=context,
                             credentials=credentials,
@@ -252,6 +267,15 @@ def execute_task(
                     "warnings": warnings,
                 }
         elif backend == "hermes":
+            tier_decision = select_model_tier(
+                requested_tier=task.config_snapshot.get(
+                    "model_tier", agent.model_tier
+                ),
+                prompt=prompt,
+                provider=credentials,
+                model=model,
+            )
+            tier_decisions.append(tier_decision)
             memory_session_id, context = build_memory_context(
                 db=db,
                 tenant_id=task.tenant_id,
@@ -264,8 +288,11 @@ def execute_task(
                 model=model,
                 prompt=prompt,
                 system_prompt=agent.system_prompt,
-                parameters=task.config_snapshot.get(
-                    "model_parameters", agent.model_parameters
+                parameters=model_parameters_for_tier(
+                    task.config_snapshot.get(
+                        "model_parameters", agent.model_parameters
+                    ),
+                    tier_decision,
                 ),
                 context=context,
                 credentials=credentials,
@@ -289,6 +316,15 @@ def execute_task(
                 "duration_ms": round((time.monotonic() - started_clock) * 1000),
             },
         }
+        if tier_decisions:
+            if len(tier_decisions) == 1:
+                task_result["model_tier"] = tier_decisions[0].tier
+                task_result["model_tier_reason"] = tier_decisions[0].reason
+            else:
+                task_result["model_tiers"] = [
+                    {"tier": decision.tier, "reason": decision.reason}
+                    for decision in tier_decisions
+                ]
         if isinstance(result.get("cost"), (int, float)):
             task_result["cost"] = result["cost"]
         if result.get("changes") is not None:

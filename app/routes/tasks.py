@@ -17,6 +17,7 @@ from app.memory import (
     extract_long_term_memories,
     save_conversation,
 )
+from app.model_tiers import model_parameters_for_tier, select_model_tier
 from app.models import Agent, FileAsset, Task
 from app.opencode import OpenCodeError, opencode_interrupt
 from app.providers import (
@@ -145,6 +146,7 @@ async def stream_task(
             config_snapshot={
                 "model": agent.model,
                 "model_parameters": agent.model_parameters,
+                "model_tier": payload.model_tier or agent.model_tier,
                 **provider_snapshot(agent),
                 "tools": agent.tools,
                 "memory_mode": agent.memory_mode,
@@ -234,19 +236,45 @@ async def stream_task(
         query=prompt,
     )
     model_credentials = provider_credentials(agent)
+    requested_model_tier = payload.model_tier or agent.model_tier
+    try:
+        model_tier_decision = select_model_tier(
+            requested_tier=requested_model_tier,
+            prompt=prompt,
+            provider=model_credentials,
+            model=agent.model,
+        )
+    except ModelProviderError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    model_parameters = model_parameters_for_tier(
+        agent.model_parameters,
+        model_tier_decision,
+    )
     output_chunks = []
 
     async def event_stream():
-        async for chunk in chat_completion_stream(
-            model=agent.model,
-            prompt=prompt,
-            system_prompt=agent.system_prompt,
-            parameters=agent.model_parameters,
-            context=memory_context,
-            credentials=model_credentials,
-        ):
-            output_chunks.append(chunk)
-            yield f"data: {chunk}\n\n"
+        yield (
+            "event: model_tier\n"
+            f"data: {json.dumps({'tier': model_tier_decision.tier, 'reason': model_tier_decision.reason}, ensure_ascii=False)}\n\n"
+        )
+        try:
+            async for chunk in chat_completion_stream(
+                model=agent.model,
+                prompt=prompt,
+                system_prompt=agent.system_prompt,
+                parameters=model_parameters,
+                context=memory_context,
+                credentials=model_credentials,
+            ):
+                output_chunks.append(chunk)
+                yield f"data: {chunk}\n\n"
+        except ModelProviderError as exc:
+            logger.exception("Model provider stream failed for agent %s", agent.id)
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            )
+            return
         yield "data: [DONE]\n\n"
         save_conversation(
             db=db,
@@ -329,6 +357,7 @@ def create_task(
         config_snapshot={
             "model": agent.model,
             "model_parameters": agent.model_parameters,
+            "model_tier": payload.model_tier or agent.model_tier,
             **provider_snapshot(agent),
             "tools": agent.tools,
             "memory_mode": agent.memory_mode,

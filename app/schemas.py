@@ -40,6 +40,7 @@ class AgentUpdate(BaseModel):
 class AgentModelProviderUpdate(BaseModel):
     provider: Literal["platform", "openai", "qwen", "deepseek"]
     model: str = Field(min_length=1, max_length=200)
+    model_tier: Literal["auto", "standard", "high", "max"] = "auto"
     api_token: str | None = Field(default=None, min_length=1, max_length=4096)
 
     @field_validator("model")
@@ -68,6 +69,7 @@ class AgentOut(AgentCreate):
     tenant_id: str
     enabled: bool
     model_provider: Literal["platform", "openai", "qwen", "deepseek"] = "platform"
+    model_tier: Literal["auto", "standard", "high", "max"] = "auto"
 
 
 class TaskCreate(BaseModel):
@@ -75,6 +77,7 @@ class TaskCreate(BaseModel):
     input: dict[str, Any] = Field(default_factory=dict)
     session_id: str | None = Field(default=None, max_length=128)
     route: Literal["auto", "assistant", "coding"] = "auto"
+    model_tier: Literal["auto", "standard", "high", "max"] | None = None
     file_ids: list[str] = Field(default_factory=list)
     mode: str = Field(default="sync", pattern="^(sync|async)$")
     priority: int = Field(default=50, ge=1, le=100)

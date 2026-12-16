@@ -34,6 +34,7 @@ class Agent(Base):
     system_prompt: Mapped[str] = mapped_column(Text, default="")
     model: Mapped[str] = mapped_column(String(200), default="gpt-4o-mini")
     model_provider: Mapped[str] = mapped_column(String(30), default="platform")
+    model_tier: Mapped[str] = mapped_column(String(20), default="auto")
     model_api_key_encrypted: Mapped[str | None] = mapped_column(Text)
     model_parameters: Mapped[dict] = mapped_column(JSON, default=dict)
     tools: Mapped[list] = mapped_column(JSON, default=list)

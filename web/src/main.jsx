@@ -24,6 +24,7 @@ function App() {
   const [provider, setProvider] = useState("platform");
   const [savedProvider, setSavedProvider] = useState("platform");
   const [model, setModel] = useState("");
+  const [modelTier, setModelTier] = useState("auto");
   const [modelToken, setModelToken] = useState("");
   const [modelTokenConfigured, setModelTokenConfigured] = useState(false);
   const [providerLoading, setProviderLoading] = useState(false);
@@ -105,6 +106,7 @@ function App() {
       setProvider(data.provider);
       setSavedProvider(data.provider);
       setModel(data.model);
+      setModelTier(data.model_tier || "auto");
       setModelTokenConfigured(data.api_token_configured);
     } catch (requestError) {
       setProviderMessage(requestError.message || "读取模型配置失败");
@@ -117,7 +119,7 @@ function App() {
     event.preventDefault();
     if (!providerAgentId) return;
     setProviderMessage("");
-    const body = { provider, model: model.trim() };
+    const body = { provider, model: model.trim(), model_tier: modelTier };
     if (provider !== "platform" && modelToken) body.api_token = modelToken;
     try {
       const response = await fetch(
@@ -138,6 +140,7 @@ function App() {
       }
       setSavedProvider(data.provider);
       setModel(data.model);
+      setModelTier(data.model_tier || "auto");
       setModelTokenConfigured(data.api_token_configured);
       setModelToken("");
       setProviderMessage("模型服务配置已保存");
@@ -362,6 +365,18 @@ function App() {
                 ))}
               </datalist>
               <small style={{ color: "#64748b" }}>可选择建议项，也可以填写该服务商支持的其他模型 ID。</small>
+            </label>
+            <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
+              推理档位
+              <select value={modelTier} onChange={(event) => setModelTier(event.target.value)}>
+                <option value="auto">自动（按任务复杂度）</option>
+                <option value="standard">Standard（模型默认推理）</option>
+                <option value="high">High（高推理）</option>
+                <option value="max">Max（最大推理）</option>
+              </select>
+              <small style={{ color: "#64748b" }}>
+                自动按当前模型选推理强度：分析/比较/规划或提示词达到 500 字用 High；架构/根因/跨模块或达到 1800 字用 Max；其余用 Standard。模型能力未确认时回退为模型默认推理。
+              </small>
             </label>
             {provider !== "platform" && (
               <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>

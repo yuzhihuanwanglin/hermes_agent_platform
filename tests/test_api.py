@@ -36,7 +36,7 @@ def test_tenant_agent_and_sync_task():
         "usage": {"prompt_tokens": 2, "completion_tokens": 4, "total_tokens": 6},
         "provider": "openai-compatible",
     }
-    with patch("app.execution.chat_completion", return_value=provider_result):
+    with patch("app.execution.chat_completion", return_value=provider_result) as completion:
         task_response = client.post(
             "/v1/tasks",
             headers={"Authorization": "Bearer tenant-api-key-123456", "Idempotency-Key": "test-1"},
@@ -46,6 +46,8 @@ def test_tenant_agent_and_sync_task():
     task = task_response.json()
     assert task["status"] == "succeeded"
     assert task["result"]["output"] == "[gpt-4o-mini] Hello"
+    assert task["result"]["model_tier"] == "standard"
+    assert "reasoning_effort" not in completion.call_args.kwargs["parameters"]
 
     repeated = client.post(
         "/v1/tasks",
@@ -91,6 +93,7 @@ def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
         "agent_id": agent_id,
         "provider": "qwen",
         "model": "qwen-plus",
+        "model_tier": "auto",
         "api_token_configured": True,
     }
     assert token not in configured.text
@@ -155,6 +158,34 @@ def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
         headers={"Authorization": "Bearer other-byok-tenant-key-123"},
     )
     assert cross_tenant.status_code == 404
+
+
+def test_stream_rejects_unsupported_manual_model_tier():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Tier Tenant", "api_key": "tier-tenant-api-key-123"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer tier-tenant-api-key-123"},
+        json={"name": "Tier Agent", "memory_mode": "none"},
+    )
+    assert tenant.status_code == agent.status_code == 201
+
+    response = client.post(
+        "/v1/tasks/stream",
+        headers={"Authorization": "Bearer tier-tenant-api-key-123"},
+        json={
+            "agent_id": agent.json()["id"],
+            "input": {"prompt": "Analyze this"},
+            "route": "assistant",
+            "model_tier": "high",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "not known to support" in response.json()["detail"]
 
 
 def test_agent_model_provider_requires_encryption_key_and_user_token(monkeypatch):

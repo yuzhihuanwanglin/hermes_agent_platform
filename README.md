@@ -8,6 +8,8 @@
 - 幂等任务提交
 - API Key 租户认证与租户数据隔离
 - PostgreSQL 持久化
+- Celery + Redis 异步任务队列
+- Alembic 数据库迁移
 - 最小化 React 运营后台
 
 ## 启动完整环境

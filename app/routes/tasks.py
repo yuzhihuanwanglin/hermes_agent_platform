@@ -1,13 +1,14 @@
 from datetime import datetime
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
 from app.database import get_db
-from app.execution import execute_task, execute_task_by_id
+from app.execution import execute_task
 from app.models import Agent, Task
 from app.schemas import TaskCreate, TaskOut
+from app.worker import execute_task_by_id
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 
@@ -15,7 +16,6 @@ router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 @router.post("", response_model=TaskOut, status_code=202)
 def create_task(
     payload: TaskCreate,
-    background: BackgroundTasks,
     db: Session = Depends(get_db),
     authorization: str = Header(...),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -49,7 +49,7 @@ def create_task(
     db.refresh(task)
 
     if payload.mode == "async":
-        background.add_task(execute_task_by_id, task.id)
+        execute_task_by_id.delay(task.id)
         return task
 
     execute_task(db, task, agent)

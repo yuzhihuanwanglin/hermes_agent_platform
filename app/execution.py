@@ -8,6 +8,9 @@ from app.models import Agent, Task
 
 
 def execute_task(db: Session, task: Task, agent: Agent) -> None:
+    db.refresh(task)
+    if task.status == "cancelled":
+        return
     task.status = "running"
     task.started_at = datetime.utcnow()
     task.progress = 10

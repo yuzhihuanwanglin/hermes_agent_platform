@@ -71,6 +71,8 @@ def create_memory(payload: MemoryCreate, db: Session = Depends(get_db), authoriz
 @router.get("")
 def list_memory(agent_id: str, scope: str | None = None, db: Session = Depends(get_db), authorization: str = Header(...)):
     tenant = get_tenant(db, authorization)
+    if scope not in (None, "session", "long_term"):
+        raise HTTPException(status_code=400, detail="Invalid memory scope")
     query = db.query(MemoryEntry).filter(
         MemoryEntry.tenant_id == tenant.id,
         MemoryEntry.agent_id == agent_id,

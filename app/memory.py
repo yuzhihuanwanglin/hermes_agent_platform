@@ -35,6 +35,10 @@ def build_memory_context(
     session_id: str | None,
     limit: int = 20,
 ) -> tuple[str | None, list[dict[str, str]]]:
+    if memory_mode not in {"none", "session", "long_term"}:
+        raise ValueError("Invalid memory mode")
+    if limit < 1:
+        raise ValueError("Memory limit must be at least 1")
     if memory_mode == "none":
         return None, []
 
@@ -75,6 +79,8 @@ def save_conversation(
     output: str,
     memory_mode: str,
 ) -> None:
+    if memory_mode not in {"none", "session", "long_term"}:
+        raise ValueError("Invalid memory mode")
     if memory_mode == "none":
         return
     entries = [

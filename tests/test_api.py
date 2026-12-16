@@ -185,6 +185,26 @@ def test_file_upload_download_and_tenant_isolation(tmp_path, monkeypatch):
     assert forbidden.status_code == 404
 
 
+def test_invalid_memory_mode_is_rejected():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Memory Validation", "api_key": "memory-validation-key-123"},
+    )
+    assert tenant.status_code == 201
+
+    response = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer memory-validation-key-123"},
+        json={
+            "name": "Invalid Memory Agent",
+            "model": "gpt-4o-mini",
+            "memory_mode": "invalid",
+        },
+    )
+    assert response.status_code == 422
+
+
 def test_long_term_memory_is_tenant_isolated():
     first = client.post(
         "/v1/admin/tenants",

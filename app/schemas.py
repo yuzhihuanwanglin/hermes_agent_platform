@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -23,7 +23,7 @@ class AgentCreate(BaseModel):
     model: str = "gpt-4o-mini"
     model_parameters: dict[str, Any] = Field(default_factory=dict)
     tools: list[str] = Field(default_factory=list)
-    memory_mode: str = "session"
+    memory_mode: Literal["none", "session", "long_term"] = "session"
 
 
 class AgentUpdate(BaseModel):
@@ -33,7 +33,7 @@ class AgentUpdate(BaseModel):
     model: str | None = None
     model_parameters: dict[str, Any] | None = None
     tools: list[str] | None = None
-    memory_mode: str | None = None
+    memory_mode: Literal["none", "session", "long_term"] | None = None
     enabled: bool | None = None
 
 

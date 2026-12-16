@@ -1,0 +1,40 @@
+services:
+  api:
+    networks:
+      default: {}
+      opencode_agent_default: {}
+      opencode_agent_2: {}
+
+  worker:
+    networks:
+      default: {}
+      opencode_agent_default: {}
+      opencode_agent_2: {}
+    depends_on:
+      opencode-agent-2:
+        condition: service_started
+
+  opencode-agent-2:
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:latest}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENCODE_CONFIG_CONTENT: >-
+        {"provider":{"openai":{"options":{"baseURL":"${OPENAI_API_BASE:-https://api.openai.com/v1}"}}}}
+    expose:
+      - "4096"
+    volumes:
+      - ${OPENCODE_AGENT_2_WORKSPACE_HOST_PATH:-./workspaces/agent-2}:/workspace:rw
+      - opencode_agent_2_data:/root/.local/share/opencode
+      - opencode_agent_2_config:/root/.config/opencode
+    networks:
+      - opencode_agent_2
+
+volumes:
+  opencode_agent_2_data:
+  opencode_agent_2_config:
+
+networks:
+  opencode_agent_2:
+    driver: bridge

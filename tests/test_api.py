@@ -141,6 +141,18 @@ def test_admin_can_assign_isolated_opencode_runtime(monkeypatch, tmp_path):
     assert response.status_code == 200
     assert response.json()["workspace_path"] == "agent-one"
     assert response.json()["coding_enabled"] is True
+    with patch("app.routes.admin.opencode_runtime_health"):
+        health = client.get(
+            f"/v1/admin/agents/{agent_id}/coding-runtime",
+            headers={"Authorization": "Bearer change-me"},
+        )
+    assert health.status_code == 200
+    assert health.json()["status"] == "healthy"
+    admin_agents = client.get(
+        "/v1/admin/agents",
+        headers={"Authorization": "Bearer change-me"},
+    )
+    assert any(item["id"] == agent_id for item in admin_agents.json())
 
     from app.database import SessionLocal
     from app.models import Task
@@ -226,6 +238,158 @@ def test_coding_task_is_queued_for_opencode(monkeypatch, tmp_path):
     assert response.json()["mode"] == "async"
     assert response.json()["status"] == "queued"
     apply_async.assert_called_once()
+
+
+def test_coding_task_can_be_cancelled_in_opencode(monkeypatch, tmp_path):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import Task
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "cancel-opencode")
+    (tmp_path / "cancel-agent").mkdir()
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Cancel Tenant", "api_key": "cancel-task-key-123456"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer cancel-task-key-123456"},
+        json={"name": "Cancel Agent"},
+    )
+    assert tenant.status_code == agent.status_code == 201
+    agent_id = agent.json()["id"]
+    configured = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "cancel-agent", "opencode_url": "http://cancel-opencode:4096"},
+    )
+    assert configured.status_code == 200
+
+    db = SessionLocal()
+    task = Task(
+        tenant_id=tenant.json()["id"],
+        agent_id=agent_id,
+        status="running",
+        mode="async",
+        input={"session_id": "cancel-session"},
+        config_snapshot={
+            "execution_backend": "opencode",
+            "opencode_base_url": "http://cancel-opencode:4096",
+        },
+    )
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    task_id = task.id
+    db.close()
+
+    with patch("app.routes.tasks.opencode_interrupt", return_value=True) as interrupt:
+        response = client.post(
+            f"/v1/tasks/{task_id}/cancel",
+            headers={"Authorization": "Bearer cancel-task-key-123456"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "cancelled"
+    interrupt.assert_called_once()
+
+
+def test_coding_stream_tracks_durable_task_and_emits_result(monkeypatch, tmp_path):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import Task
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "stream-opencode")
+    (tmp_path / "stream-agent").mkdir()
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Stream Tenant", "api_key": "stream-task-key-123456"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer stream-task-key-123456"},
+        json={"name": "Stream Agent"},
+    )
+    assert tenant.status_code == agent.status_code == 201
+    agent_id = agent.json()["id"]
+    configured = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "stream-agent", "opencode_url": "http://stream-opencode:4096"},
+    )
+    assert configured.status_code == 200
+
+    def finish_task(args=None, task_id=None, **_kwargs):
+        db = SessionLocal()
+        try:
+            task = db.query(Task).filter(Task.id == task_id).one()
+            task.status = "succeeded"
+            task.result = {
+                "output": "Streamed coding result",
+                "changes": [{"file": "src/main.py", "status": "modified"}],
+            }
+            db.commit()
+        finally:
+            db.close()
+
+    with patch("app.routes.tasks.execute_task_by_id.apply_async", side_effect=finish_task):
+        response = client.post(
+            "/v1/tasks/stream",
+            headers={"Authorization": "Bearer stream-task-key-123456"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "Fix the bug in app/main.py"},
+                "route": "coding",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "event: task" in response.text
+    assert "Streamed coding result" in response.text
+    assert '"file": "src/main.py"' in response.text
+    assert "data: [DONE]" in response.text
+
+
+def test_task_route_can_explicitly_choose_hermes_for_code_like_prompt():
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Route Override", "api_key": "route-override-key-123"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer route-override-key-123"},
+        json={"name": "Route Override Agent"},
+    )
+    assert tenant.status_code == agent.status_code == 201
+    result = {
+        "output": "Hermes handled this request",
+        "model": "gpt-4o-mini",
+        "usage": {},
+        "provider": "openai-compatible",
+    }
+
+    with patch("app.execution.chat_completion", return_value=result):
+        response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer route-override-key-123"},
+            json={
+                "agent_id": agent.json()["id"],
+                "input": {"prompt": "Fix the bug in app/main.py"},
+                "route": "assistant",
+            },
+        )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "succeeded"
+    assert response.json()["result"]["execution_backend"] == "hermes"
 
 
 def test_tenant_cannot_access_another_tenant_agent():

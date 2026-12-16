@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.models import Agent, Task, Tenant
+from app.opencode import OpenCodeError, opencode_runtime_health
 from app.schemas import AgentCodingRuntimeUpdate, TenantCreate, TenantOut
 from app.security import api_key_hash
 
@@ -65,6 +66,60 @@ def overview(db: Session = Depends(get_db), authorization: str = Header(...)):
         "agent_count": db.query(func.count(Agent.id)).scalar() or 0,
         "running_tasks": db.query(func.count(Task.id)).filter(Task.status == "running").scalar() or 0,
         "queued_tasks": db.query(func.count(Task.id)).filter(Task.status == "queued").scalar() or 0,
+    }
+
+
+@router.get("/agents")
+def list_admin_agents(db: Session = Depends(get_db), authorization: str = Header(...)):
+    require_admin(authorization)
+    agents = db.query(Agent).order_by(Agent.name, Agent.id).all()
+    return [
+        {
+            "id": agent.id,
+            "name": agent.name,
+            "tenant_id": agent.tenant_id,
+            "coding_enabled": bool(agent.coding_workspace and agent.opencode_base_url),
+            "workspace_path": agent.coding_workspace,
+            "opencode_url": agent.opencode_base_url,
+        }
+        for agent in agents
+    ]
+
+
+@router.get("/agents/{agent_id}/coding-runtime")
+def get_agent_coding_runtime(
+    agent_id: str,
+    db: Session = Depends(get_db),
+    authorization: str = Header(...),
+):
+    require_admin(authorization)
+    agent = db.query(Agent).filter(Agent.id == agent_id).first()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if not agent.coding_workspace or not agent.opencode_base_url:
+        return {
+            "agent_id": agent.id,
+            "coding_enabled": False,
+            "workspace_path": agent.coding_workspace,
+            "opencode_url": agent.opencode_base_url,
+            "status": "unconfigured",
+            "detail": None,
+        }
+    try:
+        opencode_runtime_health(agent.opencode_base_url)
+    except OpenCodeError as exc:
+        status = "unavailable"
+        detail = str(exc)
+    else:
+        status = "healthy"
+        detail = None
+    return {
+        "agent_id": agent.id,
+        "coding_enabled": True,
+        "workspace_path": agent.coding_workspace,
+        "opencode_url": agent.opencode_base_url,
+        "status": status,
+        "detail": detail,
     }
 
 

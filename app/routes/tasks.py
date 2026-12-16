@@ -1,7 +1,8 @@
 import asyncio
 from datetime import datetime
+import json
 import logging
-from uuid import uuid4
+import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
@@ -9,15 +10,15 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
 from app.config import settings
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.execution import execute_task
 from app.memory import (
     build_memory_context,
     extract_long_term_memories,
     save_conversation,
 )
-from app.models import Agent, Task
-from app.opencode import opencode_completion
+from app.models import Agent, FileAsset, Task
+from app.opencode import OpenCodeError, opencode_interrupt
 from app.providers import ModelProviderError, chat_completion_stream
 from app.routing import classify_task
 from app.schemas import TaskCreate, TaskOut
@@ -38,10 +39,51 @@ def _validate_coding_runtime(agent: Agent) -> None:
         raise HTTPException(status_code=503, detail="OpenCode authentication is not configured")
 
 
+def _validate_coding_files(db: Session, tenant_id: str, payload: TaskCreate) -> None:
+    if not payload.file_ids:
+        return
+    if len(payload.file_ids) > 10:
+        raise HTTPException(status_code=413, detail="OpenCode accepts at most 10 attached files")
+    if len(set(payload.file_ids)) != len(payload.file_ids):
+        raise HTTPException(status_code=422, detail="file_ids must not contain duplicates")
+    files = db.query(FileAsset).filter(
+        FileAsset.tenant_id == tenant_id,
+        FileAsset.id.in_(payload.file_ids),
+    ).all()
+    if len(files) != len(payload.file_ids):
+        raise HTTPException(status_code=404, detail="One or more attached files were not found")
+    total_size = sum(asset.size_bytes for asset in files)
+    if total_size > settings.opencode_attachment_max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"OpenCode attachments exceed {settings.opencode_attachment_max_bytes} bytes",
+        )
+
+
 def _sse_text(output: str):
     for line in output.splitlines():
         yield f"data: {line}\n"
     yield "\n"
+
+
+def _route_for(payload: TaskCreate, prompt: str) -> str:
+    return classify_task(prompt) if payload.route == "auto" else payload.route
+
+
+def _read_task_state(task_id: str, tenant_id: str) -> dict | None:
+    db = SessionLocal()
+    try:
+        task = db.query(Task).filter(Task.id == task_id, Task.tenant_id == tenant_id).first()
+        if task is None:
+            return None
+        return {
+            "status": task.status,
+            "progress": task.progress,
+            "result": task.result,
+            "error": task.error,
+        }
+    finally:
+        db.close()
 
 
 @router.post("/stream")
@@ -55,27 +97,94 @@ async def stream_task(
         Agent.id == payload.agent_id,
         Agent.tenant_id == tenant.id,
         Agent.enabled.is_(True),
-    ).first()
+    ).with_for_update().first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
-    route = classify_task(prompt)
+    route = _route_for(payload, prompt)
     if route == "coding":
         _validate_coding_runtime(agent)
+        _validate_coding_files(db, tenant.id, payload)
+        if payload.webhook_url and not validate_webhook_url(payload.webhook_url):
+            raise HTTPException(status_code=400, detail="Invalid or unsafe Webhook URL")
+        running = db.query(Task).filter(
+            Task.tenant_id == tenant.id,
+            Task.status.in_(("queued", "running")),
+        ).count()
+        if running >= tenant.concurrency_limit:
+            raise HTTPException(status_code=429, detail="Tenant concurrency limit exceeded")
+        task = Task(
+            tenant_id=tenant.id,
+            agent_id=agent.id,
+            mode="async",
+            priority=payload.priority,
+            webhook_url=payload.webhook_url,
+            webhook_secret=payload.webhook_secret,
+            input={
+                **payload.input,
+                "file_ids": payload.file_ids,
+                "session_id": payload.session_id,
+            },
+            config_snapshot={
+                "model": agent.model,
+                "model_parameters": agent.model_parameters,
+                "tools": agent.tools,
+                "memory_mode": agent.memory_mode,
+                "execution_backend": "opencode",
+                "routing_decision": route,
+                "coding_workspace": agent.coding_workspace,
+                "opencode_base_url": agent.opencode_base_url,
+            },
+        )
+        db.add(task)
+        db.commit()
+        db.refresh(task)
+        celery_priority = max(0, min(9, (100 - payload.priority) // 10))
+        execute_task_by_id.apply_async(
+            args=(task.id,),
+            task_id=task.id,
+            priority=celery_priority,
+        )
 
         async def coding_event_stream():
-            result = await asyncio.to_thread(
-                opencode_completion,
-                tenant.id,
-                agent.id,
-                payload.session_id or "default",
-                uuid4().hex,
-                prompt,
-                agent.opencode_base_url,
+            yield "event: task\n"
+            yield f"data: {json.dumps({'task_id': task.id, 'status': 'queued'})}\n\n"
+            max_wait = (
+                settings.task_max_runtime_seconds * (settings.task_retry_limit + 1)
+                + settings.task_retry_backoff_seconds * ((2 ** settings.task_retry_limit) - 1)
+                + 30
             )
-            for event in _sse_text(str(result["output"])):
-                yield event
-            yield "data: [DONE]\n\n"
+            deadline = time.monotonic() + max_wait
+            last_progress = None
+            last_heartbeat = time.monotonic()
+            while time.monotonic() < deadline:
+                state = await asyncio.to_thread(_read_task_state, task.id, tenant.id)
+                if state is None:
+                    yield "event: error\ndata: {\"detail\":\"Task record disappeared\"}\n\n"
+                    return
+                status = state["status"]
+                if status in ("succeeded", "failed", "cancelled", "timed_out"):
+                    if status == "succeeded":
+                        result = state["result"] or {}
+                        for event in _sse_text(str(result.get("output", ""))):
+                            yield event
+                        yield f"event: result\ndata: {json.dumps(result, ensure_ascii=False)}\n\n"
+                        yield "data: [DONE]\n\n"
+                    else:
+                        error = {"task_id": task.id, "status": status, "detail": state["error"]}
+                        yield f"event: error\ndata: {json.dumps(error, ensure_ascii=False)}\n\n"
+                    return
+                progress = (status, state["progress"])
+                if progress != last_progress:
+                    yield f"event: progress\ndata: {json.dumps({'task_id': task.id, 'status': status, 'progress': state['progress']})}\n\n"
+                    last_progress = progress
+                    last_heartbeat = time.monotonic()
+                elif time.monotonic() - last_heartbeat >= 15:
+                    yield ": keep-alive\n\n"
+                    last_heartbeat = time.monotonic()
+                await asyncio.sleep(0.5)
+            error = {"task_id": task.id, "detail": "Timed out waiting for the coding task; query task status to check its final result"}
+            yield f"event: error\ndata: {json.dumps(error, ensure_ascii=False)}\n\n"
 
         return StreamingResponse(coding_event_stream(), media_type="text/event-stream")
 
@@ -155,10 +264,11 @@ def create_task(
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
-    route = classify_task(prompt)
+    route = _route_for(payload, prompt)
     backend = "opencode" if route == "coding" else "hermes"
     if backend == "opencode":
         _validate_coding_runtime(agent)
+        _validate_coding_files(db, tenant.id, payload)
     execution_mode = "async" if backend == "opencode" else payload.mode
 
     task = Task(
@@ -180,6 +290,7 @@ def create_task(
             "tools": agent.tools,
             "memory_mode": agent.memory_mode,
             "execution_backend": backend,
+            "routing_decision": route,
             "coding_workspace": agent.coding_workspace if backend == "opencode" else None,
             "opencode_base_url": agent.opencode_base_url if backend == "opencode" else None,
         },
@@ -219,10 +330,26 @@ def get_task(task_id: str, db: Session = Depends(get_db), authorization: str = H
 @router.post("/{task_id}/cancel", response_model=TaskOut)
 def cancel_task(task_id: str, db: Session = Depends(get_db), authorization: str = Header(...)):
     tenant = get_tenant(db, authorization)
-    task = db.query(Task).filter(Task.id == task_id, Task.tenant_id == tenant.id).first()
+    task = db.query(Task).filter(
+        Task.id == task_id,
+        Task.tenant_id == tenant.id,
+    ).with_for_update().populate_existing().first()
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status in ("queued", "running"):
+        if task.status == "running" and task.config_snapshot.get("execution_backend") == "opencode":
+            base_url = task.config_snapshot.get("opencode_base_url")
+            if not base_url:
+                raise HTTPException(status_code=409, detail="OpenCode runtime is missing from this task")
+            try:
+                opencode_interrupt(
+                    tenant_id=task.tenant_id,
+                    agent_id=task.agent_id,
+                    external_session_id=str(task.input.get("session_id") or "default"),
+                    opencode_base_url=base_url,
+                )
+            except OpenCodeError as exc:
+                raise HTTPException(status_code=502, detail=f"Could not interrupt OpenCode task: {exc}") from exc
         task.status = "cancelled"
         task.completed_at = datetime.utcnow()
         db.commit()

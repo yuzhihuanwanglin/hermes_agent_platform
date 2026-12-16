@@ -52,6 +52,7 @@ class TaskCreate(BaseModel):
     agent_id: str
     input: dict[str, Any] = Field(default_factory=dict)
     session_id: str | None = Field(default=None, max_length=128)
+    route: Literal["auto", "assistant", "coding"] = "auto"
     file_ids: list[str] = Field(default_factory=list)
     mode: str = Field(default="sync", pattern="^(sync|async)$")
     priority: int = Field(default=50, ge=1, le=100)

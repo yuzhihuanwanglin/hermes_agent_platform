@@ -61,9 +61,9 @@ export OPENAI_API_BASE="https://api.openai.com/v1"
 
 ## Hermes 与 OpenCode 编程路由
 
-普通助理请求由 Hermes 使用 Agent 配置的模型和记忆；识别为编程类的请求会交给 OpenCode，并以异步任务执行。Compose 示例包含一个 OpenCode 服务，默认映射到 `./workspaces/default`，因此只适合绑定给一个 Agent。
+普通助理请求由 Hermes 使用 Agent 配置的模型和记忆；识别为编程类的请求会交给 OpenCode，并以异步任务执行。任务请求可用 `route: "auto" | "assistant" | "coding"` 覆盖自动分类。编程任务支持 OpenCode 会话、附件、Hermes 会话记忆、变更差异、任务状态和取消。
 
-先在 `.env` 中设置强随机 `OPENCODE_PASSWORD`，配置 OpenCode 使用的模型供应商 API Key，并为 Agent 准备独立工作区。默认 Compose 将 `./workspaces` 以只读方式挂载到 API 的 `/workspace`，将 `./workspaces/default` 单独读写挂载到 OpenCode 的 `/workspace`。创建 Agent 后，将运行时绑定到该 Agent：
+先在 `.env` 中设置强随机 `OPENCODE_PASSWORD`，配置 OpenCode 使用的模型供应商 API Key，并为 Agent 准备独立工作区。默认 Compose 将 `./workspaces` 以只读方式挂载到 API 的 `/workspace`，将 `./workspaces/default` 单独读写挂载到 OpenCode 的 `/workspace`。OpenCode 服务只连接自己的 Agent 网络；Hermes API 和 Worker 同时连接应用网络与该 Agent 网络，避免代码容器直接访问 PostgreSQL、Redis 或其他 Agent 的 OpenCode 容器。默认只有一个 OpenCode 服务，因此只适合绑定给一个 Agent。
 
 ```bash
 curl -X PATCH http://localhost:8000/v1/admin/agents/<agent-id>/coding-runtime \
@@ -72,7 +72,22 @@ curl -X PATCH http://localhost:8000/v1/admin/agents/<agent-id>/coding-runtime \
   -d '{"workspace_path":"default","opencode_url":"http://opencode:4096"}'
 ```
 
-严格隔离要求**每个 Agent 使用独立 OpenCode 服务和独立工作区挂载**；不能让多个 Agent 共用同一运行时，因为代码执行工具可以访问该容器内的文件。新增 Agent 时，为它配置独有的工作区目录和 OpenCode 服务，并将该服务主机名加入 `OPENCODE_RUNTIME_HOSTS`。登记接口会校验工作区路径、运行时允许主机，并阻止同一运行时 URL 被重复绑定。OpenCode 使用 `OPENCODE_MODEL` 选择模型，容器会读取 `OPENAI_API_KEY` 和 `OPENAI_API_BASE`。
+严格隔离要求**每个 Agent 使用独立 OpenCode 服务和独立工作区挂载**；不能让多个 Agent 共用同一运行时，因为代码执行工具可以访问该容器内的文件。新增 Agent 时，为它配置独有的工作区目录和 OpenCode 服务，并将该服务主机名加入 `OPENCODE_RUNTIME_HOSTS`。登记接口会校验工作区路径、运行时允许主机，并阻止同一运行时 URL 被重复绑定。OpenCode 使用 `OPENCODE_MODEL` 选择模型，并由 Compose 将 `OPENAI_API_BASE` 写入 OpenCode 的 OpenAI provider `baseURL` 配置；`OPENAI_API_KEY` 则作为 provider 密钥传入。
+
+多 Agent Compose 部署采用手动方式，不会由 Hermes 自动创建容器。第二个实例的服务和独立网络示例见 [docker-compose.agent2.example.yml](./deploy/docker-compose.agent2.example.yml)：
+
+```bash
+# .env 中添加：
+OPENCODE_RUNTIME_HOSTS=opencode,opencode-agent-2
+OPENCODE_AGENT_2_WORKSPACE_HOST_PATH=./workspaces/agent-2
+
+docker compose -f docker-compose.yml \
+  -f deploy/docker-compose.agent2.example.yml up -d
+```
+
+随后用 `workspace_path: "agent-2"` 和 `opencode_url: "http://opencode-agent-2:4096"` 绑定第二个 Agent。继续增加 Agent 时，复制示例服务，使用新的工作区、数据卷和专属网络，并把该网络加入 API 和 Worker；不要把 OpenCode 服务加入共享的默认应用网络。管理员可通过 `GET /v1/admin/agents/{agent_id}/coding-runtime` 检查运行时认证和 API 是否可达。由于使用手动部署，管理员仍需保证登记的工作区目录与 Compose 中实际挂载目录一致。
+
+生产部署请在 `.env` 中将 `OPENCODE_IMAGE` 固定到已验证版本，而不是使用默认的 `latest`。
 
 创建租户需要管理员 Key：
 

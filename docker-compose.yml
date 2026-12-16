@@ -51,6 +51,8 @@ services:
       OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
       OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
       OPENCODE_WORKSPACE_ROOT: /workspace
       OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
@@ -71,6 +73,9 @@ services:
     volumes:
       - file_storage:/data/files
       - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:ro
+    networks:
+      - default
+      - opencode_agent_default
 
   worker:
     build: .
@@ -87,6 +92,7 @@ services:
       OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
       OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
@@ -96,6 +102,9 @@ services:
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
     volumes:
       - file_storage:/data/files
+    networks:
+      - default
+      - opencode_agent_default
     depends_on:
       postgres:
         condition: service_healthy
@@ -112,16 +121,23 @@ services:
     environment:
       OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+      OPENCODE_CONFIG_CONTENT: >-
+        {"provider":{"openai":{"options":{"baseURL":"${OPENAI_API_BASE:-https://api.openai.com/v1}"}}}}
     expose:
       - "4096"
     volumes:
       - ${OPENCODE_AGENT_WORKSPACE_HOST_PATH:-./workspaces/default}:/workspace:rw
       - opencode_data:/root/.local/share/opencode
       - opencode_config:/root/.config/opencode
+    networks:
+      - opencode_agent_default
 
 volumes:
   postgres_data:
   file_storage:
   opencode_data:
   opencode_config:
+
+networks:
+  opencode_agent_default:
+    driver: bridge

@@ -47,7 +47,7 @@
 - [ ] 配置一个可工作的 OpenAI-compatible 模型端点和凭据，在本地部署环境中验证；凭据只能通过环境变量或密钥管理系统提供，不得提交到仓库。
 - [ ] 从 Hermes API 发起编程任务，验收完整链路：Worker 投递 `prompt_async`、OpenCode event stream 返回 token、任务成功结束并持久化结果、返回文件差异。
 - [ ] 验收同一链路上的失败与取消行为：任务取消能中断 OpenCode 执行，超时/模型错误能给出明确终态，重试不会重复写入或串用其他 Agent 的会话。
-- 当前阻塞证据：本地 mock OpenCode 任务没有产生可观察的消息/token/result，最终触发 Celery `SoftTimeLimitExceeded`；临时运行时绑定已清理。Hermes 本地 mock 助理任务成功，OpenCode 客户端请求格式已有 1.19.6 单元测试覆盖，但这不等于真实模型端到端验收。
+- 当前阻塞证据：本地 mock OpenCode 任务没有产生可观察的消息/token/result，最终触发 Celery `SoftTimeLimitExceeded`；临时运行时绑定已清理。Hermes 本地 mock 助理任务成功，OpenCode 客户端请求格式已有 1.19.6 单元测试覆盖，但这不等于真实模型端到端验收。2026-12-16 复核时，环境变量和本地 `.env` 均未配置模型/OpenCode 凭据，Docker 中没有运行的服务；因此真实供应商调用、差异返回以及真实模型下的失败/取消/重试验收仍未完成。
 
 ### P1：路由覆盖与质量评估
 
@@ -73,3 +73,4 @@
 - 此前 PostgreSQL 环境已应用至 `20261216_007`；本次新增的 `20261216_008` 尚未在该环境应用。
 - Docker 端到端已验证 API→Celery Worker→本地 mock 的助理任务；OpenCode 容器认证、版本、工作区挂载和网络隔离已实测。
 - OpenCode 编程任务的真实模型推理、token SSE、文件差异与取消仍待可工作的模型端点完成端到端验收；本地 mock 流任务未观察到消息或 token，最终以 `SoftTimeLimitExceeded` 失败，真实供应商密钥未配置。
+- 本轮离线复核：OpenCode 客户端、异步任务入队、取消 API 和编程 SSE mock 测试共 7 项通过；它们不替代真实供应商端到端验收。

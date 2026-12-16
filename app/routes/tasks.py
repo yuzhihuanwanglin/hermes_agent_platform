@@ -19,7 +19,12 @@ from app.memory import (
 )
 from app.models import Agent, FileAsset, Task
 from app.opencode import OpenCodeError, opencode_interrupt
-from app.providers import ModelProviderError, chat_completion_stream
+from app.providers import (
+    ModelProviderError,
+    chat_completion_stream,
+    provider_credentials,
+    provider_snapshot,
+)
 from app.routing import classify_task, decompose_mixed_request
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
@@ -140,6 +145,7 @@ async def stream_task(
             config_snapshot={
                 "model": agent.model,
                 "model_parameters": agent.model_parameters,
+                **provider_snapshot(agent),
                 "tools": agent.tools,
                 "memory_mode": agent.memory_mode,
                 "execution_backend": execution_backend,
@@ -227,6 +233,7 @@ async def stream_task(
         session_id=payload.session_id,
         query=prompt,
     )
+    model_credentials = provider_credentials(agent)
     output_chunks = []
 
     async def event_stream():
@@ -236,6 +243,7 @@ async def stream_task(
             system_prompt=agent.system_prompt,
             parameters=agent.model_parameters,
             context=memory_context,
+            credentials=model_credentials,
         ):
             output_chunks.append(chunk)
             yield f"data: {chunk}\n\n"
@@ -249,6 +257,7 @@ async def stream_task(
             output="".join(output_chunks),
             memory_mode=agent.memory_mode,
             model=agent.model,
+            credentials=model_credentials,
         )
         if agent.memory_mode == "long_term":
             try:
@@ -259,6 +268,7 @@ async def stream_task(
                     agent.model,
                     prompt,
                     "".join(output_chunks),
+                    credentials=model_credentials,
                 )
             except (ModelProviderError, ValueError):
                 logger.exception("Could not extract long-term memories for agent %s", agent.id)
@@ -319,6 +329,7 @@ def create_task(
         config_snapshot={
             "model": agent.model,
             "model_parameters": agent.model_parameters,
+            **provider_snapshot(agent),
             "tools": agent.tools,
             "memory_mode": agent.memory_mode,
             "execution_backend": backend,

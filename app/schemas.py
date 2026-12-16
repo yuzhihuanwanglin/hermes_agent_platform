@@ -1,5 +1,5 @@
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class TenantCreate(BaseModel):
@@ -37,6 +37,27 @@ class AgentUpdate(BaseModel):
     enabled: bool | None = None
 
 
+class AgentModelProviderUpdate(BaseModel):
+    provider: Literal["platform", "openai", "qwen", "deepseek"]
+    model: str = Field(min_length=1, max_length=200)
+    api_token: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("model must not be blank")
+        return normalized
+
+    @field_validator("api_token")
+    @classmethod
+    def validate_api_token(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("api_token must not be blank")
+        return value
+
+
 class AgentCodingRuntimeUpdate(BaseModel):
     workspace_path: str = Field(min_length=1, max_length=1024)
     opencode_url: str = Field(min_length=1, max_length=2048)
@@ -46,6 +67,7 @@ class AgentOut(AgentCreate):
     id: str
     tenant_id: str
     enabled: bool
+    model_provider: Literal["platform", "openai", "qwen", "deepseek"] = "platform"
 
 
 class TaskCreate(BaseModel):

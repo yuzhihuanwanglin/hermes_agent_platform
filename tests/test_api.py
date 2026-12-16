@@ -55,6 +55,144 @@ def test_tenant_agent_and_sync_task():
     assert repeated.json()["id"] == task["id"]
 
 
+def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import Agent, Task
+
+    monkeypatch.setattr(
+        settings,
+        "model_credential_encryption_key",
+        Fernet.generate_key().decode("ascii"),
+    )
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "BYOK Tenant", "api_key": "byok-tenant-api-key-123"},
+    )
+    agent_response = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer byok-tenant-api-key-123"},
+        json={"name": "BYOK Agent", "memory_mode": "none"},
+    )
+    assert tenant.status_code == agent_response.status_code == 201
+    agent_id = agent_response.json()["id"]
+    token = "user-qwen-secret-token"
+
+    configured = client.put(
+        f"/v1/agents/{agent_id}/model-provider",
+        headers={"Authorization": "Bearer byok-tenant-api-key-123"},
+        json={"provider": "qwen", "model": "qwen-plus", "api_token": token},
+    )
+    assert configured.status_code == 200
+    assert configured.json() == {
+        "agent_id": agent_id,
+        "provider": "qwen",
+        "model": "qwen-plus",
+        "api_token_configured": True,
+    }
+    assert token not in configured.text
+
+    db = SessionLocal()
+    try:
+        agent = db.query(Agent).filter(Agent.id == agent_id).one()
+        assert agent.model_api_key_encrypted != token
+        assert agent.model_provider == "qwen"
+    finally:
+        db.close()
+
+    settings_response = client.get(
+        f"/v1/agents/{agent_id}/model-provider",
+        headers={"Authorization": "Bearer byok-tenant-api-key-123"},
+    )
+    assert settings_response.json()["api_token_configured"] is True
+    assert token not in settings_response.text
+    options = client.get("/v1/agents/model-providers").json()["providers"]
+    qwen_options = next(option for option in options if option["id"] == "qwen")
+    assert "qwen-plus" in qwen_options["models"]
+
+    with patch(
+        "app.execution.chat_completion",
+        return_value={
+            "output": "Hello from Qwen",
+            "model": "qwen-plus",
+            "usage": {},
+            "provider": "openai-compatible",
+        },
+    ) as completion:
+        task = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer byok-tenant-api-key-123"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "Hello"},
+                "route": "assistant",
+            },
+        )
+    assert task.status_code == 202
+    assert task.json()["status"] == "succeeded"
+    credentials = completion.call_args.kwargs["credentials"]
+    assert credentials.api_base == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    assert credentials.api_key == token
+    db = SessionLocal()
+    try:
+        task_record = db.query(Task).filter(Task.id == task.json()["id"]).one()
+        encrypted_snapshot_token = task_record.config_snapshot["model_api_key_encrypted"]
+        assert encrypted_snapshot_token != token
+    finally:
+        db.close()
+
+    other_tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Other BYOK Tenant", "api_key": "other-byok-tenant-key-123"},
+    )
+    assert other_tenant.status_code == 201
+    cross_tenant = client.get(
+        f"/v1/agents/{agent_id}/model-provider",
+        headers={"Authorization": "Bearer other-byok-tenant-key-123"},
+    )
+    assert cross_tenant.status_code == 404
+
+
+def test_agent_model_provider_requires_encryption_key_and_user_token(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "model_credential_encryption_key", None)
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Provider Setup Tenant", "api_key": "provider-setup-key-123"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer provider-setup-key-123"},
+        json={"name": "Provider Setup Agent"},
+    )
+    headers = {"Authorization": "Bearer provider-setup-key-123"}
+    agent_id = agent.json()["id"]
+
+    missing_token = client.put(
+        f"/v1/agents/{agent_id}/model-provider",
+        headers=headers,
+        json={"provider": "deepseek", "model": "deepseek-chat"},
+    )
+    assert missing_token.status_code == 422
+
+    missing_encryption_key = client.put(
+        f"/v1/agents/{agent_id}/model-provider",
+        headers=headers,
+        json={
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "api_token": "deepseek-secret-token",
+        },
+    )
+    assert missing_encryption_key.status_code == 503
+
+
 def test_async_task_is_queued_for_worker():
     tenant_response = client.post(
         "/v1/admin/tenants",

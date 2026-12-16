@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import httpx
 
-from app.providers import chat_completion, create_embedding
+from app.providers import ProviderCredentials, chat_completion, create_embedding
 
 
 def test_chat_completion_calls_openai_compatible_api(monkeypatch):
@@ -34,6 +34,38 @@ def test_chat_completion_calls_openai_compatible_api(monkeypatch):
     assert payload["model"] == "test-model"
     assert payload["messages"][-1]["content"] == "Say hello"
     assert payload["temperature"] == 0.2
+
+
+def test_chat_completion_uses_selected_agent_provider_credentials(monkeypatch):
+    provider_response = httpx.Response(
+        200,
+        json={
+            "model": "qwen-plus",
+            "choices": [{"message": {"content": "Hello from Qwen"}}],
+            "usage": {},
+        },
+        request=httpx.Request(
+            "POST",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+        ),
+    )
+    credentials = ProviderCredentials(
+        api_base="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key="agent-private-token",
+    )
+
+    with patch("app.providers.httpx.post", return_value=provider_response) as post:
+        result = chat_completion(
+            model="qwen-plus",
+            prompt="Say hello",
+            credentials=credentials,
+        )
+
+    assert result["output"] == "Hello from Qwen"
+    assert post.call_args.args[0] == (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    )
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer agent-private-token"
 
 
 def test_create_embedding_calls_openai_compatible_api(monkeypatch):

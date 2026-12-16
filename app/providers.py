@@ -1,13 +1,88 @@
+from dataclasses import dataclass
 from typing import Any
 from collections.abc import AsyncIterator
 
 import httpx
 
 from app.config import settings
+from app.credentials import decrypt_credential
+from app.models import Agent
 
 
 class ModelProviderError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class ProviderCredentials:
+    api_base: str
+    api_key: str
+
+
+_PROVIDER_BASES = {
+    "openai": "https://api.openai.com/v1",
+    "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "deepseek": "https://api.deepseek.com/v1",
+}
+MODEL_PROVIDER_OPTIONS = [
+    {
+        "id": "platform",
+        "name": "平台默认",
+        "models": [],
+        "requires_api_token": False,
+    },
+    {
+        "id": "openai",
+        "name": "OpenAI",
+        "models": ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini"],
+        "requires_api_token": True,
+    },
+    {
+        "id": "qwen",
+        "name": "千问",
+        "models": ["qwen-max", "qwen-plus", "qwen-turbo", "qwen-long"],
+        "requires_api_token": True,
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "requires_api_token": True,
+    },
+]
+
+
+def provider_credentials(
+    agent: Agent,
+    snapshot: dict[str, Any] | None = None,
+) -> ProviderCredentials:
+    provider = (snapshot or {}).get("model_provider", agent.model_provider)
+    if provider == "platform":
+        return ProviderCredentials(
+            api_base=settings.openai_api_base,
+            api_key=settings.openai_api_key or "",
+        )
+    base = _PROVIDER_BASES.get(provider)
+    if base is None:
+        raise ModelProviderError(f"Unsupported model provider: {provider}")
+    encrypted_key = (snapshot or {}).get(
+        "model_api_key_encrypted", agent.model_api_key_encrypted
+    )
+    if not encrypted_key:
+        raise ModelProviderError(
+            f"No API token is configured for the {provider} provider"
+        )
+    return ProviderCredentials(
+        api_base=base,
+        api_key=decrypt_credential(encrypted_key),
+    )
+
+
+def provider_snapshot(agent: Agent) -> dict[str, str | None]:
+    return {
+        "model_provider": agent.model_provider,
+        "model_api_key_encrypted": agent.model_api_key_encrypted,
+    }
 
 
 async def chat_completion_stream(
@@ -16,8 +91,12 @@ async def chat_completion_stream(
     system_prompt: str = "",
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
+    credentials: ProviderCredentials | None = None,
 ) -> AsyncIterator[str]:
-    if not settings.openai_api_key:
+    credentials = credentials or ProviderCredentials(
+        settings.openai_api_base, settings.openai_api_key or ""
+    )
+    if not credentials.api_key:
         raise ModelProviderError("OPENAI_API_KEY is not configured")
     reserved_keys = {"model", "messages", "stream"}
     payload = {
@@ -35,8 +114,8 @@ async def chat_completion_stream(
     async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
         async with client.stream(
             "POST",
-            f"{settings.openai_api_base.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {settings.openai_api_key}", "Content-Type": "application/json"},
+            f"{credentials.api_base.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {credentials.api_key}", "Content-Type": "application/json"},
             json=payload,
         ) as response:
             response.raise_for_status()
@@ -66,8 +145,12 @@ def chat_completion(
     system_prompt: str = "",
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
+    credentials: ProviderCredentials | None = None,
 ) -> dict[str, Any]:
-    if not settings.openai_api_key:
+    credentials = credentials or ProviderCredentials(
+        settings.openai_api_base, settings.openai_api_key or ""
+    )
+    if not credentials.api_key:
         raise ModelProviderError("OPENAI_API_KEY is not configured")
 
     reserved_keys = {"model", "messages"}
@@ -84,12 +167,12 @@ def chat_completion(
         **extra_parameters,
     }
 
-    url = f"{settings.openai_api_base.rstrip('/')}/chat/completions"
+    url = f"{credentials.api_base.rstrip('/')}/chat/completions"
     try:
         response = httpx.post(
             url,
             headers={
-                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Authorization": f"Bearer {credentials.api_key}",
                 "Content-Type": "application/json",
             },
             json=payload,

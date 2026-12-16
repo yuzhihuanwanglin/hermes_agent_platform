@@ -32,6 +32,8 @@
 - [x] 返回 OpenCode 文件变更列表和补丁；差异不可用时在结果中明确返回 warning。
 - [x] 编程任务可传入受租户校验、大小受限的附件；Agent 系统提示和 Hermes 会话/长期记忆作为上下文传入，并保存完成后的对话。
 - [x] 请求支持 `route=auto|assistant|coding` 显式覆盖关键词分类。
+- [x] 平台管理员可通过环境变量配置默认聊天模型；Agent 租户可按 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并设置模型 ID 与自己的 API Token。
+- [x] Agent API Token 使用 Fernet 加密后保存；响应仅返回 Token 是否已配置。异步任务快照只保存加密后的凭证。
 - [x] OpenCode 客户端按 1.19.6 API 使用嵌套 `prompt` 输入并走 `prompt_async`；增量文本写入任务状态并通过 SSE token 事件发送。
 - [x] `route=auto` 支持将明确连接的混合请求拆分为最多 8 个顺序子任务，合并相邻同路由段并合并结果；后续子任务可参考前序结果。
 - [x] 记录任务执行尝试、耗时和成本字段；管理员概览包含 OpenCode 容量告警。
@@ -59,10 +61,11 @@
 - [x] Compose 示例为每个 Agent 单独配置模型密钥环境变量；密钥轮换后需重建相应 OpenCode 服务。
 - [x] 默认固定 OpenCode 镜像版本为 `1.19.6`。
 - [x] 任务执行日志关联、重试尝试、耗时/成本字段和运行时容量告警已实现。
+- [ ] 配置 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并部署 008 迁移后，实测使用用户自有千问/DeepSeek Token 完成真实模型请求。当前自动化测试使用假凭证和 mock API，不会产生真实供应商调用。
 
 ## 当前验证基线
 
-- `pytest -q`：54 项通过；覆盖 OpenCode 客户端/API mock、路由、混合多段执行、取消、SSE、附件、租户隔离和容量告警。
+- `pytest -q`：57 项通过；覆盖 OpenCode 客户端/API mock、Agent 级服务商/模型选择、Token 加密与任务凭证快照、路由、混合多段执行、取消、SSE、附件、租户隔离和容量告警。
 - `docker compose config` 与第二 Agent overlay 静态校验通过；`npm --prefix web run build` 通过。
 - `python -m compileall -q app tests` 通过；Alembic head 为 `20261216_007`。
 - 已在 PostgreSQL 应用 Alembic 迁移，head 为 `20261216_007`。

@@ -57,13 +57,28 @@ export OPENAI_API_BASE="https://api.openai.com/v1"
 
 Docker Compose 中，`OPENAI_API_KEY` 供 Hermes 助理模型使用；OpenCode 运行时使用独立的 `OPENCODE_AGENT_DEFAULT_API_KEY`。不要把 Agent 运行时密钥复用到 Hermes 或其他 Agent。部署前还必须在 `.env` 设置非空的 `ADMIN_API_KEY` 和强随机 `OPENCODE_PASSWORD`。
 
+平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。每个租户也可通过 Agent API 为单个 Agent 选择 OpenAI、千问或 DeepSeek，并提交该 Agent 专属模型名和 API Token；Token 使用 Fernet 加密后保存。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。模型 Token 设置接口不返回明文 Token。
+
+```bash
+# 生成一次并安全保管 Fernet 密钥（不要提交到仓库）
+python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+
+# 用户用自己的租户 API Key 为某个 Agent 选择千问
+curl -X PUT http://localhost:8000/v1/agents/<agent-id>/model-provider \
+  -H "Authorization: Bearer <tenant-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{"provider":"qwen","model":"qwen-plus","api_token":"<qwen-api-token>"}'
+```
+
+可选 `provider` 为 `platform`、`openai`、`qwen`、`deepseek`；`GET /v1/agents/model-providers` 提供各服务商的常用模型建议，`model` 可填写服务商支持的其他模型 ID。`GET /v1/agents/{agent_id}/model-provider` 只返回 provider、模型名和 Token 是否已配置，不会暴露密钥。该 Agent 配置用于 Hermes 助理调用；OpenCode 编程运行时的供应商和密钥仍由管理员按独立运行时配置。记忆 Embeddings 仍使用平台默认配置。
+
 记忆模块默认使用 `text-embedding-3-small` 生成 1536 维向量。启用向量检索和自动提取需要配置兼容 OpenAI 的聊天与 Embeddings API；容器环境已使用 pgvector PostgreSQL 镜像并在迁移中启用扩展。可通过 `EMBEDDING_MODEL`、`MEMORY_AUTO_EXTRACT`、`MEMORY_TTL_DAYS` 和 `MEMORY_MAX_LONG_TERM_ENTRIES` 调整行为。
 
 记忆 API 支持 `GET /v1/memory?agent_id=...&q=...&offset=0&limit=50` 分页与语义检索、`GET /v1/memory/stats?agent_id=...` 统计、`DELETE /v1/memory/clear?agent_id=...&scope=session` 清理，以及 `DELETE /v1/memory/sessions/{session_id}?agent_id=...` 删除会话记忆。长期记忆过期项在访问时自动清理。
 
 ## Hermes 与 OpenCode 编程路由
 
-普通助理请求由 Hermes 使用 Agent 配置的模型和记忆；识别为编程类的请求会交给 OpenCode，并以异步任务执行。任务请求可用 `route: "auto" | "assistant" | "coding"` 覆盖自动分类。`auto` 会尝试拆分由明确连接词连接、且分类结果不同的两项子任务；不明确或多次切换类型的请求仍作为单项任务处理。编程任务支持 OpenCode 会话、附件、Hermes 会话记忆、变更差异、任务状态和取消。
+普通助理请求由 Hermes 使用 Agent 配置的模型和记忆；识别为编程类的请求会交给 OpenCode，并以异步任务执行。任务请求可用 `route: "auto" | "assistant" | "coding"` 覆盖自动分类。`auto` 可按顺序拆分明确连接的混合请求，最多 8 个路由段；编程任务支持 OpenCode 会话、附件、Hermes 会话记忆、变更差异、任务状态和取消。
 
 先复制 `.env.example` 为 `.env`，设置非空的 `ADMIN_API_KEY`、强随机 `OPENCODE_PASSWORD` 和 OpenCode 模型密钥 `OPENCODE_AGENT_DEFAULT_API_KEY`，并为 Agent 准备独立工作区。默认 Compose 将 `./workspaces` 以只读方式挂载到 API 的 `/workspace`，将 `./workspaces/default` 单独读写挂载到 OpenCode 的 `/workspace`。OpenCode 服务只连接自己的 Agent 网络；Hermes API 和 Worker 同时连接应用网络与该 Agent 网络，避免代码容器直接访问 PostgreSQL、Redis 或其他 Agent 的 OpenCode 容器。默认只有一个 OpenCode 服务，因此只适合绑定给一个 Agent。PostgreSQL、Redis 和 API 的宿主机端口仅绑定到 `127.0.0.1`。
 

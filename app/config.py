@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     admin_api_key: str = "change-me"
     openai_api_base: str = "https://api.openai.com/v1"
     openai_api_key: str | None = None
+    model_credential_encryption_key: str | None = None
     embedding_model: str = "text-embedding-3-small"
     memory_auto_extract: bool = True
     memory_ttl_days: int = Field(default=90, ge=1)

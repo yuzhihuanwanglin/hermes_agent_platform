@@ -17,7 +17,11 @@ from app.memory import (
 from app.config import settings
 from app.models import Agent, FileAsset, Task
 from app.opencode import OpenCodeCancelled, opencode_completion
-from app.providers import ModelProviderError, chat_completion
+from app.providers import (
+    ModelProviderError,
+    chat_completion,
+    provider_credentials,
+)
 from app.routing import MAX_MIXED_REQUEST_STEPS
 
 logger = logging.getLogger(__name__)
@@ -84,6 +88,7 @@ def execute_task(
     if task.status == "cancelled":
         return False
     backend = task.config_snapshot.get("execution_backend", "hermes")
+    model = task.config_snapshot.get("model", agent.model)
     started_clock = time.monotonic()
     task.status = "running"
     task.started_at = datetime.utcnow()
@@ -101,6 +106,7 @@ def execute_task(
     )
 
     try:
+        credentials = provider_credentials(agent, task.config_snapshot)
         prompt = str(task.input.get("prompt") or task.input.get("message") or "")
         memory_session_id = None
         if backend in ("opencode", "hybrid"):
@@ -217,11 +223,14 @@ def execute_task(
                             warnings.extend(part["warnings"])
                     else:
                         part = chat_completion(
-                            model=agent.model,
+                            model=model,
                             prompt=step_prompt,
                             system_prompt=agent.system_prompt,
-                            parameters=agent.model_parameters,
+                            parameters=task.config_snapshot.get(
+                                "model_parameters", agent.model_parameters
+                            ),
                             context=context,
+                            credentials=credentials,
                         )
                     part_usage = part.get("usage")
                     if isinstance(part_usage, dict):
@@ -235,7 +244,7 @@ def execute_task(
                     outputs.append(f"{label}:\n{part['output']}")
                 result = {
                     "output": "\n\n".join(outputs),
-                    "model": f"{agent.model} + {settings.opencode_model}",
+                    "model": f"{model} + {settings.opencode_model}",
                     "usage": usage,
                     "provider": "hybrid",
                     "cost": cost,
@@ -252,11 +261,14 @@ def execute_task(
                 query=prompt,
             )
             result = chat_completion(
-                model=agent.model,
+                model=model,
                 prompt=prompt,
                 system_prompt=agent.system_prompt,
-                parameters=agent.model_parameters,
+                parameters=task.config_snapshot.get(
+                    "model_parameters", agent.model_parameters
+                ),
                 context=context,
+                credentials=credentials,
             )
         else:
             raise ValueError(f"Unknown task execution backend: {backend}")
@@ -337,12 +349,19 @@ def execute_task(
                 prompt=prompt,
                 output=result["output"],
                 memory_mode=agent.memory_mode,
-                model=agent.model,
+                model=model,
+                credentials=credentials,
             )
             if agent.memory_mode == "long_term":
                 try:
                     extract_long_term_memories(
-                        db, task.tenant_id, agent.id, agent.model, prompt, result["output"]
+                        db,
+                        task.tenant_id,
+                        agent.id,
+                        model,
+                        prompt,
+                        result["output"],
+                        credentials=credentials,
                     )
                 except (ModelProviderError, ValueError):
                     logger.exception("Could not extract long-term memories for task %s", task.id)

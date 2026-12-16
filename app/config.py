@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     opencode_timeout_seconds: int = Field(default=270, ge=1)
     opencode_health_timeout_seconds: float = Field(default=5, gt=0)
     opencode_attachment_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1)
+    opencode_runtime_concurrency_limit: int = Field(default=8, ge=1)
     opencode_workspace_root: str = "./workspaces"
     opencode_runtime_hosts: str = "opencode"
     model_request_timeout_seconds: float = 60

@@ -20,7 +20,7 @@ from app.memory import (
 from app.models import Agent, FileAsset, Task
 from app.opencode import OpenCodeError, opencode_interrupt
 from app.providers import ModelProviderError, chat_completion_stream
-from app.routing import classify_task
+from app.routing import classify_task, decompose_mixed_request
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.webhooks import validate_webhook_url
@@ -66,8 +66,18 @@ def _sse_text(output: str):
     yield "\n"
 
 
+def _sse_token(text: str) -> str:
+    return f"event: token\ndata: {json.dumps(text, ensure_ascii=False)}\n\n"
+
+
 def _route_for(payload: TaskCreate, prompt: str) -> str:
     return classify_task(prompt) if payload.route == "auto" else payload.route
+
+
+def _execution_plan(payload: TaskCreate, prompt: str) -> list[dict[str, str]] | None:
+    if payload.route != "auto":
+        return None
+    return decompose_mixed_request(prompt)
 
 
 def _read_task_state(task_id: str, tenant_id: str) -> dict | None:
@@ -101,8 +111,10 @@ async def stream_task(
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
-    route = _route_for(payload, prompt)
-    if route == "coding":
+    execution_plan = _execution_plan(payload, prompt)
+    route = "hybrid" if execution_plan else _route_for(payload, prompt)
+    if route in ("coding", "hybrid"):
+        execution_backend = "hybrid" if route == "hybrid" else "opencode"
         _validate_coding_runtime(agent)
         _validate_coding_files(db, tenant.id, payload)
         if payload.webhook_url and not validate_webhook_url(payload.webhook_url):
@@ -130,8 +142,9 @@ async def stream_task(
                 "model_parameters": agent.model_parameters,
                 "tools": agent.tools,
                 "memory_mode": agent.memory_mode,
-                "execution_backend": "opencode",
+                "execution_backend": execution_backend,
                 "routing_decision": route,
+                "execution_plan": execution_plan,
                 "coding_workspace": agent.coding_workspace,
                 "opencode_base_url": agent.opencode_base_url,
             },
@@ -157,17 +170,35 @@ async def stream_task(
             deadline = time.monotonic() + max_wait
             last_progress = None
             last_heartbeat = time.monotonic()
+            streamed_output = ""
             while time.monotonic() < deadline:
                 state = await asyncio.to_thread(_read_task_state, task.id, tenant.id)
                 if state is None:
                     yield "event: error\ndata: {\"detail\":\"Task record disappeared\"}\n\n"
                     return
                 status = state["status"]
+                result = state["result"] if isinstance(state["result"], dict) else {}
+                current_output = result.get("partial_output")
+                if not isinstance(current_output, str):
+                    current_output = result.get("output", "")
+                if (
+                    isinstance(current_output, str)
+                    and current_output.startswith(streamed_output)
+                ):
+                    delta = current_output[len(streamed_output):]
+                    if delta:
+                        yield _sse_token(delta)
+                        streamed_output = current_output
                 if status in ("succeeded", "failed", "cancelled", "timed_out"):
                     if status == "succeeded":
-                        result = state["result"] or {}
-                        for event in _sse_text(str(result.get("output", ""))):
-                            yield event
+                        final_output = str(result.get("output", ""))
+                        if not streamed_output:
+                            for event in _sse_text(final_output):
+                                yield event
+                        elif final_output.startswith(streamed_output):
+                            remainder = final_output[len(streamed_output):]
+                            if remainder:
+                                yield _sse_token(remainder)
                         yield f"event: result\ndata: {json.dumps(result, ensure_ascii=False)}\n\n"
                         yield "data: [DONE]\n\n"
                     else:
@@ -182,7 +213,7 @@ async def stream_task(
                 elif time.monotonic() - last_heartbeat >= 15:
                     yield ": keep-alive\n\n"
                     last_heartbeat = time.monotonic()
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.1)
             error = {"task_id": task.id, "detail": "Timed out waiting for the coding task; query task status to check its final result"}
             yield f"event: error\ndata: {json.dumps(error, ensure_ascii=False)}\n\n"
 
@@ -264,12 +295,13 @@ def create_task(
     if agent is None:
         raise HTTPException(status_code=404, detail="Enabled Agent not found")
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
-    route = _route_for(payload, prompt)
-    backend = "opencode" if route == "coding" else "hermes"
-    if backend == "opencode":
+    execution_plan = _execution_plan(payload, prompt)
+    route = "hybrid" if execution_plan else _route_for(payload, prompt)
+    backend = "hybrid" if route == "hybrid" else "opencode" if route == "coding" else "hermes"
+    if backend in ("opencode", "hybrid"):
         _validate_coding_runtime(agent)
         _validate_coding_files(db, tenant.id, payload)
-    execution_mode = "async" if backend == "opencode" else payload.mode
+    execution_mode = "async" if backend in ("opencode", "hybrid") else payload.mode
 
     task = Task(
         tenant_id=tenant.id,
@@ -291,8 +323,9 @@ def create_task(
             "memory_mode": agent.memory_mode,
             "execution_backend": backend,
             "routing_decision": route,
-            "coding_workspace": agent.coding_workspace if backend == "opencode" else None,
-            "opencode_base_url": agent.opencode_base_url if backend == "opencode" else None,
+            "execution_plan": execution_plan,
+            "coding_workspace": agent.coding_workspace if backend in ("opencode", "hybrid") else None,
+            "opencode_base_url": agent.opencode_base_url if backend in ("opencode", "hybrid") else None,
         },
     )
     db.add(task)

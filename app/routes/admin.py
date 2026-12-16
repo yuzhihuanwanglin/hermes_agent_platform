@@ -1,3 +1,4 @@
+import math
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -61,11 +62,37 @@ def list_tenants(db: Session = Depends(get_db), authorization: str = Header(...)
 @router.get("/overview")
 def overview(db: Session = Depends(get_db), authorization: str = Header(...)):
     require_admin(authorization)
+    active_by_agent = dict(
+        db.query(Task.agent_id, func.count(Task.id))
+        .filter(Task.status.in_(("queued", "running")))
+        .group_by(Task.agent_id)
+        .all()
+    )
+    threshold = max(1, math.ceil(settings.opencode_runtime_concurrency_limit * 0.8))
+    capacity_alerts = []
+    for agent in db.query(Agent).filter(
+        Agent.coding_workspace.is_not(None),
+        Agent.opencode_base_url.is_not(None),
+    ):
+        active = active_by_agent.get(agent.id, 0)
+        if active >= threshold:
+            capacity_alerts.append({
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "active_tasks": active,
+                "limit": settings.opencode_runtime_concurrency_limit,
+                "severity": (
+                    "critical"
+                    if active >= settings.opencode_runtime_concurrency_limit
+                    else "warning"
+                ),
+            })
     return {
         "tenant_count": db.query(func.count(Tenant.id)).scalar() or 0,
         "agent_count": db.query(func.count(Agent.id)).scalar() or 0,
         "running_tasks": db.query(func.count(Task.id)).filter(Task.status == "running").scalar() or 0,
         "queued_tasks": db.query(func.count(Task.id)).filter(Task.status == "queued").scalar() or 0,
+        "capacity_alerts": capacity_alerts,
     }
 
 

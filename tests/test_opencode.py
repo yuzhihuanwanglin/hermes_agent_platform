@@ -1,21 +1,91 @@
+import json
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 import pytest
+import yaml
 
 from app.config import settings
 from app.opencode import opencode_completion, opencode_interrupt, opencode_runtime_health
 
 
-class FakeClient:
-    def __init__(self):
-        self.calls = []
+class FakeEventResponse:
+    def __init__(self, client):
+        self.client = client
+        self.status_code = 200
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_args):
         return None
+
+    def raise_for_status(self):
+        return None
+
+    def iter_lines(self):
+        session_id = self.client.calls[0][2]["json"]["id"]
+        prompt_id = self.client.calls[1][2]["json"]["id"]
+        assistant = {
+            "id": "msg_assistant",
+            "role": "assistant",
+            "parentID": prompt_id,
+            "time": {"created": 1},
+        }
+        events = [
+            {
+                "type": "message.updated",
+                "properties": {"sessionID": session_id, "info": assistant},
+            },
+            {
+                "type": "message.part.delta",
+                "properties": {
+                    "sessionID": session_id,
+                    "messageID": "msg_assistant",
+                    "field": "text",
+                    "delta": "Implemented ",
+                },
+            },
+            {
+                "type": "message.part.delta",
+                "properties": {
+                    "sessionID": session_id,
+                    "messageID": "msg_assistant",
+                    "field": "text",
+                    "delta": "successfully",
+                },
+            },
+            {
+                "type": "message.updated",
+                "properties": {
+                    "sessionID": session_id,
+                    "info": {
+                        **assistant,
+                        "time": {"created": 1, "completed": 2},
+                    },
+                },
+            },
+        ]
+        for event in events:
+            yield f"data: {json.dumps({'payload': event})}"
+            yield ""
+
+
+class FakeClient:
+    def __init__(self):
+        self.calls = []
+        self.stream_calls = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return None
+
+    def stream(self, method, url, **kwargs):
+        self.stream_calls.append((method, url, kwargs))
+        return FakeEventResponse(self)
 
     def request(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
@@ -32,7 +102,11 @@ class FakeClient:
                 json={
                     "data": [
                         {
-                            "info": {"role": "assistant"},
+                            "info": {
+                                "role": "assistant",
+                                "cost": 0.25,
+                                "tokens": {"input": 12, "output": 8},
+                            },
                             "parts": [{"type": "text", "text": "Implemented successfully"}],
                         }
                     ]
@@ -62,6 +136,7 @@ def test_opencode_completion_creates_idempotent_session_prompt_and_returns_text(
     monkeypatch.setattr(settings, "opencode_password", "test-password")
     monkeypatch.setattr(settings, "opencode_model", "openai/gpt-4.1")
     client = FakeClient()
+    text_deltas = []
     files = [{
         "uri": "data:text/plain;base64,aGVsbG8=",
         "source": {"type": "inline"},
@@ -77,18 +152,24 @@ def test_opencode_completion_creates_idempotent_session_prompt_and_returns_text(
             prompt="Fix the bug",
             opencode_base_url="http://opencode:4096/",
             files=files,
+            on_text_delta=text_deltas.append,
         )
 
     assert result["output"] == "Implemented successfully"
+    assert "".join(text_deltas) == result["output"]
     assert result["provider"] == "opencode"
+    assert result["cost"] == 0.25
+    assert result["usage"] == {"input": 12, "output": 8}
     assert [call[0] for call in client.calls] == ["POST", "POST", "POST", "GET", "GET"]
+    assert client.calls[1][1].endswith("/prompt_async")
+    assert client.stream_calls[0][0:2] == ("GET", "http://opencode:4096/global/event")
     create_payload = client.calls[0][2]["json"]
     prompt_payload = client.calls[1][2]["json"]
     assert create_payload["location"]["directory"] == "/workspace"
     assert create_payload["id"].startswith("ses_")
     assert prompt_payload["id"].startswith("msg_")
-    assert prompt_payload["text"] == "Fix the bug"
-    assert prompt_payload["files"] == files
+    assert prompt_payload["prompt"]["text"] == "Fix the bug"
+    assert prompt_payload["prompt"]["files"] == files
     assert result["changes"][0]["file"] == "src/main.py"
     assert result["warnings"] == []
 
@@ -110,6 +191,35 @@ def test_runtime_health_and_interrupt_use_authenticated_api(monkeypatch):
     assert client.calls[0][0:2] == ("GET", "http://opencode:4096/api/session")
     assert client.calls[1][0] == "POST"
     assert client.calls[1][1].endswith("/interrupt")
+
+
+def test_compose_protects_each_opencode_server_with_server_password_env():
+    root = Path(__file__).resolve().parents[1]
+    configurations = [
+        (
+            root / "docker-compose.yml",
+            "opencode",
+            "${OPENCODE_AGENT_DEFAULT_API_KEY:-}",
+        ),
+        (
+            root / "deploy/docker-compose.agent2.example.yml",
+            "opencode-agent-2",
+            "${OPENCODE_AGENT_2_API_KEY:-}",
+        ),
+    ]
+
+    for path, service_name, provider_key in configurations:
+        config = yaml.safe_load(path.read_text())
+        service = config["services"][service_name]
+        environment = service["environment"]
+        assert "OPENCODE_SERVER_PASSWORD" in environment
+        assert "OPENCODE_PASSWORD" not in environment
+        assert environment["OPENAI_API_KEY"] == provider_key
+        assert service["image"] == "${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:1.19.6}"
+        provider_config = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
+        assert provider_config["provider"]["openai"]["options"]["baseURL"] == (
+            "${OPENAI_API_BASE:-https://api.openai.com/v1}"
+        )
 
 
 def test_opencode_attachments_are_tenant_scoped_and_inline(monkeypatch, tmp_path):

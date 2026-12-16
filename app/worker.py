@@ -1,8 +1,11 @@
 from datetime import datetime
+import logging
 
 from celery import Celery
 
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 celery_app = Celery(
@@ -48,7 +51,13 @@ def execute_task_by_id(self, task_id: str) -> None:
                 }, task.webhook_secret)
             return
         try:
-            succeeded = execute_task(db, task, agent, re_raise=True)
+            succeeded = execute_task(
+                db,
+                task,
+                agent,
+                re_raise=True,
+                attempt=self.request.retries + 1,
+            )
             if succeeded:
                 db.refresh(task)
                 if task.webhook_url:
@@ -62,6 +71,16 @@ def execute_task_by_id(self, task_id: str) -> None:
             if task.status == "cancelled":
                 return
             if self.request.retries < settings.task_retry_limit:
+                logger.warning(
+                    "Task attempt failed; scheduling retry",
+                    extra={
+                        "task_id": task.id,
+                        "tenant_id": task.tenant_id,
+                        "agent_id": task.agent_id,
+                        "attempt": self.request.retries + 1,
+                        "retry_limit": settings.task_retry_limit,
+                    },
+                )
                 raise self.retry(
                     exc=exc,
                     countdown=settings.task_retry_backoff_seconds * (2 ** self.request.retries),

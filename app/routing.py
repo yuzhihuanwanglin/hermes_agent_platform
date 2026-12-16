@@ -23,6 +23,11 @@ _CODE_FILE_OR_TRACE = re.compile(
     r"traceback \(most recent call last\)|\bat line \d+\b",
     re.IGNORECASE,
 )
+_MIXED_REQUEST_SEPARATOR = re.compile(
+    r"\s+(?:and(?:\s+also|\s+then)?|also|additionally|plus)\s+|"
+    r"[,!?;，。！？；]+\s*|\.(?=\s+)|同时|另外|然后|并且|还要",
+    re.IGNORECASE,
+)
 
 
 def classify_task(prompt: str) -> str:
@@ -33,3 +38,20 @@ def classify_task(prompt: str) -> str:
     if _CODE_ACTION.search(normalized) and _CODE_CONTEXT.search(normalized):
         return "coding"
     return "assistant"
+
+
+def decompose_mixed_request(prompt: str) -> list[dict[str, str]] | None:
+    """Split only explicit clauses that independently route to different backends."""
+    clauses = [clause.strip(" \t\r\n,，;；。.!?！？") for clause in _MIXED_REQUEST_SEPARATOR.split(prompt)]
+    clauses = [clause for clause in clauses if clause]
+    routes = [classify_task(clause) for clause in clauses]
+    if "assistant" not in routes or "coding" not in routes:
+        return None
+
+    plan: list[dict[str, str]] = []
+    for route, clause in zip(routes, clauses):
+        if plan and plan[-1]["route"] == route:
+            plan[-1]["prompt"] += f"\n{clause}"
+        else:
+            plan.append({"route": route, "prompt": clause})
+    return plan if len(plan) == 2 else None

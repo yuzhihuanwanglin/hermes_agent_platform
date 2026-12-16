@@ -15,11 +15,11 @@ services:
         condition: service_started
 
   opencode-agent-2:
-    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:latest}
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:1.19.6}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENAI_API_KEY: ${OPENCODE_AGENT_2_API_KEY:-}
       OPENCODE_CONFIG_CONTENT: >-
         {"provider":{"openai":{"options":{"baseURL":"${OPENAI_API_BASE:-https://api.openai.com/v1}"}}}}
     expose:

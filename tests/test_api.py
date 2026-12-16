@@ -195,6 +195,70 @@ def test_admin_can_assign_isolated_opencode_runtime(monkeypatch, tmp_path):
     assert invalid_host.status_code == 400
 
 
+def test_admin_overview_reports_runtime_capacity_alert(monkeypatch, tmp_path):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import Task
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "capacity-opencode")
+    monkeypatch.setattr(settings, "opencode_runtime_concurrency_limit", 2)
+    (tmp_path / "capacity-agent").mkdir()
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Capacity Tenant", "api_key": "capacity-task-key-123"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer capacity-task-key-123"},
+        json={"name": "Capacity Agent"},
+    )
+    agent_id = agent.json()["id"]
+    configured = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={
+            "workspace_path": "capacity-agent",
+            "opencode_url": "http://capacity-opencode:4096",
+        },
+    )
+    assert configured.status_code == 200
+
+    db = SessionLocal()
+    try:
+        db.add_all(
+            [
+                Task(
+                    tenant_id=tenant.json()["id"],
+                    agent_id=agent_id,
+                    status="running",
+                    mode="async",
+                )
+                for _ in range(2)
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.get(
+        "/v1/admin/overview",
+        headers={"Authorization": "Bearer change-me"},
+    )
+    assert response.status_code == 200
+    assert response.json()["capacity_alerts"] == [
+        {
+            "agent_id": agent_id,
+            "agent_name": "Capacity Agent",
+            "active_tasks": 2,
+            "limit": 2,
+            "severity": "critical",
+        }
+    ]
+
+
 def test_coding_task_is_queued_for_opencode(monkeypatch, tmp_path):
     from app.config import settings
 
@@ -238,6 +302,100 @@ def test_coding_task_is_queued_for_opencode(monkeypatch, tmp_path):
     assert response.json()["mode"] == "async"
     assert response.json()["status"] == "queued"
     apply_async.assert_called_once()
+
+
+def test_mixed_auto_route_runs_assistant_and_coding_subtasks(monkeypatch, tmp_path):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.execution import execute_task
+    from app.models import Agent, Task
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", "hybrid-opencode")
+    (tmp_path / "hybrid-agent").mkdir()
+
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Hybrid Tenant", "api_key": "hybrid-task-key-123456"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer hybrid-task-key-123456"},
+        json={"name": "Hybrid Agent", "memory_mode": "none"},
+    )
+    assert tenant.status_code == agent.status_code == 201
+    agent_id = agent.json()["id"]
+    configured = client.patch(
+        f"/v1/admin/agents/{agent_id}/coding-runtime",
+        headers={"Authorization": "Bearer change-me"},
+        json={"workspace_path": "hybrid-agent", "opencode_url": "http://hybrid-opencode:4096"},
+    )
+    assert configured.status_code == 200
+
+    with patch("app.routes.tasks.execute_task_by_id.apply_async") as apply_async:
+        response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer hybrid-task-key-123456"},
+            json={
+                "agent_id": agent_id,
+                "input": {
+                    "prompt": "Explain HTTP caching and add a cache header to app.py"
+                },
+                "route": "auto",
+            },
+        )
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    apply_async.assert_called_once()
+
+    db = SessionLocal()
+    try:
+        task = db.query(Task).filter(Task.id == response.json()["id"]).one()
+        stored_agent = db.query(Agent).filter(Agent.id == agent_id).one()
+        assert task.config_snapshot["execution_backend"] == "hybrid"
+        assert [step["route"] for step in task.config_snapshot["execution_plan"]] == [
+            "assistant",
+            "coding",
+        ]
+
+        def fake_coding_completion(**kwargs):
+            kwargs["on_text_delta"]("Code response")
+            return {
+                "output": "Code response",
+                "model": "openai/gpt-4.1",
+                "usage": {},
+                "provider": "opencode",
+                "changes": [{"file": "app.py", "status": "modified"}],
+                "warnings": [],
+            }
+
+        with patch(
+            "app.execution.chat_completion",
+            return_value={
+                "output": "Caching explained",
+                "model": "assistant-model",
+                "usage": {},
+                "provider": "assistant",
+            },
+        ) as assistant_completion, patch(
+            "app.execution.opencode_completion",
+            side_effect=fake_coding_completion,
+        ) as coding_completion:
+            assert execute_task(db, task, stored_agent) is True
+        db.refresh(task)
+        assert task.status == "succeeded"
+        assert task.result["output"] == (
+            "Assistant response:\nCaching explained\n\nCoding result:\nCode response"
+        )
+        assert task.result["changes"] == [{"file": "app.py", "status": "modified"}]
+        assert task.result["metrics"]["attempt"] == 1
+        assert task.result["metrics"]["duration_ms"] >= 0
+        assistant_completion.assert_called_once()
+        coding_completion.assert_called_once()
+    finally:
+        db.close()
 
 
 def test_coding_task_can_be_cancelled_in_opencode(monkeypatch, tmp_path):
@@ -326,20 +484,42 @@ def test_coding_stream_tracks_durable_task_and_emits_result(monkeypatch, tmp_pat
     )
     assert configured.status_code == 200
 
-    def finish_task(args=None, task_id=None, **_kwargs):
+    states = iter(
+        [
+            {
+                "status": "running",
+                "progress": 30,
+                "result": {"partial_output": "Streamed ", "streaming": True},
+                "error": None,
+            },
+            {
+                "status": "succeeded",
+                "progress": 100,
+                "result": {
+                    "output": "Streamed coding result",
+                    "changes": [{"file": "src/main.py", "status": "modified"}],
+                },
+                "error": None,
+            },
+        ]
+    )
+
+    def read_task_state(task_id, tenant_id):
+        state = next(states)
         db = SessionLocal()
         try:
             task = db.query(Task).filter(Task.id == task_id).one()
-            task.status = "succeeded"
-            task.result = {
-                "output": "Streamed coding result",
-                "changes": [{"file": "src/main.py", "status": "modified"}],
-            }
+            task.status = state["status"]
+            task.progress = state["progress"]
+            task.result = state["result"]
             db.commit()
         finally:
             db.close()
+        return state
 
-    with patch("app.routes.tasks.execute_task_by_id.apply_async", side_effect=finish_task):
+    with patch("app.routes.tasks.execute_task_by_id.apply_async"), patch(
+        "app.routes.tasks._read_task_state", side_effect=read_task_state
+    ):
         response = client.post(
             "/v1/tasks/stream",
             headers={"Authorization": "Bearer stream-task-key-123456"},
@@ -353,6 +533,8 @@ def test_coding_stream_tracks_durable_task_and_emits_result(monkeypatch, tmp_pat
     assert response.status_code == 200
     assert "event: task" in response.text
     assert "Streamed coding result" in response.text
+    assert 'event: token\ndata: "Streamed "' in response.text
+    assert 'event: token\ndata: "coding result"' in response.text
     assert '"file": "src/main.py"' in response.text
     assert "data: [DONE]" in response.text
 

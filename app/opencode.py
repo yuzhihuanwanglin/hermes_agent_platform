@@ -1,5 +1,6 @@
 import hashlib
 import json
+import time
 from collections.abc import Callable
 
 import httpx
@@ -66,6 +67,126 @@ def _json_payload(response: httpx.Response) -> dict:
     return payload
 
 
+def _event_payload(line: str) -> tuple[str, dict[str, object]] | None:
+    if not line.startswith("data:"):
+        return None
+    try:
+        event = json.loads(line[5:].strip())
+    except json.JSONDecodeError as exc:
+        raise OpenCodeError("OpenCode returned invalid event JSON") from exc
+    if not isinstance(event, dict):
+        raise OpenCodeError("OpenCode returned an invalid event")
+    payload = event.get("payload")
+    if isinstance(payload, dict):
+        event_type = payload.get("type")
+        properties = payload.get("properties")
+    else:
+        event_type = event.get("type")
+        properties = event.get("data", event.get("properties"))
+    if not isinstance(event_type, str) or not isinstance(properties, dict):
+        return None
+    return event_type, properties
+
+
+def _prompt_with_events(
+    client: httpx.Client,
+    base_url: str,
+    session_id: str,
+    prompt_id: str,
+    prompt_payload: dict[str, object],
+    cancelled_check: Callable[[], bool] | None,
+    on_text_delta: Callable[[str], None] | None,
+) -> None:
+    assistant_ids: set[str] = set()
+    pending_deltas: dict[str, list[str]] = {}
+    completed = False
+    last_cancel_check = time.monotonic()
+
+    try:
+        with client.stream("GET", f"{base_url}/global/event") as event_response:
+            event_response.raise_for_status()
+            _request(
+                client,
+                "POST",
+                f"{base_url}/api/session/{session_id}/prompt_async",
+                json=prompt_payload,
+            )
+            for line in event_response.iter_lines():
+                now = time.monotonic()
+                if cancelled_check and now - last_cancel_check >= 1:
+                    last_cancel_check = now
+                    if cancelled_check():
+                        raise OpenCodeCancelled("OpenCode task was cancelled")
+
+                event = _event_payload(line)
+                if event is None:
+                    continue
+                event_type, data = event
+                if data.get("sessionID") != session_id:
+                    continue
+
+                if event_type == "message.updated":
+                    info = data.get("info")
+                    if (
+                        isinstance(info, dict)
+                        and info.get("role") == "assistant"
+                        and info.get("parentID") == prompt_id
+                        and isinstance(info.get("id"), str)
+                    ):
+                        assistant_id = info["id"]
+                        assistant_ids.add(assistant_id)
+                        for delta in pending_deltas.pop(assistant_id, []):
+                            if on_text_delta:
+                                on_text_delta(delta)
+                        event_time = info.get("time")
+                        completed = (
+                            isinstance(event_time, dict)
+                            and event_time.get("completed") is not None
+                        )
+                elif event_type == "message.part.delta":
+                    message_id = data.get("messageID")
+                    delta = data.get("delta")
+                    if (
+                        isinstance(message_id, str)
+                        and isinstance(delta, str)
+                        and data.get("field") == "text"
+                    ):
+                        if message_id in assistant_ids:
+                            if on_text_delta:
+                                on_text_delta(delta)
+                        else:
+                            pending_deltas.setdefault(message_id, []).append(delta)
+                elif event_type == "session.idle":
+                    completed = bool(assistant_ids)
+                elif event_type == "session.status":
+                    status = data.get("status")
+                    if (
+                        assistant_ids
+                        and isinstance(status, dict)
+                        and status.get("type") == "idle"
+                    ):
+                        completed = True
+                elif event_type == "session.error":
+                    detail = json.dumps(data.get("error", {}), ensure_ascii=False)[:500]
+                    raise OpenCodeError(f"OpenCode session failed: {detail}")
+
+                if completed:
+                    break
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:500]
+        raise OpenCodeError(
+            f"OpenCode event stream returned HTTP {exc.response.status_code}: {detail}",
+            status_code=exc.response.status_code,
+        ) from exc
+    except httpx.TimeoutException as exc:
+        raise OpenCodeError("OpenCode event stream timed out") from exc
+    except httpx.RequestError as exc:
+        raise OpenCodeError(f"OpenCode event stream failed: {exc}") from exc
+
+    if not completed:
+        raise OpenCodeError("OpenCode event stream ended before the assistant response completed")
+
+
 def _client(timeout: float | None = None) -> httpx.Client:
     if not settings.opencode_password:
         raise OpenCodeError("OPENCODE_PASSWORD is not configured")
@@ -119,7 +240,8 @@ def opencode_completion(
     prompt: str,
     opencode_base_url: str,
     cancelled_check: Callable[[], bool] | None = None,
-    files: list[dict[str, str]] | None = None,
+    files: list[dict[str, object]] | None = None,
+    on_text_delta: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
     base_url = opencode_base_url.rstrip("/")
     session_id = _session_id(tenant_id, agent_id, external_session_id)
@@ -140,26 +262,24 @@ def opencode_completion(
             raise OpenCodeError("OpenCode failed to create a session")
         if cancelled_check and cancelled_check():
             raise OpenCodeCancelled("OpenCode task was cancelled before prompt submission")
+        message_id = _message_id(task_id)
+        prompt_input: dict[str, object] = {"text": prompt}
+        if files:
+            prompt_input["files"] = files
         prompt_payload: dict[str, object] = {
-            "id": _message_id(task_id),
-            "text": prompt,
+            "id": message_id,
+            "prompt": prompt_input,
             "delivery": "queue",
         }
-        if files:
-            prompt_payload["files"] = files
-        _request(
-            client,
-            "POST",
-            f"{base_url}/api/session/{session_id}/prompt",
-            json=prompt_payload,
+        _prompt_with_events(
+            client=client,
+            base_url=base_url,
+            session_id=session_id,
+            prompt_id=message_id,
+            prompt_payload=prompt_payload,
+            cancelled_check=cancelled_check,
+            on_text_delta=on_text_delta,
         )
-        if cancelled_check and cancelled_check():
-            _request(
-                client,
-                "POST",
-                f"{base_url}/api/session/{session_id}/interrupt",
-            )
-            raise OpenCodeCancelled("OpenCode task was cancelled")
         _request(
             client,
             "POST",
@@ -207,11 +327,14 @@ def opencode_completion(
             and isinstance(part.get("text"), str)
         ).strip()
         if output:
+            usage = info.get("tokens")
+            cost = info.get("cost")
             return {
                 "output": output,
                 "model": settings.opencode_model,
-                "usage": {},
+                "usage": usage if isinstance(usage, dict) else {},
                 "provider": "opencode",
+                "cost": cost if isinstance(cost, (int, float)) else 0,
                 "changes": changes,
                 "warnings": [changes_warning] if changes_warning else [],
             }

@@ -32,34 +32,39 @@
 - [x] 返回 OpenCode 文件变更列表和补丁；差异不可用时在结果中明确返回 warning。
 - [x] 编程任务可传入受租户校验、大小受限的附件；Agent 系统提示和 Hermes 会话/长期记忆作为上下文传入，并保存完成后的对话。
 - [x] 请求支持 `route=auto|assistant|coding` 显式覆盖关键词分类。
+- [x] OpenCode 客户端按 1.19.6 API 使用嵌套 `prompt` 输入并走 `prompt_async`；增量文本写入任务状态并通过 SSE token 事件发送。
+- [x] `route=auto` 支持将明确连接的两段助理/编程请求拆分执行并合并结果；超过一次路由切换的多段提示不自动拆分。
+- [x] 记录任务执行尝试、耗时和成本字段；管理员概览包含 OpenCode 容量告警。
+- [x] Compose 分离 Hermes 与各 OpenCode Agent 的模型密钥，并默认固定 OpenCode `1.19.6`。
 
 ## 仍未完成 / 手动部署的限制
 
 ### P0：真实环境端到端验收
 
-- [ ] 在 PostgreSQL 上实际执行 Alembic 迁移。
-- [ ] 启动 Compose 并验证当前 OpenCode 镜像版本、Basic Auth、模型供应商和工作区写入。
-- [ ] 验证真实端到端流程：创建 Agent → 手动部署专属服务 → 绑定 → 编程修改 → 读取差异 → 取消任务。
-- [ ] 用两个实际运行的 Agent 容器验证互相无法访问工作区或管理服务；Compose 网络配置已静态验证，但尚无容器级隔离测试。
+- [x] 在 PostgreSQL 上实际执行 Alembic 迁移，数据库到达 `20261216_007`。
+- [x] 启动 Compose 并验证 OpenCode `1.19.6`、Basic Auth（未认证请求 401、认证请求 200）、OpenCode 工作区可写及 API 工作区只读挂载。
+- [x] 用两个运行中的 Agent 容器检查网络隔离：容器不能解析/访问对方运行时或 API、Worker、PostgreSQL、Redis。
+- [ ] 完成真实编程任务端到端：异步 Hermes 助理任务已用本地 mock 成功；OpenCode 任务的提示路径/请求体已按 1.19.6 schema 修正，但当前本地 mock 流未成功完成。仍需使用可工作的模型端点验收编程修改、差异返回和取消流程；真实供应商调用尚无密钥。
 
 ### P1：路由与流式能力
 
 - [ ] 关键词分类器仍不是语义模型；需要基于真实请求集评估误路由，必要时引入可配置分类器。
-- [ ] 编程 SSE 目前推送状态并在完成后给出最终答案；如需逐 token 流式输出，需要接入并关联 OpenCode event stream。
-- [ ] 同一请求同时包含助理和编程子任务时，目前不会自动拆分。
+- [x] 编程 SSE 支持状态/进度、OpenCode token 增量和最终结果；自动化测试覆盖事件映射与任务持久化，真实模型流仍待 P0 端到端验收。
+- [x] 自动路由可拆分由明确连接词分隔、且分别命中助理/编程的两段请求；复杂多段或含糊请求不会自动拆分。
 
 ### P1：手动部署运维与生产加固
 
 - [ ] 手动 Compose 不能自动创建/删除每 Agent 运行时；管理员需维护服务定义、网络和工作区目录。
 - [ ] 管理 API 可验证 URL 白名单和 API 可达性，但不能证明 operator 登记的工作区路径与容器 bind mount 一致；部署时必须人工核对。
-- [ ] 增加任务执行日志关联、重试次数/耗时/成本指标和运行时容量告警。
-- [ ] 细化每 Agent 模型密钥隔离与轮换；当前示例通过环境变量配置，多个实例可共用供应商密钥。
-- [ ] 生产配置中固定已验证的 OpenCode 镜像版本；当前默认仍是 `latest`。
+- [x] 增加任务执行日志关联、重试尝试、耗时/成本字段和运行时容量告警。
+- [x] Compose 示例为每个 Agent 单独配置模型密钥环境变量；密钥轮换后需重建相应 OpenCode 服务。
+- [x] 默认固定已验证的 OpenCode 镜像版本为 `1.19.6`。
 
 ## 当前验证基线
 
-- `pytest -q`：34 项通过；包含 OpenCode 客户端/API mock、路由、取消、SSE、附件及租户隔离测试。
-- `docker compose config` 与第二 Agent overlay 静态校验通过。
-- `npm --prefix web run build`：通过。
-- `compileall` 与 Alembic 脚本链检查通过；迁移 head 为 `20261216_007`。
-- 尚未连接真实 PostgreSQL、OpenCode 容器或模型供应商执行端到端测试；迁移尚未在 PostgreSQL 实际应用。
+- `pytest -q`：41 项通过；覆盖 OpenCode 客户端/API mock、路由、取消、SSE、附件、租户隔离和容量告警。
+- `docker compose config` 与第二 Agent overlay 静态校验通过；`npm --prefix web run build` 通过。
+- `python -m compileall -q app tests` 通过；Alembic head 为 `20261216_007`。
+- 已在 PostgreSQL 应用 Alembic 迁移，head 为 `20261216_007`。
+- Docker 端到端已验证 API→Celery Worker→本地 mock 的助理任务；OpenCode 容器认证、版本、工作区挂载和网络隔离已实测。
+- OpenCode 编程任务的真实模型推理、token SSE、文件差异与取消仍待可工作的模型端点完成端到端验收；本地 mock 流测试未通过，真实供应商密钥未配置。

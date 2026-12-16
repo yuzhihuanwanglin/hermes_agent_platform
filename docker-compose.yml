@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: hermes
       POSTGRES_PASSWORD: hermes
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -39,7 +39,7 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
-      ADMIN_API_KEY: change-me
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
@@ -48,11 +48,12 @@ services:
       MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
       MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
       OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
       OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
       OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
+      OPENCODE_RUNTIME_CONCURRENCY_LIMIT: ${OPENCODE_RUNTIME_CONCURRENCY_LIMIT:-8}
       OPENCODE_WORKSPACE_ROOT: /workspace
       OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
@@ -62,7 +63,7 @@ services:
       FILE_STORAGE_ROOT: /data/files
       FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -89,7 +90,7 @@ services:
       MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
       MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
       OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
       OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
@@ -116,11 +117,11 @@ services:
         condition: service_started
 
   opencode:
-    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:latest}
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:1.19.6}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENAI_API_KEY: ${OPENCODE_AGENT_DEFAULT_API_KEY:-}
       OPENCODE_CONFIG_CONTENT: >-
         {"provider":{"openai":{"options":{"baseURL":"${OPENAI_API_BASE:-https://api.openai.com/v1}"}}}}
     expose:

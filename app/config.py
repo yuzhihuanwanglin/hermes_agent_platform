@@ -7,6 +7,9 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend_url: str = "redis://localhost:6379/1"
     admin_api_key: str = "change-me"
+    openai_api_base: str = "https://api.openai.com/v1"
+    openai_api_key: str | None = None
+    model_request_timeout_seconds: float = 60
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

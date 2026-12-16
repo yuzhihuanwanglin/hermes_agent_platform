@@ -1,10 +1,9 @@
 from datetime import datetime
-from time import sleep
-
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
 from app.models import Agent, Task
+from app.providers import chat_completion
 
 
 def execute_task(db: Session, task: Task, agent: Agent) -> None:
@@ -18,12 +17,19 @@ def execute_task(db: Session, task: Task, agent: Agent) -> None:
 
     try:
         prompt = str(task.input.get("prompt") or task.input.get("message") or "")
-        sleep(0.05)
+        result = chat_completion(
+            model=agent.model,
+            prompt=prompt,
+            system_prompt=agent.system_prompt,
+            parameters=agent.model_parameters,
+        )
         task.progress = 100
         task.status = "succeeded"
         task.result = {
-            "output": f"[{agent.model}] {prompt}",
-            "model": agent.model,
+            "output": result["output"],
+            "model": result["model"],
+            "usage": result["usage"],
+            "provider": result["provider"],
             "memory_mode": agent.memory_mode,
         }
         task.completed_at = datetime.utcnow()

@@ -29,11 +29,18 @@ def test_tenant_agent_and_sync_task():
     assert agent_response.status_code == 201
     agent_id = agent_response.json()["id"]
 
-    task_response = client.post(
-        "/v1/tasks",
-        headers={"Authorization": "Bearer tenant-api-key-123456", "Idempotency-Key": "test-1"},
-        json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "mode": "sync"},
-    )
+    provider_result = {
+        "output": "[gpt-4o-mini] Hello",
+        "model": "gpt-4o-mini",
+        "usage": {"prompt_tokens": 2, "completion_tokens": 4, "total_tokens": 6},
+        "provider": "openai-compatible",
+    }
+    with patch("app.execution.chat_completion", return_value=provider_result):
+        task_response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": "Bearer tenant-api-key-123456", "Idempotency-Key": "test-1"},
+            json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "mode": "sync"},
+        )
     assert task_response.status_code == 202
     task = task_response.json()
     assert task["status"] == "succeeded"

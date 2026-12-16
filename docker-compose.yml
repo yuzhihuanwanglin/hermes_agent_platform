@@ -42,6 +42,9 @@ services:
       ADMIN_API_KEY: change-me
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
+      OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
     ports:
       - "8000:8000"
     depends_on:
@@ -58,6 +61,9 @@ services:
       DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
+      OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
     depends_on:
       postgres:

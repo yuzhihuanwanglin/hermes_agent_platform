@@ -1,0 +1,72 @@
+from typing import Any
+
+import httpx
+
+from app.config import settings
+
+
+class ModelProviderError(RuntimeError):
+    pass
+
+
+def chat_completion(
+    model: str,
+    prompt: str,
+    system_prompt: str = "",
+    parameters: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not settings.openai_api_key:
+        raise ModelProviderError("OPENAI_API_KEY is not configured")
+
+    reserved_keys = {"model", "messages"}
+    extra_parameters = {
+        key: value
+        for key, value in (parameters or {}).items()
+        if key not in reserved_keys
+    }
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt or "You are a helpful assistant."},
+            {"role": "user", "content": prompt},
+        ],
+        **extra_parameters,
+    }
+
+    url = f"{settings.openai_api_base.rstrip('/')}/chat/completions"
+    try:
+        response = httpx.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=settings.model_request_timeout_seconds,
+        )
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise ModelProviderError(
+            f"Model provider returned HTTP {exc.response.status_code}: "
+            f"{exc.response.text[:500]}"
+        ) from exc
+    except httpx.TimeoutException as exc:
+        raise ModelProviderError("Model provider request timed out") from exc
+    except httpx.RequestError as exc:
+        raise ModelProviderError(f"Model provider request failed: {exc}") from exc
+
+    data = response.json()
+    choices = data.get("choices") or []
+    if not choices:
+        raise ModelProviderError("Model provider returned no choices")
+    message = choices[0].get("message") or {}
+    content = message.get("content")
+    if not isinstance(content, str):
+        raise ModelProviderError("Model provider returned no text content")
+    usage = data.get("usage") or {}
+    return {
+        "output": content,
+        "model": data.get("model", model),
+        "usage": usage,
+        "provider": "openai-compatible",
+    }

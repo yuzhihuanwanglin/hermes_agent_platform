@@ -10,6 +10,7 @@
 - PostgreSQL 持久化
 - Celery + Redis 异步任务队列
 - Alembic 数据库迁移
+- OpenAI-compatible 模型调用适配器
 - 最小化 React 运营后台
 
 ## 启动完整环境
@@ -34,6 +35,13 @@ npm run dev
 cp .env.example .env
 pip install -e ".[test]"
 uvicorn app.main:app --reload
+```
+
+配置模型供应商：
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_API_BASE="https://api.openai.com/v1"
 ```
 
 创建租户需要管理员 Key：

@@ -1,0 +1,35 @@
+from unittest.mock import patch
+
+import httpx
+
+from app.providers import chat_completion
+
+
+def test_chat_completion_calls_openai_compatible_api(monkeypatch):
+    monkeypatch.setattr("app.providers.settings.openai_api_key", "test-key")
+    monkeypatch.setattr("app.providers.settings.openai_api_base", "https://models.example/v1")
+
+    provider_response = httpx.Response(
+        200,
+        json={
+            "model": "test-model",
+            "choices": [{"message": {"content": "Hello from model"}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7},
+        },
+        request=httpx.Request("POST", "https://models.example/v1/chat/completions"),
+    )
+
+    with patch("app.providers.httpx.post", return_value=provider_response) as post:
+        result = chat_completion(
+            model="test-model",
+            prompt="Say hello",
+            system_prompt="Be concise",
+            parameters={"temperature": 0.2, "model": "override", "messages": []},
+        )
+
+    assert result["output"] == "Hello from model"
+    assert result["usage"]["total_tokens"] == 7
+    payload = post.call_args.kwargs["json"]
+    assert payload["model"] == "test-model"
+    assert payload["messages"][1]["content"] == "Say hello"
+    assert payload["temperature"] == 0.2

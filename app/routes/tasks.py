@@ -11,6 +11,7 @@ from app.models import Agent, Task
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.providers import chat_completion_stream
+from app.webhooks import validate_webhook_url
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 
@@ -52,6 +53,8 @@ def create_task(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     tenant = get_tenant(db, authorization)
+    if payload.webhook_url and not validate_webhook_url(payload.webhook_url):
+        raise HTTPException(status_code=400, detail="Invalid or unsafe Webhook URL")
     running = db.query(Task).filter(
         Task.tenant_id == tenant.id,
         Task.status.in_(("queued", "running")),
@@ -73,6 +76,8 @@ def create_task(
         idempotency_key=idempotency_key,
         mode=payload.mode,
         priority=payload.priority,
+        webhook_url=payload.webhook_url,
+        webhook_secret=payload.webhook_secret,
         input=payload.input,
         config_snapshot={
             "model": agent.model,

@@ -59,6 +59,8 @@ class Task(Base):
     status: Mapped[str] = mapped_column(String(20), default=TaskStatus.queued.value)
     mode: Mapped[str] = mapped_column(String(20), default="sync")
     priority: Mapped[int] = mapped_column(Integer, default=50)
+    webhook_url: Mapped[str | None] = mapped_column(String(2048))
+    webhook_secret: Mapped[str | None] = mapped_column(String(128))
     input: Mapped[dict] = mapped_column(JSON, default=dict)
     config_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     progress: Mapped[int] = mapped_column(Integer, default=0)

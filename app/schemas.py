@@ -49,6 +49,7 @@ class TaskCreate(BaseModel):
     mode: str = Field(default="sync", pattern="^(sync|async)$")
     priority: int = Field(default=50, ge=1, le=100)
     webhook_url: str | None = None
+    webhook_secret: str | None = Field(default=None, max_length=128)
 
 
 class TaskOut(BaseModel):
@@ -60,5 +61,6 @@ class TaskOut(BaseModel):
     priority: int
     input: dict[str, Any]
     progress: int
+    webhook_url: str | None = None
     result: dict[str, Any] | None = None
     error: str | None = None

@@ -25,6 +25,7 @@ def execute_task_by_id(self, task_id: str) -> None:
     from app.database import SessionLocal
     from app.execution import execute_task
     from app.models import Agent, Task
+    from app.webhooks import deliver_webhook
 
     db = SessionLocal()
     try:
@@ -37,10 +38,25 @@ def execute_task_by_id(self, task_id: str) -> None:
         if agent is None:
             task.status = "failed"
             task.error = "Agent not found"
+            task.completed_at = datetime.utcnow()
             db.commit()
+            if task.webhook_url:
+                deliver_webhook(task.webhook_url, {
+                    "task_id": task.id,
+                    "status": task.status,
+                    "error": task.error,
+                }, task.webhook_secret)
             return
         try:
-            execute_task(db, task, agent, re_raise=True)
+            succeeded = execute_task(db, task, agent, re_raise=True)
+            if succeeded:
+                db.refresh(task)
+                if task.webhook_url:
+                    deliver_webhook(task.webhook_url, {
+                        "task_id": task.id,
+                        "status": task.status,
+                        "result": task.result,
+                    }, task.webhook_secret)
         except Exception as exc:
             db.refresh(task)
             if task.status == "cancelled":
@@ -54,5 +70,11 @@ def execute_task_by_id(self, task_id: str) -> None:
             task.error = str(exc)
             task.completed_at = datetime.utcnow()
             db.commit()
+            if task.webhook_url:
+                deliver_webhook(task.webhook_url, {
+                    "task_id": task.id,
+                    "status": task.status,
+                    "error": task.error,
+                }, task.webhook_secret)
     finally:
         db.close()

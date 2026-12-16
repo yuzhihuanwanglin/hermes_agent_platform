@@ -78,7 +78,10 @@ def create_task(
         priority=payload.priority,
         webhook_url=payload.webhook_url,
         webhook_secret=payload.webhook_secret,
-        input=payload.input,
+        input={
+            **payload.input,
+            "file_ids": payload.file_ids,
+        },
         config_snapshot={
             "model": agent.model,
             "model_parameters": agent.model_parameters,

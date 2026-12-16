@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     task_max_runtime_seconds: int = 300
     task_retry_limit: int = 3
     task_retry_backoff_seconds: int = 5
+    file_storage_root: str = "./storage"
+    file_max_size_bytes: int = 25 * 1024 * 1024
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

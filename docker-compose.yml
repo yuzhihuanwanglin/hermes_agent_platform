@@ -48,6 +48,8 @@ services:
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
       TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-5}
+      FILE_STORAGE_ROOT: /data/files
+      FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
     ports:
       - "8000:8000"
     depends_on:
@@ -57,6 +59,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    volumes:
+      - file_storage:/data/files
 
   worker:
     build: .
@@ -70,7 +74,11 @@ services:
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
       TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-5}
+      FILE_STORAGE_ROOT: /data/files
+      FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
+    volumes:
+      - file_storage:/data/files
     depends_on:
       postgres:
         condition: service_healthy
@@ -81,3 +89,4 @@ services:
 
 volumes:
   postgres_data:
+  file_storage:

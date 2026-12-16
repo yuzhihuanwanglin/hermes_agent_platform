@@ -1,5 +1,6 @@
 from fastapi.testclient import TestClient
 from unittest.mock import patch
+from io import BytesIO
 
 from app.main import app
 
@@ -143,3 +144,42 @@ def test_tenant_concurrency_limit_is_enforced():
         json={"agent_id": agent.json()["id"], "input": {"prompt": "Blocked"}, "mode": "async"},
     )
     assert response.status_code == 429
+
+
+def test_file_upload_download_and_tenant_isolation(tmp_path, monkeypatch):
+    from app.config import settings
+    monkeypatch.setattr(settings, "file_storage_root", str(tmp_path))
+
+    first = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "File First", "api_key": "file-first-api-key-123"},
+    )
+    second = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "File Second", "api_key": "file-second-api-key-123"},
+    )
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    upload = client.post(
+        "/v1/files",
+        headers={"Authorization": "Bearer file-first-api-key-123"},
+        files={"upload": ("notes.txt", BytesIO(b"tenant private content"), "text/plain")},
+    )
+    assert upload.status_code == 200
+    file_id = upload.json()["id"]
+
+    download = client.get(
+        f"/v1/files/{file_id}",
+        headers={"Authorization": "Bearer file-first-api-key-123"},
+    )
+    assert download.status_code == 200
+    assert download.content == b"tenant private content"
+
+    forbidden = client.get(
+        f"/v1/files/{file_id}",
+        headers={"Authorization": "Bearer file-second-api-key-123"},
+    )
+    assert forbidden.status_code == 404

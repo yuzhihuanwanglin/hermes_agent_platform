@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routes import admin, agents, models, tasks, tools
+from app.routes import admin, agents, files, models, tasks, tools
 
 
 @asynccontextmanager
@@ -25,6 +25,7 @@ app.include_router(agents.router)
 app.include_router(tasks.router)
 app.include_router(admin.router)
 app.include_router(tools.router)
+app.include_router(files.router)
 
 
 @app.get("/health")

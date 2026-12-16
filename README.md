@@ -1,1 +1,50 @@
-# hermes_agent_platform
+# Hermes Agent Platform
+
+首版提供：
+
+- FastAPI 客户 API 与运营管理 API
+- Agent 创建、查询、修改、停用和删除
+- 同步 / 异步任务提交与状态查询
+- 幂等任务提交
+- API Key 租户认证与租户数据隔离
+- PostgreSQL 持久化
+- 最小化 React 运营后台
+
+## 启动完整环境
+
+```bash
+docker compose up --build
+```
+
+API 文档：<http://localhost:8000/docs>
+
+运营后台：
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+## 本地 API
+
+```bash
+cp .env.example .env
+pip install -e ".[test]"
+uvicorn app.main:app --reload
+```
+
+创建租户需要管理员 Key：
+
+```bash
+curl -X POST http://localhost:8000/v1/admin/tenants \
+  -H "Authorization: Bearer change-me" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Demo","api_key":"demo-api-key-123456","concurrency_limit":100}'
+```
+
+## 验证
+
+```bash
+pytest
+```

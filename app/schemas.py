@@ -1,0 +1,64 @@
+from typing import Any
+from pydantic import BaseModel, Field
+
+
+class TenantCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    api_key: str = Field(min_length=16, max_length=128)
+    concurrency_limit: int = Field(default=100, ge=1, le=10000)
+
+
+class TenantOut(BaseModel):
+    id: str
+    name: str
+    api_key: str
+    status: str
+    concurrency_limit: int
+
+
+class AgentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = None
+    system_prompt: str = ""
+    model: str = "gpt-4o-mini"
+    model_parameters: dict[str, Any] = Field(default_factory=dict)
+    tools: list[str] = Field(default_factory=list)
+    memory_mode: str = "session"
+
+
+class AgentUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    description: str | None = None
+    system_prompt: str | None = None
+    model: str | None = None
+    model_parameters: dict[str, Any] | None = None
+    tools: list[str] | None = None
+    memory_mode: str | None = None
+    enabled: bool | None = None
+
+
+class AgentOut(AgentCreate):
+    id: str
+    tenant_id: str
+    enabled: bool
+
+
+class TaskCreate(BaseModel):
+    agent_id: str
+    input: dict[str, Any] = Field(default_factory=dict)
+    mode: str = Field(default="sync", pattern="^(sync|async)$")
+    priority: int = Field(default=50, ge=1, le=100)
+    webhook_url: str | None = None
+
+
+class TaskOut(BaseModel):
+    id: str
+    tenant_id: str
+    agent_id: str
+    status: str
+    mode: str
+    priority: int
+    input: dict[str, Any]
+    progress: int
+    result: dict[str, Any] | None = None
+    error: str | None = None

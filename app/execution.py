@@ -1,0 +1,49 @@
+from datetime import datetime
+from time import sleep
+
+from sqlalchemy.orm import Session
+
+from app.database import SessionLocal
+from app.models import Agent, Task
+
+
+def execute_task(db: Session, task: Task, agent: Agent) -> None:
+    task.status = "running"
+    task.started_at = datetime.utcnow()
+    task.progress = 10
+    db.commit()
+
+    try:
+        prompt = str(task.input.get("prompt") or task.input.get("message") or "")
+        sleep(0.05)
+        task.progress = 100
+        task.status = "succeeded"
+        task.result = {
+            "output": f"[{agent.model}] {prompt}",
+            "model": agent.model,
+            "memory_mode": agent.memory_mode,
+        }
+        task.completed_at = datetime.utcnow()
+    except Exception as exc:
+        task.status = "failed"
+        task.error = str(exc)
+        task.completed_at = datetime.utcnow()
+    db.commit()
+
+
+def execute_task_by_id(task_id: str) -> None:
+    db = SessionLocal()
+    try:
+        task = db.query(Task).filter(Task.id == task_id).first()
+        if task is None:
+            return
+        agent = db.query(Agent).filter(Agent.id == task.agent_id).first()
+        if agent is None:
+            task.status = "failed"
+            task.error = "Agent not found"
+            task.completed_at = datetime.utcnow()
+            db.commit()
+            return
+        execute_task(db, task, agent)
+    finally:
+        db.close()

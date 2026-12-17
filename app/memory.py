@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 import hashlib
 import json
 import logging
@@ -8,7 +8,7 @@ from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import MemoryEntry, MemorySession
+from app.models import MemoryEntry, MemorySession, utcnow
 from app.providers import (
     ModelProviderError,
     ProviderCredentials,
@@ -74,7 +74,7 @@ def cleanup_expired_memories(db: Session, tenant_id: str, agent_id: str) -> int:
         MemoryEntry.agent_id == agent_id,
         MemoryEntry.scope == "long_term",
         MemoryEntry.expires_at.is_not(None),
-        MemoryEntry.expires_at <= datetime.utcnow(),
+        MemoryEntry.expires_at <= utcnow(),
     ).delete(synchronize_session=False)
     excess = db.query(MemoryEntry).filter(
         MemoryEntry.tenant_id == tenant_id,
@@ -105,7 +105,7 @@ def _nearest_long_term_memory(
         MemoryEntry.agent_id == agent_id,
         MemoryEntry.scope == "long_term",
         MemoryEntry.embedding.is_not(None),
-        (MemoryEntry.expires_at.is_(None)) | (MemoryEntry.expires_at > datetime.utcnow()),
+        (MemoryEntry.expires_at.is_(None)) | (MemoryEntry.expires_at > utcnow()),
         distance <= SIMILARITY_DISTANCE,
     ).order_by(distance).first()
 
@@ -123,7 +123,7 @@ def store_long_term_memory(
         raise ValueError("Memory content must not be empty")
     cleanup_expired_memories(db, tenant_id, agent_id)
     content_hash = _content_hash(content)
-    expires_at = datetime.utcnow() + timedelta(days=settings.memory_ttl_days)
+    expires_at = utcnow() + timedelta(days=settings.memory_ttl_days)
     existing = db.query(MemoryEntry).filter(
         MemoryEntry.tenant_id == tenant_id,
         MemoryEntry.agent_id == agent_id,
@@ -132,7 +132,7 @@ def store_long_term_memory(
     ).first()
     if existing is not None:
         existing.expires_at = expires_at
-        existing.created_at = datetime.utcnow()
+        existing.created_at = utcnow()
         db.commit()
         db.refresh(existing)
         return existing
@@ -156,7 +156,7 @@ def store_long_term_memory(
         similar.content_hash = _content_hash(merged)
         similar.embedding = _create_embedding(merged)
         similar.expires_at = expires_at
-        similar.created_at = datetime.utcnow()
+        similar.created_at = utcnow()
         db.commit()
         db.refresh(similar)
         return similar
@@ -301,7 +301,7 @@ def build_memory_context(
             MemoryEntry.tenant_id == tenant_id,
             MemoryEntry.agent_id == agent_id,
             MemoryEntry.scope == "long_term",
-            (MemoryEntry.expires_at.is_(None)) | (MemoryEntry.expires_at > datetime.utcnow()),
+            (MemoryEntry.expires_at.is_(None)) | (MemoryEntry.expires_at > utcnow()),
         )
         selected: list[MemoryEntry] = []
         if query and db.bind is not None and db.bind.dialect.name == "postgresql":
@@ -340,7 +340,7 @@ def search_memory_entries(
     entries_query = db.query(MemoryEntry).filter(
         MemoryEntry.tenant_id == tenant_id,
         MemoryEntry.agent_id == agent_id,
-        (MemoryEntry.expires_at.is_(None)) | (MemoryEntry.expires_at > datetime.utcnow()),
+        (MemoryEntry.expires_at.is_(None)) | (MemoryEntry.expires_at > utcnow()),
     )
     if scope:
         entries_query = entries_query.filter(MemoryEntry.scope == scope)

@@ -35,7 +35,9 @@
 - [x] 平台管理员可通过环境变量配置默认聊天模型；Agent 租户可在 API 和 Web 管理页面按 Agent 选择平台默认、OpenAI、千问或 DeepSeek，选择建议模型或输入自定义模型 ID，并设置自己的 API Token。
 - [x] Agent 可选择 `standard` / `high` / `max` / `auto` 推理档位；`auto` 根据请求复杂度词项和长度选档，未确认支持 reasoning effort 的模型安全回退到 `standard`，手动请求不支持的档位会报错。档位仅作用于 Hermes 助理步骤，不作用于 OpenCode。
 - [x] Agent API Token 使用 Fernet 加密后保存；响应仅返回 Token 是否已配置。异步任务快照只保存加密后的凭证。
-- [x] OpenCode 客户端按 1.19.6 API 使用嵌套 `prompt` 输入并走 `prompt_async`；增量文本写入任务状态并通过 SSE token 事件发送。
+- [ ] OpenCode 客户端已改为 `POST /api/session/{id}/prompt`，并按事件流中的 assistant `parentID` 关联提示；本轮新增的客户端测试尚未执行，真实 OpenCode 端到端仍待验收。
+- [ ] 任务完成依赖 OpenCode 事件流的 assistant 完成/idle 事件；未使用此前实测返回 HTML 的 wait 路由。
+- [ ] 会话差异请求已调整为 `GET /session/{id}/diff`；取消接口兼容成功响应的空 `204`。
 - [x] `route=auto` 支持将明确连接的混合请求拆分为最多 8 个顺序子任务，合并相邻同路由段并合并结果；后续子任务可参考前序结果。
 - [x] 记录任务执行尝试、耗时和成本字段；管理员概览包含 OpenCode 容量告警。
 - [x] Compose 分离 Hermes 与各 OpenCode Agent 的模型密钥，并默认固定 OpenCode `1.19.6`。
@@ -45,7 +47,7 @@
 ### P0：OpenCode 编程任务真实端到端
 
 - [ ] 配置一个可工作的 OpenAI-compatible 模型端点和凭据，在本地部署环境中验证；凭据只能通过环境变量或密钥管理系统提供，不得提交到仓库。
-- [ ] 从 Hermes API 发起编程任务，验收完整链路：Worker 投递 `prompt_async`、OpenCode event stream 返回 token、任务成功结束并持久化结果、返回文件差异。
+- [ ] 从 Hermes API 发起编程任务，验收完整链路：Worker 投递 `/prompt`、OpenCode event stream 返回 token、任务成功结束并持久化结果、返回文件差异。
 - [ ] 验收同一链路上的失败与取消行为：任务取消能中断 OpenCode 执行，超时/模型错误能给出明确终态，重试不会重复写入或串用其他 Agent 的会话。
 - 当前阻塞证据：本地 mock OpenCode 任务没有产生可观察的消息/token/result，最终触发 Celery `SoftTimeLimitExceeded`；临时运行时绑定已清理。Hermes 本地 mock 助理任务成功，OpenCode 客户端请求格式已有 1.19.6 单元测试覆盖，但这不等于真实模型端到端验收。2026-12-16 复核时，环境变量和本地 `.env` 均未配置模型/OpenCode 凭据，Docker 中没有运行的服务；因此真实供应商调用、差异返回以及真实模型下的失败/取消/重试验收仍未完成。
 
@@ -73,4 +75,5 @@
 - 此前 PostgreSQL 环境已应用至 `20261216_007`；迁移 `20261216_008` 与 `20261216_009` 尚未在该环境应用。2026-12-16 本地复核时没有运行中的 Docker 容器，因此未执行数据库迁移。
 - Docker 端到端已验证 API→Celery Worker→本地 mock 的助理任务；OpenCode 容器认证、版本、工作区挂载和网络隔离已实测。
 - OpenCode 编程任务的真实模型推理、token SSE、文件差异与取消仍待可工作的模型端点完成端到端验收；本地 mock 流任务未观察到消息或 token，最终以 `SoftTimeLimitExceeded` 失败，真实供应商密钥未配置。
+- 本轮修改后的 pytest 未运行：当前环境缺少 pytest，且依赖安装未获批准；因此新增/调整的测试代码与真实 API 合约均未验证通过。
 - 本轮离线复核：OpenCode 客户端、异步任务入队、取消 API 和编程 SSE mock 测试共 7 项通过；它们不替代真实供应商端到端验收。

@@ -1,8 +1,16 @@
+import asyncio
 from unittest.mock import patch
 
 import httpx
+import pytest
 
-from app.providers import ProviderCredentials, chat_completion, create_embedding
+from app.providers import (
+    ModelProviderError,
+    ProviderCredentials,
+    chat_completion,
+    chat_completion_stream,
+    create_embedding,
+)
 
 
 def test_chat_completion_calls_openai_compatible_api(monkeypatch):
@@ -93,3 +101,36 @@ def test_create_embedding_calls_openai_compatible_api(monkeypatch):
         "model": "embedding-model",
         "input": "A stable user preference",
     }
+
+
+def test_streaming_provider_error_reads_unconsumed_response_body(monkeypatch):
+    from httpx import AsyncClient
+
+    monkeypatch.setattr("app.providers.settings.model_request_timeout_seconds", 5)
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            503,
+            text="provider unavailable",
+            request=request,
+        )
+    )
+
+    async def consume():
+        return [
+            chunk
+            async for chunk in chat_completion_stream(
+                model="test-model",
+                prompt="hello",
+                credentials=ProviderCredentials(
+                    "https://models.example/v1",
+                    "test-key",
+                ),
+            )
+        ]
+
+    with patch(
+        "app.providers.httpx.AsyncClient",
+        side_effect=lambda **kwargs: AsyncClient(transport=transport, **kwargs),
+    ):
+        with pytest.raises(ModelProviderError, match="503: provider unavailable"):
+            asyncio.run(consume())

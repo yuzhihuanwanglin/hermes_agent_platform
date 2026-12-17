@@ -57,6 +57,54 @@ def test_tenant_agent_and_sync_task():
     assert repeated.json()["id"] == task["id"]
 
 
+def test_task_list_supports_pagination_and_status_filter():
+    tenant_key = "task-list-tenant-key-123456"
+    tenant_response = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Task List Tenant", "api_key": tenant_key},
+    )
+    agent_response = client.post(
+        "/v1/agents",
+        headers={"Authorization": f"Bearer {tenant_key}"},
+        json={"name": "Task List Agent"},
+    )
+    assert tenant_response.status_code == agent_response.status_code == 201
+    agent_id = agent_response.json()["id"]
+    with patch("app.routes.tasks.execute_task"):
+        created = [
+            client.post(
+                "/v1/tasks",
+                headers={"Authorization": f"Bearer {tenant_key}"},
+                json={
+                    "agent_id": agent_id,
+                    "input": {"prompt": f"Task {index}"},
+                    "mode": "sync",
+                },
+            )
+            for index in range(2)
+        ]
+    assert all(response.status_code == 202 for response in created)
+
+    first_page = client.get(
+        "/v1/tasks?offset=0&limit=1&status=queued",
+        headers={"Authorization": f"Bearer {tenant_key}"},
+    )
+    second_page = client.get(
+        "/v1/tasks?offset=1&limit=1&status=queued",
+        headers={"Authorization": f"Bearer {tenant_key}"},
+    )
+    no_matches = client.get(
+        "/v1/tasks?status=succeeded",
+        headers={"Authorization": f"Bearer {tenant_key}"},
+    )
+
+    assert first_page.status_code == second_page.status_code == no_matches.status_code == 200
+    assert len(first_page.json()) == len(second_page.json()) == 1
+    assert first_page.json()[0]["id"] != second_page.json()[0]["id"]
+    assert no_matches.json() == []
+
+
 def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
     from cryptography.fernet import Fernet
 
@@ -1026,7 +1074,7 @@ def test_memory_search_pagination_retention_and_clear(monkeypatch):
 
 
 def test_expired_long_term_memory_is_removed_on_access():
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
 
     from app.database import SessionLocal
     from app.models import MemoryEntry
@@ -1053,7 +1101,7 @@ def test_expired_long_term_memory_is_removed_on_access():
         entry = db.query(MemoryEntry).filter(
             MemoryEntry.id == created.json()["id"]
         ).one()
-        entry.expires_at = datetime.utcnow() - timedelta(days=1)
+        entry.expires_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
         db.commit()
     finally:
         db.close()

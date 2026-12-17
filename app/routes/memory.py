@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -16,7 +16,7 @@ from app.memory import (
     search_memory_entries,
     store_long_term_memory,
 )
-from app.models import Agent, MemoryEntry, MemorySession
+from app.models import Agent, MemoryEntry, MemorySession, utcnow
 
 router = APIRouter(prefix="/v1/memory", tags=["memory"])
 
@@ -256,7 +256,7 @@ def update_memory(
             raise HTTPException(status_code=409, detail="An identical memory already exists")
         entry.content_hash = content_hash
         entry.embedding = _create_embedding(payload.content)
-        entry.expires_at = datetime.utcnow() + timedelta(days=settings.memory_ttl_days)
+        entry.expires_at = utcnow() + timedelta(days=settings.memory_ttl_days)
     db.commit()
     db.refresh(entry)
     return _entry_response(entry)

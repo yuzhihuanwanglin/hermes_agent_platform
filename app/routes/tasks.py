@@ -1,10 +1,10 @@
 import asyncio
-from datetime import datetime
+
 import json
 import logging
 import time
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ from app.memory import (
     save_conversation,
 )
 from app.model_tiers import model_parameters_for_tier, select_model_tier
-from app.models import Agent, FileAsset, Task
+from app.models import Agent, FileAsset, Task, utcnow
 from app.opencode import OpenCodeError, opencode_interrupt
 from app.providers import (
     ModelProviderError,
@@ -386,9 +386,21 @@ def create_task(
 
 
 @router.get("", response_model=list[TaskOut])
-def list_tasks(db: Session = Depends(get_db), authorization: str = Header(...)):
+def list_tasks(
+    db: Session = Depends(get_db),
+    authorization: str = Header(...),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    status: str | None = Query(
+        default=None,
+        pattern="^(queued|running|succeeded|failed|cancelled|timed_out)$",
+    ),
+):
     tenant = get_tenant(db, authorization)
-    return db.query(Task).filter(Task.tenant_id == tenant.id).order_by(Task.created_at.desc()).all()
+    query = db.query(Task).filter(Task.tenant_id == tenant.id)
+    if status is not None:
+        query = query.filter(Task.status == status)
+    return query.order_by(Task.created_at.desc(), Task.id.desc()).offset(offset).limit(limit).all()
 
 
 @router.get("/{task_id}", response_model=TaskOut)
@@ -424,7 +436,7 @@ def cancel_task(task_id: str, db: Session = Depends(get_db), authorization: str 
             except OpenCodeError as exc:
                 raise HTTPException(status_code=502, detail=f"Could not interrupt OpenCode task: {exc}") from exc
         task.status = "cancelled"
-        task.completed_at = datetime.utcnow()
+        task.completed_at = utcnow()
         db.commit()
         db.refresh(task)
     return task

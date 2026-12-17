@@ -27,8 +27,15 @@
 ## 启动完整环境
 
 ```bash
+python scripts/setup_env.py
 docker compose up --build
 ```
+
+`setup_env.py` 只在 `.env` 不存在时生成强随机管理员 Key、OpenCode 密码和 Fernet 密钥，权限设为仅当前用户可读写；它不会打印密钥或覆盖已有配置。真实模型调用仍需自行配置模型供应商密钥。
+
+如果 BuildKit 无法访问默认 PyPI，可在构建时指定可信的软件包索引，例如 `docker compose build --build-arg PIP_INDEX_URL=https://your-mirror.example/simple`。不要在构建参数或仓库文件中放入含凭据的 URL。
+
+本仓库的 `docker-compose.yml` 是当前 Hermes/OpenCode 部署入口，API 默认绑定 `127.0.0.1:8000`。它不包含旧的 `hermes-platform` 部署；旧栈应独立管理，不能混用其管理员/租户凭据。
 
 API 文档：<http://localhost:8000/docs>
 
@@ -43,7 +50,7 @@ npm run dev
 ## 本地 API
 
 ```bash
-cp .env.example .env
+python scripts/setup_env.py
 pip install -e ".[test]"
 uvicorn app.main:app --reload
 ```
@@ -56,6 +63,7 @@ export OPENAI_API_BASE="https://api.openai.com/v1"
 ```
 
 Docker Compose 中，`OPENAI_API_KEY` 供 Hermes 助理模型使用；OpenCode 运行时使用独立的 `OPENCODE_AGENT_DEFAULT_API_KEY`。不要把 Agent 运行时密钥复用到 Hermes 或其他 Agent。部署前还必须在 `.env` 设置非空的 `ADMIN_API_KEY` 和强随机 `OPENCODE_PASSWORD`。
+`TASK_RETRY_LIMIT` 表示初次执行失败后的最大重试次数；默认值 `3` 最多执行四次（一次初始尝试加三次重试）。
 
 平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。用户可在 Web 管理页面的“Agent 模型与 API Token”区域输入自己的租户 API Key，为单个 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并选择/填写模型 ID、设置该 Agent 专属 Token。每个 Agent 还可选择 `standard`、`high`、`max` 或 `auto` 推理档位；`auto` 不会切换模型，而是针对已选模型选择推理强度。`standard` 使用模型默认行为；架构/根因/跨模块等复杂信号或至少 1800 字符选 `max`，分析/比较/规划信号或至少 500 字符选 `high`，其余选 `standard`。只有已识别支持 `reasoning_effort` 的模型才会收到 `high`/`max` 参数；自动模式遇到未确认支持的模型会回退到 `standard`，手动选择则明确报错。任务请求可用 `model_tier` 覆盖 Agent 默认值。该档位只用于 Hermes 助理调用（包括混合任务中的助理步骤），不影响 OpenCode 编程任务。也可直接调用下方 Agent API。Token 使用 Fernet 加密后保存；UI 不会在浏览器持久化或再次显示 Token。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。
 
@@ -123,3 +131,11 @@ curl -X POST http://localhost:8000/v1/admin/tenants \
 ```bash
 pytest
 ```
+
+离线评估规则路由器及中英文标注集：
+
+```bash
+python scripts/evaluate_routing.py
+```
+
+评估输出准确率、混淆矩阵及分类 precision/recall；默认最低准确率门槛为 90%，可通过 `--min-accuracy` 调整。该小型固定数据集用于回归检查，不代表线上请求分布或线上误路由率。

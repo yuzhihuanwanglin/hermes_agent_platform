@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 const api = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 function App() {
-  const [key, setKey] = useState(localStorage.getItem("hermes-admin-key") || "");
+  const [key, setKey] = useState("");
   const [overview, setOverview] = useState(null);
   const [error, setError] = useState("");
   const [agents, setAgents] = useState([]);
@@ -32,13 +32,16 @@ function App() {
 
   async function load() {
     setError("");
-    localStorage.setItem("hermes-admin-key", key);
     const response = await fetch(`${api}/v1/admin/overview`, {
       headers: { Authorization: `Bearer ${key}` },
     });
     if (!response.ok) {
       setOverview(null);
-      setError("管理员 Key 无效");
+      setError(
+        response.status === 401
+          ? "管理员 Key 无效"
+          : `管理员接口请求失败（HTTP ${response.status}）`,
+      );
       return;
     }
     setOverview(await response.json());

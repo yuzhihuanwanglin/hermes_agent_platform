@@ -1,5 +1,4 @@
 import base64
-from datetime import datetime
 import json
 import logging
 from pathlib import Path
@@ -16,7 +15,7 @@ from app.memory import (
 )
 from app.model_tiers import model_parameters_for_tier, select_model_tier
 from app.config import settings
-from app.models import Agent, FileAsset, Task
+from app.models import Agent, FileAsset, Task, utcnow
 from app.opencode import OpenCodeCancelled, opencode_completion
 from app.providers import (
     ModelProviderError,
@@ -92,7 +91,7 @@ def execute_task(
     model = task.config_snapshot.get("model", agent.model)
     started_clock = time.monotonic()
     task.status = "running"
-    task.started_at = datetime.utcnow()
+    task.started_at = utcnow()
     task.progress = 10
     db.commit()
     tier_decisions = []
@@ -332,7 +331,7 @@ def execute_task(
         if result.get("warnings"):
             task_result["warnings"] = result["warnings"]
         task.result = task_result
-        task.completed_at = datetime.utcnow()
+        task.completed_at = utcnow()
         logger.info(
             "Task execution succeeded",
             extra={
@@ -351,7 +350,7 @@ def execute_task(
             return False
         task.status = "failed"
         task.error = str(exc)
-        task.completed_at = datetime.utcnow()
+        task.completed_at = utcnow()
         previous_result = task.result if isinstance(task.result, dict) else {}
         task.result = {
             **previous_result,
@@ -416,7 +415,7 @@ def execute_task_by_id(task_id: str) -> None:
         if agent is None:
             task.status = "failed"
             task.error = "Agent not found"
-            task.completed_at = datetime.utcnow()
+            task.completed_at = utcnow()
             db.commit()
             return
         execute_task(db, task, agent)

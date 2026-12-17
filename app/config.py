@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     opencode_runtime_concurrency_limit: int = Field(default=8, ge=1)
     opencode_workspace_root: str = "./workspaces"
     opencode_runtime_hosts: str = "opencode"
+    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     model_request_timeout_seconds: float = 60
     task_max_runtime_seconds: int = 300
     task_retry_limit: int = 3

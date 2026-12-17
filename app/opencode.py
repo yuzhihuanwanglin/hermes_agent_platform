@@ -108,7 +108,7 @@ def _prompt_with_events(
             _request(
                 client,
                 "POST",
-                f"{base_url}/api/session/{session_id}/prompt_async",
+                f"{base_url}/api/session/{session_id}/prompt",
                 json=prompt_payload,
             )
             for line in event_response.iter_lines():
@@ -215,17 +215,18 @@ def opencode_interrupt(
     session_id = _session_id(tenant_id, agent_id, external_session_id)
     with _client(settings.opencode_health_timeout_seconds) as client:
         try:
-            payload = _json_payload(
-                _request(
-                    client,
-                    "POST",
-                    f"{opencode_base_url.rstrip('/')}/api/session/{session_id}/interrupt",
-                )
+            response = _request(
+                client,
+                "POST",
+                f"{opencode_base_url.rstrip('/')}/api/session/{session_id}/interrupt",
             )
         except OpenCodeError as exc:
             if exc.status_code == 404:
                 return False
             raise
+        if response.status_code == 204:
+            return True
+        payload = _json_payload(response)
     interrupted = payload.get("interrupted")
     if not isinstance(interrupted, bool):
         raise OpenCodeError("OpenCode returned an invalid interrupt response")
@@ -280,11 +281,6 @@ def opencode_completion(
             cancelled_check=cancelled_check,
             on_text_delta=on_text_delta,
         )
-        _request(
-            client,
-            "POST",
-            f"{base_url}/api/experimental/session/{session_id}/wait",
-        )
         if cancelled_check and cancelled_check():
             raise OpenCodeCancelled("OpenCode task was cancelled")
         messages = _json_payload(
@@ -300,7 +296,7 @@ def opencode_completion(
                 _request(
                     client,
                     "GET",
-                    f"{base_url}/api/session/{session_id}/diff",
+                    f"{base_url}/session/{session_id}/diff",
                 )
             ).get("data")
             if not isinstance(changes, list):

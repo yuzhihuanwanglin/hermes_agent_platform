@@ -1,4 +1,3 @@
-from datetime import datetime
 import logging
 
 from celery import Celery
@@ -27,7 +26,7 @@ celery_app.conf.update(
 def execute_task_by_id(self, task_id: str) -> None:
     from app.database import SessionLocal
     from app.execution import execute_task
-    from app.models import Agent, Task
+    from app.models import Agent, Task, utcnow
     from app.webhooks import deliver_webhook
 
     db = SessionLocal()
@@ -41,7 +40,7 @@ def execute_task_by_id(self, task_id: str) -> None:
         if agent is None:
             task.status = "failed"
             task.error = "Agent not found"
-            task.completed_at = datetime.utcnow()
+            task.completed_at = utcnow()
             db.commit()
             if task.webhook_url:
                 deliver_webhook(task.webhook_url, {
@@ -87,7 +86,7 @@ def execute_task_by_id(self, task_id: str) -> None:
                 )
             task.status = "failed"
             task.error = str(exc)
-            task.completed_at = datetime.utcnow()
+            task.completed_at = utcnow()
             db.commit()
             if task.webhook_url:
                 deliver_webhook(task.webhook_url, {

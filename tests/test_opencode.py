@@ -30,7 +30,7 @@ class FakeEventResponse:
         assistant = {
             "id": "msg_assistant",
             "role": "assistant",
-            "parentID": prompt_id,
+            "parentID": self.client.assistant_parent_id_override or prompt_id,
             "time": {"created": 1},
         }
         events = [
@@ -76,6 +76,8 @@ class FakeClient:
     def __init__(self):
         self.calls = []
         self.stream_calls = []
+        self.assistant_parent_id_override = None
+        self.interrupt_status = 200
 
     def __enter__(self):
         return self
@@ -95,7 +97,9 @@ class FakeClient:
         if url.endswith("/wait"):
             return httpx.Response(204, request=request)
         if url.endswith("/interrupt"):
-            return httpx.Response(200, json={"interrupted": True}, request=request)
+            if self.interrupt_status == 204:
+                return httpx.Response(204, request=request)
+            return httpx.Response(self.interrupt_status, json={"interrupted": True}, request=request)
         if url.endswith("/message"):
             return httpx.Response(
                 200,
@@ -160,8 +164,8 @@ def test_opencode_completion_creates_idempotent_session_prompt_and_returns_text(
     assert result["provider"] == "opencode"
     assert result["cost"] == 0.25
     assert result["usage"] == {"input": 12, "output": 8}
-    assert [call[0] for call in client.calls] == ["POST", "POST", "POST", "GET", "GET"]
-    assert client.calls[1][1].endswith("/prompt_async")
+    assert [call[0] for call in client.calls] == ["POST", "POST", "GET", "GET"]
+    assert client.calls[1][1].endswith("/prompt")
     assert client.stream_calls[0][0:2] == ("GET", "http://opencode:4096/global/event")
     create_payload = client.calls[0][2]["json"]
     prompt_payload = client.calls[1][2]["json"]
@@ -171,7 +175,27 @@ def test_opencode_completion_creates_idempotent_session_prompt_and_returns_text(
     assert prompt_payload["prompt"]["text"] == "Fix the bug"
     assert prompt_payload["prompt"]["files"] == files
     assert result["changes"][0]["file"] == "src/main.py"
+    assert client.calls[-1][1].endswith(f"/session/{create_payload['id']}/diff")
     assert result["warnings"] == []
+
+
+def test_opencode_completion_rejects_assistant_message_for_another_prompt(monkeypatch):
+    from app.opencode import OpenCodeError
+
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    client = FakeClient()
+    client.assistant_parent_id_override = "msg_unrelated"
+
+    with patch("app.opencode.httpx.Client", return_value=client):
+        with pytest.raises(OpenCodeError, match="ended before"):
+            opencode_completion(
+                tenant_id="tenant-1",
+                agent_id="agent-1",
+                external_session_id="session-1",
+                task_id="task-1",
+                prompt="Fix the bug",
+                opencode_base_url="http://opencode:4096",
+            )
 
 
 def test_runtime_health_and_interrupt_use_authenticated_api(monkeypatch):
@@ -191,6 +215,20 @@ def test_runtime_health_and_interrupt_use_authenticated_api(monkeypatch):
     assert client.calls[0][0:2] == ("GET", "http://opencode:4096/api/session")
     assert client.calls[1][0] == "POST"
     assert client.calls[1][1].endswith("/interrupt")
+
+
+def test_opencode_interrupt_accepts_empty_204_response(monkeypatch):
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    client = FakeClient()
+    client.interrupt_status = 204
+
+    with patch("app.opencode.httpx.Client", return_value=client):
+        assert opencode_interrupt(
+            "tenant-1",
+            "agent-1",
+            "session-1",
+            "http://opencode:4096",
+        )
 
 
 def test_compose_protects_each_opencode_server_with_server_password_env():

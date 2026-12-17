@@ -153,6 +153,7 @@ async def chat_completion_stream(
                     if content:
                         yield content
     except httpx.HTTPStatusError as exc:
+        await exc.response.aread()
         raise ModelProviderError(
             f"Model provider returned HTTP {exc.response.status_code}: "
             f"{exc.response.text[:500]}"

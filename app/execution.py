@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import time
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
@@ -81,6 +82,7 @@ def execute_task(
     agent: Agent,
     re_raise: bool = False,
     attempt: int = 1,
+    terminal: bool = True,
 ) -> bool:
     task = db.query(Task).filter(Task.id == task.id).with_for_update().populate_existing().first()
     if task is None:
@@ -177,6 +179,7 @@ def execute_task(
                     cancelled_check=cancellation_requested,
                     files=_opencode_attachments(db, task),
                     on_text_delta=persist_text_delta,
+                    workspace=agent.coding_workspace,
                 )
 
             if backend == "opencode":
@@ -303,6 +306,7 @@ def execute_task(
             return False
         task.progress = 100
         task.status = "succeeded"
+        task.error = None
         task_result: dict[str, object] = {
             "output": result["output"],
             "model": result["model"],
@@ -344,12 +348,14 @@ def execute_task(
                 "cost": task_result.get("cost"),
             },
         )
-    except Exception as exc:
+    except SoftTimeLimitExceeded as exc:
         db.refresh(task)
         if task.status == "cancelled":
             return False
-        task.status = "failed"
-        task.error = str(exc)
+        task.status = "timed_out"
+        task.error = (
+            f"Task exceeded the {settings.task_max_runtime_seconds}s soft time limit: {exc}"
+        )
         task.completed_at = utcnow()
         previous_result = task.result if isinstance(task.result, dict) else {}
         task.result = {
@@ -359,6 +365,41 @@ def execute_task(
                 "duration_ms": round((time.monotonic() - started_clock) * 1000),
             },
         }
+        logger.error(
+            "Task execution timed out",
+            extra={
+                "task_id": task.id,
+                "tenant_id": task.tenant_id,
+                "agent_id": agent.id,
+                "execution_backend": backend,
+                "attempt": attempt,
+                "soft_time_limit_seconds": settings.task_max_runtime_seconds,
+                "duration_ms": task.result["metrics"]["duration_ms"],
+            },
+        )
+        db.commit()
+        raise
+    except Exception as exc:
+        db.refresh(task)
+        if task.status == "cancelled":
+            return False
+        task.error = str(exc)
+        previous_result = task.result if isinstance(task.result, dict) else {}
+        task.result = {
+            **previous_result,
+            "metrics": {
+                "attempt": attempt,
+                "duration_ms": round((time.monotonic() - started_clock) * 1000),
+            },
+        }
+        if terminal:
+            task.status = "failed"
+            task.completed_at = utcnow()
+        else:
+            # Another attempt follows, so publishing a terminal status here would end
+            # SSE watchers and polling clients while the task is still alive.
+            task.status = "running"
+            task.completed_at = None
         logger.exception(
             "Task execution failed",
             extra={

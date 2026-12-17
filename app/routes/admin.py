@@ -1,4 +1,5 @@
 import math
+import secrets
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -8,22 +9,40 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import Agent, Task, Tenant
-from app.opencode import OpenCodeError, opencode_runtime_health
-from app.schemas import AgentCodingRuntimeUpdate, TenantCreate, TenantOut
+from app.models import Agent, FileAsset, MemoryEntry, MemorySession, Task, Tenant
+from app.observability import audit
+from app.opencode import (
+    OpenCodeError,
+    session_directory_for,
+    opencode_runtime_health,
+    opencode_workspace_report,
+    session_id_for,
+)
+from app.schemas import (
+    AgentCodingRuntimeUpdate,
+    TenantCreate,
+    TenantOut,
+    TenantUpdate,
+)
 from app.security import api_key_hash
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
 
-def require_admin(authorization: str) -> None:
-    scheme, _, credentials = authorization.partition(" ")
-    if scheme.lower() != "bearer" or credentials != settings.admin_api_key:
+def require_admin(authorization: str | None) -> None:
+    scheme, _, credentials = (authorization or "").partition(" ")
+    expected = settings.admin_api_key or ""
+    if scheme.lower() != "bearer" or not credentials.strip():
+        raise HTTPException(status_code=401, detail="Admin API key required")
+    if not expected or not secrets.compare_digest(
+        credentials.strip().encode("utf-8"), expected.encode("utf-8")
+    ):
+        audit("admin_auth_denied")
         raise HTTPException(status_code=401, detail="Admin API key required")
 
 
 @router.post("/tenants", response_model=TenantOut, status_code=201)
-def create_tenant(payload: TenantCreate, db: Session = Depends(get_db), authorization: str = Header(...)):
+def create_tenant(payload: TenantCreate, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
     require_admin(authorization)
     key_hash = api_key_hash(payload.api_key)
     if db.query(Tenant).filter(Tenant.api_key == key_hash).first():
@@ -34,6 +53,12 @@ def create_tenant(payload: TenantCreate, db: Session = Depends(get_db), authoriz
     db.add(tenant)
     db.commit()
     db.refresh(tenant)
+    audit(
+        "tenant_created",
+        tenant_id=tenant.id,
+        tenant_name=tenant.name,
+        concurrency_limit=tenant.concurrency_limit,
+    )
     return {
         "id": tenant.id,
         "name": tenant.name,
@@ -44,9 +69,9 @@ def create_tenant(payload: TenantCreate, db: Session = Depends(get_db), authoriz
 
 
 @router.get("/tenants", response_model=list[TenantOut])
-def list_tenants(db: Session = Depends(get_db), authorization: str = Header(...)):
+def list_tenants(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
     require_admin(authorization)
-    tenants = db.query(Tenant).all()
+    tenants = db.query(Tenant).order_by(Tenant.created_at.desc(), Tenant.id.desc()).all()
     return [
         {
             "id": tenant.id,
@@ -59,8 +84,73 @@ def list_tenants(db: Session = Depends(get_db), authorization: str = Header(...)
     ]
 
 
+@router.patch("/tenants/{tenant_id}", response_model=TenantOut)
+def update_tenant(
+    tenant_id: str,
+    payload: TenantUpdate,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    require_admin(authorization)
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="At least one field must be provided")
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).with_for_update().first()
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    for field, value in changes.items():
+        setattr(tenant, field, value)
+    db.commit()
+    db.refresh(tenant)
+    audit(
+        "tenant_updated",
+        tenant_id=tenant.id,
+        changed_fields=sorted(changes),
+        status=tenant.status,
+        concurrency_limit=tenant.concurrency_limit,
+    )
+    return {
+        "id": tenant.id,
+        "name": tenant.name,
+        "api_key": f"sha256:{tenant.api_key[:8]}...",
+        "status": tenant.status,
+        "concurrency_limit": tenant.concurrency_limit,
+    }
+
+
+@router.delete("/tenants/{tenant_id}", status_code=204)
+def delete_tenant(
+    tenant_id: str,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    require_admin(authorization)
+    tenant = db.query(Tenant).filter(Tenant.id == tenant_id).with_for_update().first()
+    if tenant is None:
+        raise HTTPException(status_code=404, detail="Tenant not found")
+    dependents = {
+        "agents": db.query(func.count(Agent.id)).filter(Agent.tenant_id == tenant_id).scalar() or 0,
+        "tasks": db.query(func.count(Task.id)).filter(Task.tenant_id == tenant_id).scalar() or 0,
+        "files": db.query(func.count(FileAsset.id)).filter(FileAsset.tenant_id == tenant_id).scalar() or 0,
+        "memory_entries": db.query(func.count(MemoryEntry.id)).filter(MemoryEntry.tenant_id == tenant_id).scalar() or 0,
+        "memory_sessions": db.query(func.count(MemorySession.id)).filter(MemorySession.tenant_id == tenant_id).scalar() or 0,
+    }
+    blocking = {name: count for name, count in dependents.items() if count}
+    if blocking:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Tenant still owns records; delete them first or suspend the tenant instead. "
+                + ", ".join(f"{name}={count}" for name, count in sorted(blocking.items()))
+            ),
+        )
+    db.delete(tenant)
+    db.commit()
+    audit("tenant_deleted", tenant_id=tenant_id)
+
+
 @router.get("/overview")
-def overview(db: Session = Depends(get_db), authorization: str = Header(...)):
+def overview(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
     require_admin(authorization)
     active_by_agent = dict(
         db.query(Task.agent_id, func.count(Task.id))
@@ -97,7 +187,7 @@ def overview(db: Session = Depends(get_db), authorization: str = Header(...)):
 
 
 @router.get("/agents")
-def list_admin_agents(db: Session = Depends(get_db), authorization: str = Header(...)):
+def list_admin_agents(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
     require_admin(authorization)
     agents = db.query(Agent).order_by(Agent.name, Agent.id).all()
     return [
@@ -113,11 +203,70 @@ def list_admin_agents(db: Session = Depends(get_db), authorization: str = Header
     ]
 
 
+def _workspace_evidence(agent: Agent) -> dict:
+    """Report every path a coding task can touch so the binding is provable, not assumed."""
+    registered = agent.coding_workspace or ""
+    root_text = settings.opencode_workspace_root
+    try:
+        root = Path(root_text).resolve(strict=True)
+        host_path = (root / registered).resolve(strict=True)
+        host_exists = host_path.is_dir()
+    except OSError:
+        root = None
+        host_path = None
+        host_exists = False
+    expected_directory = session_directory_for(registered)
+    session_id = session_id_for(agent.tenant_id, agent.id)
+    evidence: dict = {
+        "registered_workspace": registered or None,
+        "workspace_root_configured": root_text,
+        "workspace_root_absolute": str(root) if root else None,
+        "host_workspace_path": str(host_path) if host_path else None,
+        "host_workspace_exists": host_exists,
+        "opencode_workspace_mount": settings.opencode_workspace_mount,
+        "session_id": session_id,
+        "expected_session_directory": expected_directory,
+        "observed_session_directory": None,
+        "observed_server_directory": None,
+        "consistency": "unverified",
+        "consistency_detail": "OpenCode has not reported this session yet",
+    }
+    if not agent.opencode_base_url:
+        evidence["consistency_detail"] = "No OpenCode runtime bound to this Agent"
+        return evidence
+    try:
+        report = opencode_workspace_report(agent.opencode_base_url, session_id)
+    except OpenCodeError as exc:
+        evidence["consistency_detail"] = str(exc)[:300]
+        return evidence
+    evidence["observed_session_directory"] = report.get("session_directory")
+    evidence["observed_server_directory"] = report.get("server_directory")
+    evidence["project_id"] = report.get("session_project")
+    if report.get("session_directory"):
+        if report["session_directory"] == expected_directory:
+            evidence["consistency"] = "consistent"
+            evidence["consistency_detail"] = (
+                "OpenCode resolves this session to the directory Hermes requests"
+            )
+        else:
+            evidence["consistency"] = "mismatch"
+            evidence["consistency_detail"] = (
+                f"OpenCode uses {report['session_directory']} while Hermes requests "
+                f"{expected_directory}"
+            )
+    elif report.get("server_directory"):
+        evidence["consistency_detail"] = (
+            "OpenCode server root reports "
+            f"{report['server_directory']}; no session has been created for this Agent yet"
+        )
+    return evidence
+
+
 @router.get("/agents/{agent_id}/coding-runtime")
 def get_agent_coding_runtime(
     agent_id: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    authorization: str | None = Header(default=None),
 ):
     require_admin(authorization)
     agent = db.query(Agent).filter(Agent.id == agent_id).first()
@@ -131,6 +280,7 @@ def get_agent_coding_runtime(
             "opencode_url": agent.opencode_base_url,
             "status": "unconfigured",
             "detail": None,
+            "workspace_evidence": _workspace_evidence(agent),
         }
     try:
         opencode_runtime_health(agent.opencode_base_url)
@@ -147,6 +297,7 @@ def get_agent_coding_runtime(
         "opencode_url": agent.opencode_base_url,
         "status": status,
         "detail": detail,
+        "workspace_evidence": _workspace_evidence(agent),
     }
 
 
@@ -155,7 +306,7 @@ def configure_agent_coding_runtime(
     agent_id: str,
     payload: AgentCodingRuntimeUpdate,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    authorization: str | None = Header(default=None),
 ):
     require_admin(authorization)
     if not settings.opencode_password:
@@ -224,6 +375,13 @@ def configure_agent_coding_runtime(
     agent.coding_workspace = workspace_path
     agent.opencode_base_url = base_url
     db.commit()
+    audit(
+        "coding_runtime_bound",
+        agent_id=agent.id,
+        tenant_id=agent.tenant_id,
+        workspace_path=workspace_path,
+        opencode_url=base_url,
+    )
     return {
         "agent_id": agent.id,
         "workspace_path": agent.coding_workspace,
@@ -236,12 +394,13 @@ def configure_agent_coding_runtime(
 def remove_agent_coding_runtime(
     agent_id: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    authorization: str | None = Header(default=None),
 ):
     require_admin(authorization)
     agent = db.query(Agent).filter(Agent.id == agent_id).with_for_update().first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
+    previous_workspace = agent.coding_workspace
     if agent.coding_workspace or agent.opencode_base_url:
         active_tasks = db.query(Task.id).filter(
             Task.agent_id == agent.id,
@@ -255,3 +414,9 @@ def remove_agent_coding_runtime(
     agent.coding_workspace = None
     agent.opencode_base_url = None
     db.commit()
+    audit(
+        "coding_runtime_unbound",
+        agent_id=agent.id,
+        tenant_id=agent.tenant_id,
+        previous_workspace=previous_workspace,
+    )

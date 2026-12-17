@@ -20,6 +20,9 @@ def main() -> None:
             secrets.token_bytes(32)
         ).decode("ascii"),
     }
+    optional = {
+        "POSTGRES_PASSWORD": secrets.token_urlsafe(24),
+    }
     lines = TEMPLATE.read_text(encoding="utf-8").splitlines()
     output = []
     replaced = set()
@@ -28,6 +31,8 @@ def main() -> None:
         if separator and key in generated:
             output.append(f"{key}={generated[key]}")
             replaced.add(key)
+        elif separator and key in optional:
+            output.append(f"{key}={optional[key]}")
         else:
             output.append(line)
     if replaced != generated.keys():

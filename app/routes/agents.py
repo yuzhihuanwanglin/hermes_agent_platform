@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
 from app.database import get_db
-from app.models import Agent
+from app.models import Agent, Tenant
 from app.credentials import CredentialEncryptionError, encrypt_credential
 from app.config import settings
 from app.providers import MODEL_PROVIDER_OPTIONS
@@ -18,8 +18,7 @@ def list_model_providers():
 
 
 @router.post("", response_model=AgentOut, status_code=201)
-def create_agent(payload: AgentCreate, db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def create_agent(payload: AgentCreate, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     agent = Agent(tenant_id=tenant.id, **payload.model_dump())
     db.add(agent)
     db.commit()
@@ -28,14 +27,12 @@ def create_agent(payload: AgentCreate, db: Session = Depends(get_db), authorizat
 
 
 @router.get("", response_model=list[AgentOut])
-def list_agents(db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def list_agents(db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     return db.query(Agent).filter(Agent.tenant_id == tenant.id).all()
 
 
 @router.get("/{agent_id}", response_model=AgentOut)
-def get_agent(agent_id: str, db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def get_agent(agent_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     agent = db.query(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant.id).first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -46,9 +43,8 @@ def get_agent(agent_id: str, db: Session = Depends(get_db), authorization: str =
 def get_agent_model_provider(
     agent_id: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     agent = db.query(Agent).filter(
         Agent.id == agent_id,
         Agent.tenant_id == tenant.id,
@@ -69,9 +65,8 @@ def update_agent_model_provider(
     agent_id: str,
     payload: AgentModelProviderUpdate,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     agent = db.query(Agent).filter(
         Agent.id == agent_id,
         Agent.tenant_id == tenant.id,
@@ -123,8 +118,7 @@ def update_agent_model_provider(
 
 
 @router.patch("/{agent_id}", response_model=AgentOut)
-def update_agent(agent_id: str, payload: AgentUpdate, db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def update_agent(agent_id: str, payload: AgentUpdate, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     agent = db.query(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant.id).first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -136,8 +130,7 @@ def update_agent(agent_id: str, payload: AgentUpdate, db: Session = Depends(get_
 
 
 @router.delete("/{agent_id}", status_code=204)
-def delete_agent(agent_id: str, db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def delete_agent(agent_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     agent = db.query(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant.id).first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")

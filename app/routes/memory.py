@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -16,7 +16,7 @@ from app.memory import (
     search_memory_entries,
     store_long_term_memory,
 )
-from app.models import Agent, MemoryEntry, MemorySession, utcnow
+from app.models import Agent, MemoryEntry, MemorySession, Tenant, utcnow
 
 router = APIRouter(prefix="/v1/memory", tags=["memory"])
 
@@ -60,9 +60,8 @@ def _entry_response(entry: MemoryEntry, session_name: str | None = None) -> dict
 def create_memory(
     payload: MemoryCreate,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     agent = _tenant_agent(db, tenant.id, payload.agent_id)
     cleanup_expired_memories(db, tenant.id, agent.id)
 
@@ -97,9 +96,8 @@ def list_memory(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     if scope not in (None, "session", "long_term"):
         raise HTTPException(status_code=400, detail="Invalid memory scope")
     total, entries, search_type = search_memory_entries(
@@ -132,9 +130,8 @@ def list_memory(
 def memory_stats(
     agent_id: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     _tenant_agent(db, tenant.id, agent_id)
     cleanup_expired_memories(db, tenant.id, agent_id)
     counts = dict(
@@ -168,9 +165,8 @@ def delete_session_memory(
     session_id: str,
     agent_id: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     _tenant_agent(db, tenant.id, agent_id)
     session = db.query(MemorySession).filter(
         MemorySession.tenant_id == tenant.id,
@@ -195,9 +191,8 @@ def clear_memory(
     scope: str | None = None,
     session_id: str | None = None,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     _tenant_agent(db, tenant.id, agent_id)
     if scope not in (None, "session", "long_term"):
         raise HTTPException(status_code=400, detail="Invalid memory scope")
@@ -233,9 +228,8 @@ def update_memory(
     memory_id: str,
     payload: MemoryUpdate,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     entry = db.query(MemoryEntry).filter(
         MemoryEntry.id == memory_id,
         MemoryEntry.tenant_id == tenant.id,
@@ -266,9 +260,8 @@ def update_memory(
 def delete_memory(
     memory_id: str,
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     entry = db.query(MemoryEntry).filter(
         MemoryEntry.id == memory_id,
         MemoryEntry.tenant_id == tenant.id,

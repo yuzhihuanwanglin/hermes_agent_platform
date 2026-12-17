@@ -133,7 +133,11 @@ async def chat_completion_stream(
                 headers={"Authorization": f"Bearer {credentials.api_key}", "Content-Type": "application/json"},
                 json=payload,
             ) as response:
-                response.raise_for_status()
+                if response.status_code >= 400:
+                    body = (await response.aread()).decode("utf-8", "replace")
+                    raise ModelProviderError(
+                        f"Model provider returned HTTP {response.status_code}: {body[:500]}"
+                    )
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -152,12 +156,6 @@ async def chat_completion_stream(
                     content = delta.get("content")
                     if content:
                         yield content
-    except httpx.HTTPStatusError as exc:
-        await exc.response.aread()
-        raise ModelProviderError(
-            f"Model provider returned HTTP {exc.response.status_code}: "
-            f"{exc.response.text[:500]}"
-        ) from exc
     except httpx.TimeoutException as exc:
         raise ModelProviderError("Model provider request timed out") from exc
     except httpx.RequestError as exc:

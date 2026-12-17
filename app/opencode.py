@@ -23,6 +23,10 @@ def _session_id(tenant_id: str, agent_id: str, external_session_id: str) -> str:
     return f"ses_{hashlib.sha256(value).hexdigest()[:32]}"
 
 
+def session_id_for(tenant_id: str, agent_id: str, external_session_id: str = "default") -> str:
+    return _session_id(tenant_id, agent_id, external_session_id)
+
+
 def _message_id(task_id: str) -> str:
     return f"msg_{hashlib.sha256(task_id.encode('utf-8')).hexdigest()[:32]}"
 
@@ -65,6 +69,19 @@ def _json_payload(response: httpx.Response) -> dict:
     if not isinstance(payload, dict):
         raise OpenCodeError("OpenCode returned an invalid JSON object")
     return payload
+
+
+def _json_list_payload(response: httpx.Response, *, detail: str) -> list:
+    """Accept both the bare-array and the {"data": [...]} shapes OpenCode returns."""
+    try:
+        payload = response.json()
+    except json.JSONDecodeError as exc:
+        raise OpenCodeError(f"OpenCode returned invalid JSON for {detail}") from exc
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict) and isinstance(payload.get("data"), list):
+        return payload["data"]
+    raise OpenCodeError(f"OpenCode returned an invalid {detail} list")
 
 
 def _event_payload(line: str) -> tuple[str, dict[str, object]] | None:
@@ -206,6 +223,31 @@ def opencode_runtime_health(opencode_base_url: str) -> None:
         )
 
 
+def opencode_workspace_report(opencode_base_url: str, session_id: str) -> dict[str, object]:
+    server: dict[str, object] = {}
+    session: dict[str, object] = {}
+    with _client(settings.opencode_health_timeout_seconds) as client:
+        base_url = opencode_base_url.rstrip("/")
+        try:
+            server = _json_payload(_request(client, "GET", f"{base_url}/path"))
+        except OpenCodeError:
+            server = {}
+        try:
+            payload = _json_payload(
+                _request(client, "GET", f"{base_url}/api/session/{session_id}")
+            )
+            session = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        except OpenCodeError:
+            session = {}
+    location = session.get("location")
+    return {
+        "server_directory": server.get("directory"),
+        "server_worktree": server.get("worktree"),
+        "session_directory": location.get("directory") if isinstance(location, dict) else None,
+        "session_project": session.get("projectID"),
+    }
+
+
 def opencode_interrupt(
     tenant_id: str,
     agent_id: str,
@@ -233,6 +275,19 @@ def opencode_interrupt(
     return interrupted
 
 
+def session_directory_for(workspace: str | None) -> str:
+    """Map the admin-registered relative workspace onto the OpenCode container mount.
+
+    Without OPENCODE_WORKSPACE_MOUNT the historical single-root layout is kept,
+    where the OpenCode container itself is mounted at /workspace.
+    """
+    mount = (settings.opencode_workspace_mount or "").rstrip("/")
+    relative = (workspace or "").strip("/")
+    if not mount or not relative:
+        return "/workspace"
+    return f"{mount}/{relative}"
+
+
 def opencode_completion(
     tenant_id: str,
     agent_id: str,
@@ -243,9 +298,11 @@ def opencode_completion(
     cancelled_check: Callable[[], bool] | None = None,
     files: list[dict[str, object]] | None = None,
     on_text_delta: Callable[[str], None] | None = None,
+    workspace: str | None = None,
 ) -> dict[str, object]:
     base_url = opencode_base_url.rstrip("/")
     session_id = _session_id(tenant_id, agent_id, external_session_id)
+    directory = session_directory_for(workspace)
 
     with _client() as client:
         created = _json_payload(_request(
@@ -255,7 +312,7 @@ def opencode_completion(
             json={
                 "id": session_id,
                 "title": f"Hermes Agent {agent_id}",
-                "location": {"directory": "/workspace"},
+                "location": {"directory": directory},
                 "model": _model_reference(),
             },
         ))
@@ -283,34 +340,31 @@ def opencode_completion(
         )
         if cancelled_check and cancelled_check():
             raise OpenCodeCancelled("OpenCode task was cancelled")
-        messages = _json_payload(
+        messages = _json_list_payload(
             _request(
                 client,
                 "GET",
                 f"{base_url}/api/session/{session_id}/message",
                 params={"order": "desc", "limit": 50},
-            )
+            ),
+            detail="session message",
         )
         try:
-            changes = _json_payload(
+            changes = _json_list_payload(
                 _request(
                     client,
                     "GET",
                     f"{base_url}/session/{session_id}/diff",
-                )
-            ).get("data")
-            if not isinstance(changes, list):
-                raise OpenCodeError("OpenCode returned an invalid session diff")
+                ),
+                detail="session diff",
+            )
         except OpenCodeError as exc:
             changes = None
             changes_warning = str(exc)
         else:
             changes_warning = None
 
-    message_list = messages.get("data")
-    if not isinstance(message_list, list):
-        raise OpenCodeError("OpenCode returned an invalid session message list")
-    for message in message_list:
+    for message in messages:
         info = message.get("info") if isinstance(message, dict) else None
         parts = message.get("parts") if isinstance(message, dict) else None
         if not isinstance(info, dict) or info.get("role") != "assistant" or not isinstance(parts, list):

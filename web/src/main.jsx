@@ -3,15 +3,71 @@ import { createRoot } from "react-dom/client";
 
 const api = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
+const OVERVIEW_LABELS = {
+  tenant_count: "租户总数",
+  agent_count: "Agent 总数",
+  running_tasks: "运行中的任务",
+  queued_tasks: "排队中的任务",
+};
+
+const OVERVIEW_HINTS = {
+  tenant_count: "数据库里登记的租户数，含已停用；0 表示还没有租户。",
+  agent_count: "所有租户名下的 Agent 总数；0 表示还没有租户创建 Agent。",
+  running_tasks: "状态为 running 的任务数；0 表示此刻没有任务在 Worker 里执行。",
+  queued_tasks: "状态为 queued、等待 Worker 领取的任务数；0 表示队列为空。",
+};
+
+const RUNTIME_STATUS_LABELS = {
+  healthy: "健康（能连上 OpenCode 并列出会话）",
+  unavailable: "不可用（OpenCode 请求失败）",
+  unconfigured: "未绑定（还没有登记工作区与 OpenCode 地址）",
+};
+
+const WORKSPACE_CONSISTENCY_LABELS = {
+  consistent: "一致（OpenCode 记录与 Hermes 请求同一路径）",
+  mismatch: "不一致（需要核对两边的挂载点）",
+  unverified: "未验证（OpenCode 还没有这个会话的读数）",
+};
+
+const WORKSPACE_EVIDENCE_LABELS = {
+  registered_workspace: "后台登记的工作区相对路径",
+  workspace_root_configured: "OPENCODE_WORKSPACE_ROOT 的配置写法（API 容器内的挂载点）",
+  workspace_root_absolute: "API 容器内的 OPENCODE_WORKSPACE_ROOT",
+  host_workspace_path: "该相对路径在 API 容器中的实际目录",
+  host_workspace_exists: "实际目录是否存在",
+  opencode_workspace_mount: "OPENCODE_WORKSPACE_MOUNT（OpenCode 容器侧根路径）",
+  session_id: "该 Agent 默认会话在 OpenCode 中的 ID",
+  expected_session_directory: "Hermes 请求 OpenCode 使用的工作目录",
+  observed_session_directory: "OpenCode 实际记录的工作目录",
+  observed_server_directory: "OpenCode 服务自身上报的目录",
+  project_id: "OpenCode 项目 ID",
+  consistency: "一致性判定",
+  consistency_detail: "判定说明",
+};
+
+async function adminErrorText(response, action) {
+  let detail = "";
+  try {
+    const body = await response.json();
+    if (typeof body?.detail === "string") detail = body.detail;
+  } catch (error) {
+    detail = "";
+  }
+  if (response.status === 401) return "管理员 Key 无效（HTTP 401）";
+  if (response.status === 403) return detail || "该 Key 没有此租户的访问权限（HTTP 403）";
+  return detail || `${action}失败（HTTP ${response.status}）`;
+}
+
 function App() {
   const [key, setKey] = useState("");
   const [overview, setOverview] = useState(null);
   const [error, setError] = useState("");
   const [agents, setAgents] = useState([]);
   const [selectedAgent, setSelectedAgent] = useState("");
+  const [capacityAlerts, setCapacityAlerts] = useState([]);
   const [memory, setMemory] = useState([]);
   const [memoryText, setMemoryText] = useState("");
-  const [runtimeAgents, setRuntimeAgents] = useState([]);
+  const [memoryMessage, setMemoryMessage] = useState("");
   const [runtimeAgentId, setRuntimeAgentId] = useState("");
   const [workspacePath, setWorkspacePath] = useState("");
   const [opencodeUrl, setOpencodeUrl] = useState("");
@@ -30,6 +86,13 @@ function App() {
   const [providerLoading, setProviderLoading] = useState(false);
   const [providerMessage, setProviderMessage] = useState("");
 
+  function adminHeaders(apiKey) {
+    const agent = agents.find((item) => item.id === selectedAgent);
+    const headers = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
+    if (agent?.tenant_id) headers["X-Tenant-Id"] = agent.tenant_id;
+    return headers;
+  }
+
   async function load() {
     setError("");
     const response = await fetch(`${api}/v1/admin/overview`, {
@@ -37,25 +100,35 @@ function App() {
     });
     if (!response.ok) {
       setOverview(null);
-      setError(
-        response.status === 401
-          ? "管理员 Key 无效"
-          : `管理员接口请求失败（HTTP ${response.status}）`,
-      );
+      setError(await adminErrorText(response, "读取总览"));
       return;
     }
-    setOverview(await response.json());
-    await Promise.all([loadAgents(key), loadRuntimeAgents(key)]);
+    const data = await response.json();
+    setOverview(data);
+    const alerts = Array.isArray(data.capacity_alerts) ? data.capacity_alerts : [];
+    setCapacityAlerts(alerts);
+    await loadAdminAgents(key);
   }
 
-  async function loadAgents(apiKey) {
-    const response = await fetch(`${api}/v1/agents`, {
-      headers: { Authorization: `Bearer ${apiKey}` },
-    });
-    if (response.ok) {
+  async function loadAdminAgents(apiKey) {
+    try {
+      const response = await fetch(`${api}/v1/admin/agents`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      if (!response.ok) {
+        setRuntimeMessage(await adminErrorText(response, "读取 Agent 列表"));
+        return;
+      }
       const data = await response.json();
       setAgents(data);
-      if (data.length && !selectedAgent) setSelectedAgent(data[0].id);
+      if (data.length && !data.some((agent) => agent.id === selectedAgent)) {
+        setSelectedAgent(data[0].id);
+      }
+      if (data.length && !data.some((agent) => agent.id === runtimeAgentId)) {
+        setRuntimeAgentId(data[0].id);
+      }
+    } catch (requestError) {
+      setRuntimeMessage(requestError.message || "读取 Agent 列表失败");
     }
   }
 
@@ -152,27 +225,6 @@ function App() {
     }
   }
 
-  async function loadRuntimeAgents(apiKey) {
-    try {
-      const response = await fetch(`${api}/v1/admin/agents`, {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      });
-      if (!response.ok) {
-        setRuntimeAgents([]);
-        setRuntimeMessage("无法读取 Agent 运行时配置");
-        return;
-      }
-      const data = await response.json();
-      setRuntimeAgents(data);
-      if (data.length && !data.some((agent) => agent.id === runtimeAgentId)) {
-        setRuntimeAgentId(data[0].id);
-      }
-    } catch (requestError) {
-      setRuntimeAgents([]);
-      setRuntimeMessage(requestError.message || "读取 Agent 运行时配置失败");
-    }
-  }
-
   async function loadRuntimeStatus(agentId) {
     if (!agentId) return;
     setRuntimeMessage("");
@@ -211,7 +263,7 @@ function App() {
         return;
       }
       await loadRuntimeStatus(runtimeAgentId);
-      await loadRuntimeAgents(key);
+      await loadAdminAgents(key);
       setRuntimeMessage("运行时配置已保存");
     } catch (requestError) {
       setRuntimeMessage(requestError.message || "保存运行时配置失败");
@@ -232,7 +284,7 @@ function App() {
         return;
       }
       await loadRuntimeStatus(runtimeAgentId);
-      await loadRuntimeAgents(key);
+      await loadAdminAgents(key);
       setRuntimeMessage("运行时已解绑");
     } catch (requestError) {
       setRuntimeMessage(requestError.message || "移除运行时失败");
@@ -241,28 +293,48 @@ function App() {
 
   async function loadMemory() {
     if (!selectedAgent) return;
-    const response = await fetch(`${api}/v1/memory?agent_id=${selectedAgent}`, {
-      headers: { Authorization: `Bearer ${key}` },
-    });
-    if (response.ok) setMemory((await response.json()).data);
+    setMemoryMessage("");
+    const response = await fetch(
+      `${api}/v1/memory?agent_id=${encodeURIComponent(selectedAgent)}`,
+      { headers: adminHeaders(key) },
+    );
+    if (!response.ok) {
+      setMemory([]);
+      const data = await response.json().catch(() => ({}));
+      setMemoryMessage(data.detail || `读取记忆失败（HTTP ${response.status}）`);
+      return;
+    }
+    setMemory((await response.json()).data);
   }
 
   async function addMemory() {
     if (!selectedAgent || !memoryText.trim()) return;
-    await fetch(`${api}/v1/memory`, {
+    setMemoryMessage("");
+    const response = await fetch(`${api}/v1/memory`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      headers: adminHeaders(key),
       body: JSON.stringify({ agent_id: selectedAgent, content: memoryText, scope: "long_term" }),
     });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      setMemoryMessage(data.detail || `添加记忆失败（HTTP ${response.status}）`);
+      return;
+    }
     setMemoryText("");
     await loadMemory();
   }
 
   async function deleteMemory(memoryId) {
-    await fetch(`${api}/v1/memory/${memoryId}`, {
+    setMemoryMessage("");
+    const response = await fetch(`${api}/v1/memory/${encodeURIComponent(memoryId)}`, {
       method: "DELETE",
-      headers: { Authorization: `Bearer ${key}` },
+      headers: adminHeaders(key),
     });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      setMemoryMessage(data.detail || `删除记忆失败（HTTP ${response.status}）`);
+      return;
+    }
     await loadMemory();
   }
 
@@ -294,13 +366,31 @@ function App() {
       {error && <p style={{ color: "#b91c1c" }}>{error}</p>}
       {overview && (
         <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 16 }}>
-          {Object.entries(overview).map(([label, value]) => (
-            <article key={label} style={{ border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
-              <div style={{ color: "#64748b" }}>{label}</div>
-              <strong style={{ fontSize: 28 }}>{value}</strong>
-            </article>
-          ))}
+          {Object.entries(overview)
+            .filter(([, value]) => typeof value === "number" || typeof value === "string")
+            .map(([label, value]) => (
+              <article key={label} style={{ border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
+                <div style={{ color: "#64748b" }}>{OVERVIEW_LABELS[label] || label}</div>
+                <strong style={{ fontSize: 28 }}>{value}</strong>
+                {OVERVIEW_HINTS[label] && (
+                  <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 6 }}>{OVERVIEW_HINTS[label]}</div>
+                )}
+              </article>
+            ))}
         </section>
+      )}
+      {overview && (
+        <p style={{ color: capacityAlerts.length ? "#b91c1c" : "#64748b" }}>
+          OpenCode 运行时容量告警：当前 {capacityAlerts.length} 个。
+          {capacityAlerts.length === 0
+            ? " 0 表示已绑定 OpenCode 的 Agent 中，没有任何一个活跃任务数达到并发上限的 80%。"
+            : ` ${capacityAlerts
+                .map(
+                  (alert) =>
+                    `${alert.agent_name}：活跃 ${alert.active_tasks}／上限 ${alert.limit}（${alert.severity === "critical" ? "已达上限" : "接近上限"}）`,
+                )
+                .join("；")}`}
+        </p>
       )}
       <section style={{ marginTop: 32, border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
         <h2>Agent 模型与 API Token</h2>
@@ -401,14 +491,14 @@ function App() {
         )}
         {providerMessage && <p role="status">{providerMessage}</p>}
       </section>
-      {runtimeAgents.length > 0 && (
+      {agents.length > 0 && (
         <section style={{ marginTop: 32, border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
           <h2>OpenCode 运行时</h2>
           <form onSubmit={saveRuntime}>
             <label style={{ display: "grid", gap: 6, marginBottom: 12 }}>
               Agent
               <select value={runtimeAgentId} onChange={(event) => setRuntimeAgentId(event.target.value)}>
-                {runtimeAgents.map((agent) => (
+                {agents.map((agent) => (
                   <option key={agent.id} value={agent.id}>{agent.name} ({agent.tenant_id})</option>
                 ))}
               </select>
@@ -429,9 +519,25 @@ function App() {
           </form>
           {runtimeState && (
             <p>
-              状态：<strong>{runtimeState.status}</strong>
+              状态：<strong>{RUNTIME_STATUS_LABELS[runtimeState.status] || runtimeState.status}</strong>
               {runtimeState.detail && <span style={{ color: "#b91c1c" }}> — {runtimeState.detail}</span>}
             </p>
+          )}
+          {runtimeState?.workspace_evidence && (
+            <dl style={{ display: "grid", gridTemplateColumns: "max-content 1fr", gap: "4px 16px", fontSize: 14 }}>
+              {Object.entries(runtimeState.workspace_evidence).map(([field, value]) => (
+                <React.Fragment key={field}>
+                  <dt style={{ color: "#64748b" }}>{WORKSPACE_EVIDENCE_LABELS[field] || field}</dt>
+                  <dd style={{ margin: 0, wordBreak: "break-all" }}>
+                    {field === "consistency"
+                      ? WORKSPACE_CONSISTENCY_LABELS[value] || String(value)
+                      : value === null || value === ""
+                        ? "未上报"
+                        : String(value)}
+                  </dd>
+                </React.Fragment>
+              ))}
+            </dl>
           )}
           {runtimeMessage && <p role="status">{runtimeMessage}</p>}
         </section>
@@ -441,7 +547,9 @@ function App() {
           <h2>长期记忆</h2>
           <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
             <select value={selectedAgent} onChange={(event) => setSelectedAgent(event.target.value)}>
-              {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id}>{agent.name}（租户 {agent.tenant_id}）</option>
+              ))}
             </select>
             <input
               value={memoryText}
@@ -451,6 +559,11 @@ function App() {
             />
             <button onClick={addMemory}>添加</button>
           </div>
+          {memoryMessage && <p role="status" style={{ color: "#b91c1c" }}>{memoryMessage}</p>}
+          <p style={{ color: "#64748b" }}>
+            当前 Agent 的长期记忆：共 {memory.length} 条。
+            {memory.length === 0 && " 0 表示这个 Agent 还没有写入过长期记忆（不是读取失败）。"}
+          </p>
           {memory.map((item) => (
             <article key={item.id} style={{ borderBottom: "1px solid #e5e7eb", padding: "10px 0" }}>
               <span style={{ marginRight: 12, color: "#64748b" }}>{item.scope}</span>

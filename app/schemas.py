@@ -16,6 +16,12 @@ class TenantOut(BaseModel):
     concurrency_limit: int
 
 
+class TenantUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    status: Literal["active", "suspended"] | None = None
+    concurrency_limit: int | None = Field(default=None, ge=1, le=10000)
+
+
 class AgentCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str | None = None

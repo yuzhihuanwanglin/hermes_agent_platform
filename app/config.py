@@ -22,8 +22,11 @@ class Settings(BaseSettings):
     opencode_attachment_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1)
     opencode_runtime_concurrency_limit: int = Field(default=8, ge=1)
     opencode_workspace_root: str = "./workspaces"
+    opencode_workspace_mount: str | None = None
     opencode_runtime_hosts: str = "opencode"
     cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    log_format: str = "text"
+    log_level: str = "INFO"
     model_request_timeout_seconds: float = 60
     task_max_runtime_seconds: int = 300
     task_retry_limit: int = 3
@@ -32,6 +35,21 @@ class Settings(BaseSettings):
     file_max_size_bytes: int = 25 * 1024 * 1024
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @property
+    def task_max_attempts(self) -> int:
+        """TASK_RETRY_LIMIT counts total attempts, so retries are always one fewer."""
+        return max(1, self.task_retry_limit)
+
+    @property
+    def task_max_attempts_seconds(self) -> int:
+        """Worst-case wall clock for one Celery task, including backoff and hard-kill margin."""
+        attempts = self.task_max_attempts
+        return (
+            attempts * (self.task_max_runtime_seconds + 30)
+            + self.task_retry_backoff_seconds * (2 ** (attempts - 1) - 1)
+            + 30
+        )
 
 
 settings = Settings()

@@ -2,14 +2,14 @@ from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
 from app.config import settings
 from app.database import get_db
-from app.models import FileAsset
+from app.models import FileAsset, Tenant
 
 router = APIRouter(prefix="/v1/files", tags=["files"])
 
@@ -18,9 +18,8 @@ router = APIRouter(prefix="/v1/files", tags=["files"])
 async def upload_file(
     upload: UploadFile = File(...),
     db: Session = Depends(get_db),
-    authorization: str = Header(...),
+    tenant: Tenant = Depends(get_tenant),
 ):
-    tenant = get_tenant(db, authorization)
     content = await upload.read(settings.file_max_size_bytes + 1)
     if len(content) > settings.file_max_size_bytes:
         raise HTTPException(status_code=413, detail="File exceeds maximum size")
@@ -53,8 +52,7 @@ async def upload_file(
 
 
 @router.get("")
-def list_files(db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def list_files(db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     return {
         "data": [
             {
@@ -70,8 +68,7 @@ def list_files(db: Session = Depends(get_db), authorization: str = Header(...)):
 
 
 @router.get("/{file_id}")
-def get_file(file_id: str, db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def get_file(file_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     asset = db.query(FileAsset).filter(
         FileAsset.id == file_id,
         FileAsset.tenant_id == tenant.id,
@@ -85,8 +82,7 @@ def get_file(file_id: str, db: Session = Depends(get_db), authorization: str = H
 
 
 @router.delete("/{file_id}", status_code=204)
-def delete_file(file_id: str, db: Session = Depends(get_db), authorization: str = Header(...)):
-    tenant = get_tenant(db, authorization)
+def delete_file(file_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
     asset = db.query(FileAsset).filter(
         FileAsset.id == file_id,
         FileAsset.tenant_id == tenant.id,

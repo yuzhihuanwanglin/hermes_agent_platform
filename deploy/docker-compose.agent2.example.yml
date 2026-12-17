@@ -25,7 +25,7 @@ services:
     expose:
       - "4096"
     volumes:
-      - ${OPENCODE_AGENT_2_WORKSPACE_HOST_PATH:-./workspaces/agent-2}:/workspace:rw
+      - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:rw
       - opencode_agent_2_data:/root/.local/share/opencode
       - opencode_agent_2_config:/root/.config/opencode
     networks:

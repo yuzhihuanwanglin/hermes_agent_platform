@@ -21,7 +21,9 @@
 - pgvector 语义检索、自动长期记忆提取、摘要压缩、90 天 TTL 和每 Agent 200 条上限
 - 记忆分页、检索、统计、去重合并和会话级清理
 - Hermes 助理请求与 OpenCode 编程请求自动分流
-- 每 Agent 独立的 OpenCode 运行时及代码工作区绑定
+- 每 Agent 独立的 OpenCode 运行时及代码工作区绑定，并由管理接口给出路径一致性证据
+- 租户停用／启用、并发限额修改与依赖检查后删除
+- Prometheus 指标接口、可切换 JSON 的结构化日志与管理员操作审计日志
 - 最小化 React 运营后台
 
 ## 启动完整环境
@@ -35,7 +37,7 @@ docker compose up --build
 
 如果 BuildKit 无法访问默认 PyPI，可在构建时指定可信的软件包索引，例如 `docker compose build --build-arg PIP_INDEX_URL=https://your-mirror.example/simple`。不要在构建参数或仓库文件中放入含凭据的 URL。
 
-本仓库的 `docker-compose.yml` 是当前 Hermes/OpenCode 部署入口，API 默认绑定 `127.0.0.1:8000`。它不包含旧的 `hermes-platform` 部署；旧栈应独立管理，不能混用其管理员/租户凭据。
+本仓库的 `docker-compose.yml` 是当前 Hermes/OpenCode 部署入口，API 默认绑定 `127.0.0.1:8000`；宿主机端口冲突时改 `.env` 里的 `API_PORT`／`POSTGRES_PORT`／`REDIS_PORT`，不必修改 Compose 文件。它不包含旧的 `hermes-platform` 部署；旧栈应独立管理，不能混用其管理员/租户凭据。
 
 API 文档：<http://localhost:8000/docs>
 
@@ -62,8 +64,8 @@ export OPENAI_API_KEY="..."
 export OPENAI_API_BASE="https://api.openai.com/v1"
 ```
 
-Docker Compose 中，`OPENAI_API_KEY` 供 Hermes 助理模型使用；OpenCode 运行时使用独立的 `OPENCODE_AGENT_DEFAULT_API_KEY`。不要把 Agent 运行时密钥复用到 Hermes 或其他 Agent。部署前还必须在 `.env` 设置非空的 `ADMIN_API_KEY` 和强随机 `OPENCODE_PASSWORD`。
-`TASK_RETRY_LIMIT` 表示初次执行失败后的最大重试次数；默认值 `3` 最多执行四次（一次初始尝试加三次重试）。
+Docker Compose 中，`OPENAI_API_KEY` 供 Hermes 助理模型使用；OpenCode 运行时使用独立的 `OPENCODE_AGENT_DEFAULT_API_KEY`。不要把 Agent 运行时密钥复用到 Hermes 或其他 Agent。部署前还必须在 `.env` 设置非空的 `ADMIN_API_KEY`、强随机 `OPENCODE_PASSWORD` 和 `POSTGRES_PASSWORD`（`python scripts/setup_env.py` 会一次生成三枚）。
+`TASK_RETRY_LIMIT` 表示一个任务的**总执行次数上限**（含首次执行）：默认值 `3` 最多执行三次，即首次加两次重试。重试退避为 `TASK_RETRY_BACKOFF_SECONDS × 2^已重试次数`。重试期间任务状态保持 `running`，`result.metrics.attempt` 记录当前是第几次尝试，只有次数用尽才写 `failed`，因此轮询和 SSE 不会在中途看到假终态。任务命中 `TASK_MAX_RUNTIME_SECONDS` 软超时会被判为终态 `timed_out` 并立即投递 Webhook，不再重试。
 
 平台管理员通过 `OPENAI_API_BASE` / `OPENAI_API_KEY` 配置默认聊天模型。用户可在 Web 管理页面的“Agent 模型与 API Token”区域输入自己的租户 API Key，为单个 Agent 选择平台默认、OpenAI、千问或 DeepSeek，并选择/填写模型 ID、设置该 Agent 专属 Token。每个 Agent 还可选择 `standard`、`high`、`max` 或 `auto` 推理档位；`auto` 不会切换模型，而是针对已选模型选择推理强度。`standard` 使用模型默认行为；架构/根因/跨模块等复杂信号或至少 1800 字符选 `max`，分析/比较/规划信号或至少 500 字符选 `high`，其余选 `standard`。只有已识别支持 `reasoning_effort` 的模型才会收到 `high`/`max` 参数；自动模式遇到未确认支持的模型会回退到 `standard`，手动选择则明确报错。任务请求可用 `model_tier` 覆盖 Agent 默认值。该档位只用于 Hermes 助理调用（包括混合任务中的助理步骤），不影响 OpenCode 编程任务。也可直接调用下方 Agent API。Token 使用 Fernet 加密后保存；UI 不会在浏览器持久化或再次显示 Token。启用此功能前，需生成 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将**同一个密钥**安全配置给 API 与 Worker；密钥丢失会导致已保存的 Token 无法解密。切换 Agent 回 `platform` 可恢复平台默认模型。
 
@@ -88,7 +90,7 @@ curl -X PUT http://localhost:8000/v1/agents/<agent-id>/model-provider \
 
 普通助理请求由 Hermes 使用 Agent 配置的模型和记忆；识别为编程类的请求会交给 OpenCode，并以异步任务执行。任务请求可用 `route: "auto" | "assistant" | "coding"` 覆盖自动分类。`auto` 可按顺序拆分明确连接的混合请求，最多 8 个路由段；编程任务支持 OpenCode 会话、附件、Hermes 会话记忆、变更差异、任务状态和取消。
 
-先复制 `.env.example` 为 `.env`，设置非空的 `ADMIN_API_KEY`、强随机 `OPENCODE_PASSWORD` 和 OpenCode 模型密钥 `OPENCODE_AGENT_DEFAULT_API_KEY`，并为 Agent 准备独立工作区。默认 Compose 将 `./workspaces` 以只读方式挂载到 API 的 `/workspace`，将 `./workspaces/default` 单独读写挂载到 OpenCode 的 `/workspace`。OpenCode 服务只连接自己的 Agent 网络；Hermes API 和 Worker 同时连接应用网络与该 Agent 网络，避免代码容器直接访问 PostgreSQL、Redis 或其他 Agent 的 OpenCode 容器。默认只有一个 OpenCode 服务，因此只适合绑定给一个 Agent。PostgreSQL、Redis 和 API 的宿主机端口仅绑定到 `127.0.0.1`。
+先复制 `.env.example` 为 `.env`，设置非空的 `ADMIN_API_KEY`、强随机 `OPENCODE_PASSWORD`、`POSTGRES_PASSWORD` 和 OpenCode 模型密钥 `OPENCODE_AGENT_DEFAULT_API_KEY`，并为 Agent 准备独立工作区。默认 Compose 把同一个宿主目录 `./workspaces`（`OPENCODE_HOST_WORKSPACE_ROOT`）分别挂载给 API（只读，容器内 `/workspace`）和每个 OpenCode 容器（读写，容器内 `/workspace`）；因此后台登记的相对路径 `default` 在两侧都指向 `./workspaces/default`。`OPENCODE_WORKSPACE_ROOT` 是 API 侧校验登记路径用的根，`OPENCODE_WORKSPACE_MOUNT` 是 OpenCode 侧同一棵树的根，Hermes 用后者把登记路径拼成会话工作目录。OpenCode 服务只连接自己的 Agent 网络；Hermes API 和 Worker 同时连接应用网络与该 Agent 网络，避免代码容器直接访问 PostgreSQL、Redis 或其他 Agent 的 OpenCode 容器。默认只有一个 OpenCode 服务，因此只适合绑定给一个 Agent。PostgreSQL、Redis 和 API 的宿主机端口只绑定 `127.0.0.1`，端口号通过 `POSTGRES_PORT`、`REDIS_PORT`、`API_PORT` 调整，无需修改 `docker-compose.yml`。
 
 ```bash
 curl -X PATCH http://localhost:8000/v1/admin/agents/<agent-id>/coding-runtime \
@@ -104,18 +106,27 @@ curl -X PATCH http://localhost:8000/v1/admin/agents/<agent-id>/coding-runtime \
 ```bash
 # .env 中添加：
 OPENCODE_RUNTIME_HOSTS=opencode,opencode-agent-2
-OPENCODE_AGENT_2_WORKSPACE_HOST_PATH=./workspaces/agent-2
 OPENCODE_AGENT_2_API_KEY=<agent-2-provider-key>
 
 docker compose -f docker-compose.yml \
   -f deploy/docker-compose.agent2.example.yml up -d
 ```
 
-随后用 `workspace_path: "agent-2"` 和 `opencode_url: "http://opencode-agent-2:4096"` 绑定第二个 Agent。继续增加 Agent 时，复制示例服务，使用新的工作区、数据卷和专属网络，并把该网络加入 API 和 Worker；不要把 OpenCode 服务加入共享的默认应用网络。管理员可通过 `GET /v1/admin/agents/{agent_id}/coding-runtime` 检查运行时认证和 API 是否可达。由于使用手动部署，管理员仍需保证登记的工作区目录与 Compose 中实际挂载目录一致。
+先创建目录再登记：`mkdir -p workspaces/agent-2`，随后用 `workspace_path: "agent-2"` 和 `opencode_url: "http://opencode-agent-2:4096"` 绑定第二个 Agent。继续增加 Agent 时，复制示例服务，使用新的工作区目录、数据卷和专属网络，并把该网络加入 API 和 Worker；不要把 OpenCode 服务加入共享的默认应用网络。管理员可通过 `GET /v1/admin/agents/{agent_id}/coding-runtime` 检查运行时认证和 API 是否可达。该接口同时返回 `workspace_evidence`：后台登记的相对路径、API 容器内解析出的实际目录及其是否存在、Hermes 请求 OpenCode 使用的会话工作目录、OpenCode 自己上报的会话目录与服务端目录，以及 `consistent`／`mismatch`／`unverified` 判定，用来把「登记路径＝容器实际挂载」从人工核对变成接口证据。
 
 Compose 默认固定到已验证的 OpenCode `1.19.6`；升级时应显式修改 `OPENCODE_IMAGE` 并重新执行容器级验收。管理端 `GET /v1/admin/overview` 会返回接近或达到 OpenCode 并发上限的 Agent 容量告警；任务结果包含执行耗时、尝试次数，以及 OpenCode 返回的 token/cost 信息（若供应商提供）。
 
-编程 SSE 连接 OpenCode 全局事件流并发送 `event: token` 增量，任务完成后发送 `event: result`；任务状态仍可通过任务 API 查询。管理员需要人工核对 Agent 登记的 `workspace_path` 与实际 bind mount，因为手动 Compose 无法从 API 中证明宿主机挂载来源。
+编程 SSE 连接 OpenCode 全局事件流并发送 `event: token` 增量，任务完成后发送 `event: result`；任务状态仍可通过任务 API 查询。工作区路径一致性不再依赖人工核对，由 `GET /v1/admin/agents/{agent_id}/coding-runtime` 的 `workspace_evidence` 给出两侧读数与判定结论；判定为 `unverified` 只表示该 Agent 还没有在 OpenCode 里创建过会话，跑过一次编程任务后即可复读到实际目录。
+
+## 认证边界与可观测性
+
+- 租户 API 面（`/v1/agents`、`/v1/tasks`、`/v1/memory`、`/v1/files`）只接受租户 API Key。管理员 Key 不再自动落到某个租户：用它访问租户 API 面必须显式带 `X-Tenant-Id`，否则返回 403，且每次借用都会写入审计日志；用租户 Key 附带不匹配的 `X-Tenant-Id` 同样返回 403。
+- 缺少或格式错误的 `Authorization` 头一律返回 401，不再落到 FastAPI 参数校验的 422；422 只用于请求体或查询参数校验失败。
+- `GET /metrics` 需要管理员 Key，输出 Prometheus 文本格式：HTTP 请求计数与耗时（按方法、路径分组、状态码）、任务状态分布、租户数、Agent 数、已绑定 OpenCode 运行时的 Agent 数。
+- `LOG_FORMAT=json` 让 API 与 Worker 输出结构化日志（时间、级别、logger、消息，外加 `task_id`、`tenant_id`、`agent_id`、`attempt`、`duration_ms` 等上下文字段）；审计事件走 `hermes.audit` logger，字段包含 `audit_event`、`actor` 与对象 ID。日志与审计输出不含任何密钥、Token 或模型凭据。
+- `CORS_ALLOWED_ORIGINS` 控制允许跨域的前端来源，逗号分隔；默认只放行 `http://localhost:5173` 与 `http://127.0.0.1:5173`，不再是全放通。留空则所有浏览器来源被拒。
+
+## 租户管理
 
 创建租户需要管理员 Key：
 
@@ -126,11 +137,32 @@ curl -X POST http://localhost:8000/v1/admin/tenants \
   -d '{"name":"Demo","api_key":"demo-api-key-123456","concurrency_limit":100}'
 ```
 
+停用／启用租户、修改并发限额（限额在提交任务时生效；停用后该租户 Key 立即返回 401）：
+
+```bash
+curl -X PATCH http://localhost:8000/v1/admin/tenants/<tenant-id> \
+  -H "Authorization: Bearer <admin-api-key>" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"suspended","concurrency_limit":20}'
+```
+
+删除租户：该租户仍拥有 Agent、任务、文件或记忆时返回 409 并逐项给出数量，避免留下无主数据；确认无依赖后才会真正删除。
+
+```bash
+curl -X DELETE http://localhost:8000/v1/admin/tenants/<tenant-id> \
+  -H "Authorization: Bearer <admin-api-key>"
+```
+
 ## 验证
 
 ```bash
-pytest
+# 用例固定使用 SQLite 和管理员 Key `change-me`
+ADMIN_API_KEY=change-me DATABASE_URL=sqlite+pysqlite:///./test.db pytest
 ```
+
+`app/config.py` 会读取当前目录的 `.env`，所以仓库根存在按 Docker 填好的 `.env` 时，`OPENCODE_PASSWORD`、`MODEL_CREDENTIAL_ENCRYPTION_KEY`、`OPENAI_API_KEY` 等值会一并进入测试环境，使断言「未配置时应返回 503」的用例失败。上面两个内联环境变量是最小要求；要彻底隔离，可在干净检出中运行，或先临时移开 `.env`。运行结束后会留下 `test.db`（被 `.gitignore` 忽略，不进版本库），可自行删除。
+
+GitHub Actions 入口见 `.github/workflows/ci.yml`：后端跑编译检查、pytest 与路由器准确率门禁，前端跑 `npm ci && npm run build`，另有一步用 `docker compose config` 校验主 Compose 与第二 Agent 示例能否解析和插值。
 
 离线评估规则路由器及中英文标注集：
 

@@ -1,29 +1,68 @@
 from hashlib import sha256
 import hmac
+import ipaddress
 import json
+import socket
 from time import sleep
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
 
+from app.config import settings
 
-def validate_webhook_url(url: str) -> bool:
+
+def _is_denied_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        address = mapped
+    return bool(
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+        or address.is_unspecified
+    )
+
+
+def validate_webhook_url(url: str, resolve: bool = False) -> bool:
+    """Reject non-HTTP(S) targets and internal addresses.
+
+    With ``resolve`` the hostname is looked up and every returned address must be public;
+    that variant runs in the worker, while the API accepts on the cheap checks so that no
+    unit test has to reach a resolver.
+    """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
-    hostname = parsed.hostname.lower()
-    if hostname in ("localhost", "127.0.0.1", "::1") or hostname.endswith(".localhost"):
+    if settings.webhook_allow_private_networks:
+        return True
+    hostname = parsed.hostname.lower().strip("[]").rstrip(".")
+    if hostname == "localhost" or hostname.endswith(".localhost"):
         return False
-    if hostname.startswith(("10.", "127.", "169.254.", "192.168.")):
+    try:
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal = None
+    if literal is not None:
+        return not _is_denied_address(literal)
+    if not resolve:
+        return True
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, OSError):
         return False
-    if hostname.startswith("172.") and len(hostname.split(".")) > 1:
+    addresses = []
+    for info in infos:
         try:
-            if 16 <= int(hostname.split(".")[1]) <= 31:
-                return False
+            addresses.append(ipaddress.ip_address(info[4][0]))
         except ValueError:
-            pass
-    return True
+            return False
+    if not addresses:
+        return False
+    return not any(_is_denied_address(address) for address in addresses)
 
 
 def deliver_webhook(
@@ -31,8 +70,10 @@ def deliver_webhook(
     payload: dict[str, Any],
     secret: str | None = None,
     attempts: int = 3,
+    resolve: bool = False,
 ) -> bool:
-    if not validate_webhook_url(url):
+    """``resolve`` re-checks the host against the resolver in the process that opens the socket."""
+    if not validate_webhook_url(url, resolve=resolve):
         return False
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     headers = {"Content-Type": "application/json"}

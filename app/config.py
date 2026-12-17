@@ -33,8 +33,16 @@ class Settings(BaseSettings):
     task_retry_backoff_seconds: int = 5
     file_storage_root: str = "./storage"
     file_max_size_bytes: int = 25 * 1024 * 1024
+    available_models: str = "gpt-4o-mini"
+    enforce_model_catalog: bool = False
+    webhook_allow_private_networks: bool = False
+    routing_rules_file: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @property
+    def model_catalog(self) -> list[str]:
+        return [model.strip() for model in self.available_models.split(",") if model.strip()]
 
     @property
     def task_max_attempts(self) -> int:

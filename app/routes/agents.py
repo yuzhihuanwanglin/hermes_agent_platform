@@ -19,6 +19,14 @@ def list_model_providers():
 
 @router.post("", response_model=AgentOut, status_code=201)
 def create_agent(payload: AgentCreate, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
+    if settings.enforce_model_catalog and payload.model not in settings.model_catalog:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Model '{payload.model}' is not listed in AVAILABLE_MODELS "
+                f"(current catalog: {', '.join(settings.model_catalog) or 'empty'})"
+            ),
+        )
     agent = Agent(tenant_id=tenant.id, **payload.model_dump())
     db.add(agent)
     db.commit()

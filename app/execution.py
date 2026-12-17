@@ -23,7 +23,7 @@ from app.providers import (
     chat_completion,
     provider_credentials,
 )
-from app.routing import MAX_MIXED_REQUEST_STEPS
+from app.routing import max_mixed_request_steps
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +188,7 @@ def execute_task(
                 execution_plan = task.config_snapshot.get("execution_plan")
                 if (
                     not isinstance(execution_plan, list)
-                    or not 2 <= len(execution_plan) <= MAX_MIXED_REQUEST_STEPS
+                    or not 2 <= len(execution_plan) <= max_mixed_request_steps()
                     or any(
                         not isinstance(step, dict)
                         or step.get("route") not in ("assistant", "coding")

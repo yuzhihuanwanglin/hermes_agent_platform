@@ -99,7 +99,18 @@ class TaskOut(BaseModel):
     mode: str
     priority: int
     input: dict[str, Any]
+    config_snapshot: dict[str, Any] = Field(default_factory=dict)
     progress: int
     webhook_url: str | None = None
     result: dict[str, Any] | None = None
     error: str | None = None
+
+    @field_validator("config_snapshot")
+    @classmethod
+    def redact_credentials(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """The snapshot keeps the Fernet blob for the worker, so it must never leave the API."""
+        if "model_api_key_encrypted" not in value:
+            return value
+        redacted = dict(value)
+        redacted["model_api_key_configured"] = bool(redacted.pop("model_api_key_encrypted"))
+        return redacted

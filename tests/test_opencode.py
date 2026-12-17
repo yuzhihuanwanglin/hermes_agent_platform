@@ -78,6 +78,8 @@ class FakeClient:
         self.stream_calls = []
         self.assistant_parent_id_override = None
         self.interrupt_status = 200
+        self.diff_shape = "bare"
+        self.diff_response_json = None
 
     def __enter__(self):
         return self
@@ -118,21 +120,17 @@ class FakeClient:
                 request=request,
             )
         if url.endswith("/diff"):
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {
-                            "file": "src/main.py",
-                            "patch": "@@ -1 +1 @@",
-                            "additions": 1,
-                            "deletions": 0,
-                            "status": "modified",
-                        }
-                    ]
-                },
-                request=request,
-            )
+            rows = [
+                {
+                    "file": "src/main.py",
+                    "patch": "@@ -1 +1 @@",
+                    "additions": 1,
+                    "deletions": 0,
+                    "status": "modified",
+                }
+            ]
+            self.diff_response_json = rows if self.diff_shape == "bare" else {"data": rows}
+            return httpx.Response(200, json=self.diff_response_json, request=request)
         return httpx.Response(200, json={"data": {}}, request=request)
 
 
@@ -176,6 +174,36 @@ def test_opencode_completion_creates_idempotent_session_prompt_and_returns_text(
     assert prompt_payload["prompt"]["files"] == files
     assert result["changes"][0]["file"] == "src/main.py"
     assert client.calls[-1][1].endswith(f"/session/{create_payload['id']}/diff")
+    assert isinstance(client.diff_response_json, list), "OpenCode 1.19.6 returns the diff as a bare array"
+    assert result["warnings"] == []
+
+
+def test_opencode_completion_accepts_wrapped_diff_payload(monkeypatch):
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_model", "openai/gpt-4.1")
+    client = FakeClient()
+    client.diff_shape = "wrapped"
+
+    with patch("app.opencode.httpx.Client", return_value=client):
+        result = opencode_completion(
+            tenant_id="tenant-1",
+            agent_id="agent-1",
+            external_session_id="session-1",
+            task_id="task-1",
+            prompt="Fix the bug",
+            opencode_base_url="http://opencode:4096",
+        )
+
+    assert not isinstance(client.diff_response_json, list)
+    assert result["changes"] == [
+        {
+            "file": "src/main.py",
+            "patch": "@@ -1 +1 @@",
+            "additions": 1,
+            "deletions": 0,
+            "status": "modified",
+        }
+    ]
     assert result["warnings"] == []
 
 

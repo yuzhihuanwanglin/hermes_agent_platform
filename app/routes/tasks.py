@@ -6,6 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
@@ -363,7 +364,23 @@ def create_task(
         },
     )
     db.add(task)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent request already claimed this (tenant, Idempotency-Key) pair, so the
+        # unique index rejected the insert; serve the task that won instead of a 500.
+        db.rollback()
+        if not idempotency_key:
+            raise
+        existing = (
+            db.query(Task)
+            .filter(Task.tenant_id == tenant.id, Task.idempotency_key == idempotency_key)
+            .order_by(Task.created_at.asc(), Task.id.asc())
+            .first()
+        )
+        if existing is None:
+            raise
+        return existing
     db.refresh(task)
 
     if execution_mode == "async":

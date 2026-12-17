@@ -1,16 +1,16 @@
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from app.routing import classify_task
 
 DATASET = ROOT / "tests" / "routing_eval.json"
 
 
-def evaluate() -> dict[str, object]:
+def evaluate(classify_task) -> dict[str, object]:
     cases = json.loads(DATASET.read_text(encoding="utf-8"))
     labels = ("assistant", "coding")
     confusion = {actual: {predicted: 0 for predicted in labels} for actual in labels}
@@ -47,8 +47,16 @@ def evaluate() -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate the rule-based task router")
     parser.add_argument("--min-accuracy", type=float, default=0.90)
+    parser.add_argument(
+        "--rules-file",
+        help="JSON routing rules to score instead of the built-in patterns (same schema as ROUTING_RULES_FILE)",
+    )
     args = parser.parse_args()
-    result = evaluate()
+    if args.rules_file:
+        os.environ["ROUTING_RULES_FILE"] = str(Path(args.rules_file).expanduser().resolve())
+    from app.routing import classify_task
+
+    result = evaluate(classify_task)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result["accuracy"] < args.min_accuracy:
         raise SystemExit(1)

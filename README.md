@@ -82,6 +82,8 @@ curl -X PUT http://localhost:8000/v1/agents/<agent-id>/model-provider \
 
 可选 `provider` 为 `platform`、`openai`、`qwen`、`deepseek`；`GET /v1/agents/model-providers` 提供各服务商的常用模型建议，`model` 可填写服务商支持的其他模型 ID。`GET /v1/agents/{agent_id}/model-provider` 只返回 provider、模型名和 Token 是否已配置，不会暴露密钥。该 Agent 配置用于 Hermes 助理调用；OpenCode 编程运行时的供应商和密钥仍由管理员按独立运行时配置。记忆 Embeddings 仍使用平台默认配置。
 
+`GET /v1/models` 的目录由 `AVAILABLE_MODELS`（逗号分隔的聊天模型 ID，默认 `gpt-4o-mini`）与 `EMBEDDING_MODEL` 生成，不再硬编码单条记录。默认只影响目录展示，建 Agent 仍可填写服务商支持的任意模型 ID；要把目录变成准入闸，设置 `ENFORCE_MODEL_CATALOG=true`：创建 Agent 时模型 ID 不在 `AVAILABLE_MODELS` 内会返回 422，错误信息里列出当前目录。默认 `false`，因为已有 Agent 用的是服务商侧模型串，上线准入前需先把目录补全。响应体的 `enforced` 字段告诉调用方当前是否处于准入模式。
+
 记忆模块默认使用 `text-embedding-3-small` 生成 1536 维向量。启用向量检索和自动提取需要配置兼容 OpenAI 的聊天与 Embeddings API；容器环境已使用 pgvector PostgreSQL 镜像并在迁移中启用扩展。可通过 `EMBEDDING_MODEL`、`MEMORY_AUTO_EXTRACT`、`MEMORY_TTL_DAYS` 和 `MEMORY_MAX_LONG_TERM_ENTRIES` 调整行为。
 
 记忆 API 支持 `GET /v1/memory?agent_id=...&q=...&offset=0&limit=50` 分页与语义检索、`GET /v1/memory/stats?agent_id=...` 统计、`DELETE /v1/memory/clear?agent_id=...&scope=session` 清理，以及 `DELETE /v1/memory/sessions/{session_id}?agent_id=...` 删除会话记忆。长期记忆过期项在访问时自动清理。
@@ -89,6 +91,8 @@ curl -X PUT http://localhost:8000/v1/agents/<agent-id>/model-provider \
 ## Hermes 与 OpenCode 编程路由
 
 普通助理请求由 Hermes 使用 Agent 配置的模型和记忆；识别为编程类的请求会交给 OpenCode，并以异步任务执行。任务请求可用 `route: "auto" | "assistant" | "coding"` 覆盖自动分类。`auto` 可按顺序拆分明确连接的混合请求，最多 8 个路由段；编程任务支持 OpenCode 会话、附件、Hermes 会话记忆、变更差异、任务状态和取消。
+
+分类规则本身可替换：设 `ROUTING_RULES_FILE=/path/rules.json` 后，`app/routing.py` 在导入时读取该 JSON，缺省的键沿用内置正则，允许的键为 `code_action`、`code_creation_request`、`code_context`、`code_file_or_trace`、`mixed_request_separator`（均为正则字符串）和 `max_mixed_request_steps`（整数且 ≥2）。留空或整行缺省即用内置规则。文件不存在、不是 JSON 顶层对象、含未知键、值类型不对或正则非法时，进程在导入阶段直接报 `RuntimeError` 并指出文件名与键名，不会退回内置规则悄悄跑。上线前用同数据集给候选规则打分：`python scripts/evaluate_routing.py --rules-file /path/rules.json --min-accuracy 0.9`，通过后再启用。容器里 `docker-compose.yml` 不透传该变量（文件不存在时挂载会建成目录），需在 override 里同时给 API 与 Worker 加 `ROUTING_RULES_FILE` 环境变量和该文件的只读挂载。
 
 先复制 `.env.example` 为 `.env`，设置非空的 `ADMIN_API_KEY`、强随机 `OPENCODE_PASSWORD`、`POSTGRES_PASSWORD` 和 OpenCode 模型密钥 `OPENCODE_AGENT_DEFAULT_API_KEY`，并为 Agent 准备独立工作区。默认 Compose 把同一个宿主目录 `./workspaces`（`OPENCODE_HOST_WORKSPACE_ROOT`）分别挂载给 API（只读，容器内 `/workspace`）和每个 OpenCode 容器（读写，容器内 `/workspace`）；因此后台登记的相对路径 `default` 在两侧都指向 `./workspaces/default`。`OPENCODE_WORKSPACE_ROOT` 是 API 侧校验登记路径用的根，`OPENCODE_WORKSPACE_MOUNT` 是 OpenCode 侧同一棵树的根，Hermes 用后者把登记路径拼成会话工作目录。OpenCode 服务只连接自己的 Agent 网络；Hermes API 和 Worker 同时连接应用网络与该 Agent 网络，避免代码容器直接访问 PostgreSQL、Redis 或其他 Agent 的 OpenCode 容器。默认只有一个 OpenCode 服务，因此只适合绑定给一个 Agent。PostgreSQL、Redis 和 API 的宿主机端口只绑定 `127.0.0.1`，端口号通过 `POSTGRES_PORT`、`REDIS_PORT`、`API_PORT` 调整，无需修改 `docker-compose.yml`。
 
@@ -117,6 +121,13 @@ docker compose -f docker-compose.yml \
 Compose 默认固定到已验证的 OpenCode `1.19.6`；升级时应显式修改 `OPENCODE_IMAGE` 并重新执行容器级验收。管理端 `GET /v1/admin/overview` 会返回接近或达到 OpenCode 并发上限的 Agent 容量告警；任务结果包含执行耗时、尝试次数，以及 OpenCode 返回的 token/cost 信息（若供应商提供）。
 
 编程 SSE 连接 OpenCode 全局事件流并发送 `event: token` 增量，任务完成后发送 `event: result`；任务状态仍可通过任务 API 查询。工作区路径一致性不再依赖人工核对，由 `GET /v1/admin/agents/{agent_id}/coding-runtime` 的 `workspace_evidence` 给出两侧读数与判定结论；判定为 `unverified` 只表示该 Agent 还没有在 OpenCode 里创建过会话，跑过一次编程任务后即可复读到实际目录。
+
+## 幂等、回调出网与数据完整性
+
+- 幂等键有数据库兜底：`Idempotency-Key` 写入 `tasks.idempotency_key`，迁移 `20261217_010` 建 `uq_tasks_tenant_idempotency` 部分唯一索引（同租户、键非空时唯一）。并发提交同一把键时，后到的插入被索引拒绝，接口回滚后按 `created_at, id` 取最早那条返回，不再抛 500，也不会产生两条同键任务。迁移前已存在的重复键，保留最早一条、其余置空键，任务行与结果都不删。
+- Webhook 目标是出网入口，按 SSRF 处理。受理时先做字面检查：只允许 `http`/`https`，拒绝 `localhost`、`.localhost` 结尾的主机和字面 IP 里的私网／回环／链路本地／保留／组播／未指定地址（含 IPv4 映射的 IPv6 形式）。投递时（Worker 内）再解析一次域名并逐个地址复核，堵住「域名指内网」这条受理期看不见的通道。解析失败按拒绝处理，回调不投递。内网自建接收端（如 `10.x` 的服务）需要显式设 `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` 才放行；开启后字面与解析两层检查一并跳过，因此只应在受控网络里用。残留风险：解析与 `httpx` 自建连接之间仍有 DNS 重绑定窗口，本版本未做 IP 固定。
+- 库内引用完整性由迁移 `20261217_011` 补齐：`agents.tenant_id`、`tasks.tenant_id`、`tasks.agent_id`、`file_assets.tenant_id`、`memory_sessions.{tenant_id,agent_id}`、`memory_entries.{tenant_id,agent_id,memory_session_id}` 全部建外键，`ON DELETE CASCADE`。此前这些列没有任何约束，任务可以挂在已删除的 Agent 下。管理员删除租户仍先返回 409 并逐项报数，不会触发级联。加约束前需确认库里无孤儿行（`SELECT count(*) FROM tasks k LEFT JOIN agents a ON a.id=k.agent_id WHERE a.id IS NULL` 之类查询逐表为零），否则 `alembic upgrade head` 会失败并指出表名。
+- API、Worker、migrate 容器以 `10001:10001` 运行（`Dockerfile` 的 `HERMES_UID`/`HERMES_GID` 构建参数可改，`docker-compose.yml` 已透传同名环境变量）。从旧版本升级时，已存在的 `file_storage` 卷属主还是 root，非 root 进程写不进上传目录，需先改一次属主：`docker run --rm -u 0 -v <project>_file_storage:/d alpine chown -R 10001:10001 /d`。宿主目录 `./workspaces` 给 API 的是只读挂载，不参与写入。
 
 ## 认证边界与可观测性
 

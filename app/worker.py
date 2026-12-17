@@ -59,6 +59,7 @@ def execute_task_by_id(self, task_id: str) -> None:
                     "error": task.error,
                 },
                 task.webhook_secret,
+                resolve=True,
             )
 
     attempts = settings.task_max_attempts
@@ -89,7 +90,7 @@ def execute_task_by_id(self, task_id: str) -> None:
                         "task_id": task.id,
                         "status": task.status,
                         "result": task.result,
-                    }, task.webhook_secret)
+                    }, task.webhook_secret, resolve=True)
         except SoftTimeLimitExceeded:
             db.refresh(task)
             if task.status == "cancelled":

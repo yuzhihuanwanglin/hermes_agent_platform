@@ -54,7 +54,7 @@
 ### P1：路由覆盖与质量评估
 
 - [x] 增加 19 个中英文离线分类样例，覆盖助理、编程和易混淆请求；当前规则分类器通过全部样例，无需 API token。
-- [ ] 用代表性的中英文请求集评估规则分类器的误路由；根据评估结果决定是否引入可配置语义分类器。当前尚无标注集和验收阈值。
+- [ ] 用代表性的中英文请求集评估规则分类器的误路由；根据评估结果决定是否引入可配置语义分类器。规则层已可配置（`ROUTING_RULES_FILE` 覆盖五条正则与 `max_mixed_request_steps`，`scripts/evaluate_routing.py --rules-file` 用同一标注集给候选规则打分），语义模型分类器仍未引入；标注集为 `tests/routing_eval.json`（20 例，本轮实测计数），阈值默认 90%，不代表线上请求分布。
 - [x] 明确复杂混合请求的行为：明确分隔的请求按原顺序执行，最多 8 个路由段并合并相邻同路由段；后续子任务获得前序结果作为不可信上下文。超出上限或含糊请求不拆分。
 
 ## 部署运维前提（当前采用手动 Compose 方案）
@@ -64,16 +64,30 @@
 - [x] Compose 示例为每个 Agent 单独配置模型密钥环境变量；密钥轮换后需重建相应 OpenCode 服务。
 - [x] 默认固定 OpenCode 镜像版本为 `1.19.6`。
 - [x] 任务执行日志关联、重试尝试、耗时/成本字段和运行时容量告警已实现。
-- [ ] 配置 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将数据库升级至当前迁移 head（`20261216_009`）后，实测使用用户自有千问/DeepSeek Token 完成真实模型请求。当前自动化测试使用假凭证和 mock API，不会产生真实供应商调用。
+- [ ] 配置 `MODEL_CREDENTIAL_ENCRYPTION_KEY` 并将数据库升级至当前迁移 head（`20261217_011`）后，实测使用用户自有千问/DeepSeek Token 完成真实模型请求。密钥已配、数据库已在 `hermes-oc` 环境升级到 head；仍缺可用的千问/DeepSeek Token，故真实供应商端到端未验。当前自动化测试使用假凭证和 mock API，不会产生真实供应商调用（用假 Token 打真实端点会得到 HTTP 401，本轮已实测该失败路径）。
 
 ## 当前验证基线
 
-- `pytest -q`：64 项通过；覆盖 OpenCode 客户端/API mock、Agent 级服务商/模型选择、Token 加密与任务凭证快照、路由、混合多段执行、取消、SSE、附件、租户隔离、容量告警和模型推理档位。
+- `pytest -q`：本分支早前一次运行 69 项通过，覆盖 OpenCode 客户端/API mock、Agent 级服务商/模型选择、Token 加密与任务凭证快照、路由、混合多段执行、取消、SSE、附件、租户隔离、容量告警和模型推理档位。2026-12-17 第二批改动（模型目录开关、幂等唯一索引、`config_snapshot` 回读与脱敏、Webhook 两层 SSRF、可配置路由规则、外键、容器非 root）之后未重跑：测试执行需业主逐次点名。
 - 推理档位自动决策、未知模型回退、手动档位校验、任务结果元数据和 provider 参数映射测试通过。
-- `docker compose config` 与第二 Agent overlay 静态校验通过（使用临时验证值满足必填环境变量）；`npm --prefix web run build` 通过。
-- `python -m compileall -q app tests migrations` 通过；Alembic head 为 `20261216_009`。
-- 此前 PostgreSQL 环境已应用至 `20261216_007`；迁移 `20261216_008` 与 `20261216_009` 尚未在该环境应用。2026-12-16 本地复核时没有运行中的 Docker 容器，因此未执行数据库迁移。
+- `docker compose config` 与第二 Agent overlay 静态校验通过（使用临时验证值满足必填环境变量）；`npm --prefix web run build` 通过（第二批改动未触碰 `web/`）。
+- `python -m compileall -q app scripts migrations` 通过；Alembic head 为 `20261217_011`。
+- `hermes-oc` 环境的 PostgreSQL 已应用至 `20261217_011`：`alembic_version` 读数 `20261217_011 (head)`，库内 9 条外键全部 `ON DELETE CASCADE`，`uq_tasks_tenant_idempotency` 为带 `WHERE idempotency_key IS NOT NULL` 的部分唯一索引。加约束前逐表实测孤儿行均为 0（`12/13/15/0/4/0` 行规模）。
 - Docker 端到端已验证 API→Celery Worker→本地 mock 的助理任务；OpenCode 容器认证、版本、工作区挂载和网络隔离已实测。
 - OpenCode 编程任务的真实模型推理、token SSE、文件差异与取消仍待可工作的模型端点完成端到端验收；本地 mock 流任务未观察到消息或 token，最终以 `SoftTimeLimitExceeded` 失败，真实供应商密钥未配置。
 - 本轮修改后的 pytest 未运行：当前环境缺少 pytest，且依赖安装未获批准；因此新增/调整的测试代码与真实 API 合约均未验证通过。
 - 本轮离线复核：OpenCode 客户端、异步任务入队、取消 API 和编程 SSE mock 测试共 7 项通过；它们不替代真实供应商端到端验收。
+
+## 2026-12-17 第二批改动的实机复核
+
+- 复核对象是运行中的 `hermes-oc` 栈（API 监听 `127.0.0.1:18801`），非 mock：镜像重建、容器重建后再取值。
+- 任务提交与幂等：同一 `Idempotency-Key` 五路并发全部 202 且返回同一 `task_id`；另做 12 路并发，12 个 202、去重后 1 个任务、库内该键仅 1 行。直接对 `tasks` 插入同租户同键两行被 `uq_tasks_tenant_idempotency` 拒绝，同键跨租户允许。
+- `config_snapshot` 回读：任务详情与列表均返回快照；带 Agent 自有 Token 的任务，接口出参用 `model_api_key_configured: true` 取代密文，列表与详情响应体里都搜不到 `model_api_key_encrypted` 与该 Token 片段（入库列仍保留密文，供 Worker 使用）。
+- Webhook 受理层：`127.0.0.1`、`10.0.0.1`、`169.254.169.254`、`localhost`、`[::1]`、`[::ffff:127.0.0.1]`、`ftp://` 七类全部 400；`https://hooks.example.com` 与 `http://8.8.8.8` 返回 202，不再触发 500。
+- Webhook 投递层（容器内，解析器用桩替换，不打真实 DNS）：解析到 `169.254.169.254` 拒绝、解析到公网地址放行、一条 A 记录为 `10.1.2.3` 的混合结果拒绝、解析异常拒绝；`resolve=False` 的受理路径不调用解析器。开 `WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` 后两层检查一并放行。
+- 模型目录：`GET /v1/models` 随 `AVAILABLE_MODELS` 变化，容器内以 `qwen-plus,deepseek-chat` 复跑得 `["qwen-plus","deepseek-chat","text-embedding-3-small"]`；`ENFORCE_MODEL_CATALOG=true` 时越界模型返回 422 并列出目录，目录内模型 201，`enforced` 字段如实反映开关。
+- 路由规则外置：`ROUTING_RULES_FILE` 指向合法文件时按文件编译（`max_mixed_request_steps` 实测生效为 3），指向不存在文件／含未知键／非法正则时在导入期抛 `RuntimeError` 并报出文件名与键名；留空回落到内置规则，`scripts/evaluate_routing.py` 内置规则与 `--rules-file` 两种入口均跑通（内置准确率过 0.9 门槛）。
+- 非 root：容器内 `id -u`/`id -g` 为 `10001`、`whoami=hermes`；升级前把既有的 `file_storage` 卷（实测 0 个文件）改属主到 10001。
+- 外键行为：`DELETE /v1/agents/{id}` 返回 204，其名下任务行数由 1 变 0；事务内删除 Agent 后回滚，任务行数复原。API 与 Worker 最近日志中 `IntegrityError`／外键违反／重复键命中数为 0。
+- 端到端仍未过的部分：真实模型推理与 OpenCode 编程链路（缺可用供应商 Token），助理任务在真实调用处得到 `OPENAI_API_KEY is not configured` 或供应商 401，属预期的失败路径证据。
+

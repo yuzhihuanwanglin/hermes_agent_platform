@@ -1,0 +1,69 @@
+# 公网云主机（ECS＝阿里云弹性计算服务）侧 Compose 覆盖件。
+#
+# 用法（基础件一律不改，本件只做叠加；项目名与本栈既有口径一致）：
+#   docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env \
+#     -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml \
+#     -f deploy/docker-compose.ecs.yml config
+#
+# 本件只做三件事：
+#   1 取消基础件把 postgres／redis 端口发布到宿主机的行为（公网机器上这样起会把库裸露出去）；
+#   2 把库与缓存收到 internal: true 的内部网络，容器间仍按服务名可达；
+#   3 api／worker／migrate 的镜像引用改为 ghcr 地址，并撤掉 build 段（ECS 只做 pull ＋ up）。
+# 口令与密钥：本件不写任何明文值，一律沿用基础件的环境变量口径（${X:?} 强制非空／${X:-默认}）；
+# ECS 侧仍在 --env-file 指向的环境文件里给三枚必填键 ADMIN_API_KEY、OPENCODE_PASSWORD、POSTGRES_PASSWORD。
+#
+# Compose 版本要求（务必在目标机核对）：
+#   覆盖件里 ports／volumes 是基础件条目的「追加」而非「替换」，裸写空列表没有清除效果；
+#   清除必须用 !reset／!override 标签，官方对 !override 标注需 Docker Compose v2.24.4 及以上
+#   （出处：docs.docker.com/compose/compose-file/05-services，见方案件 §11 版本记录 v2 行）。
+#   本机实测 docker compose version ＝ v5.6.1，在该下限之上；目标 ECS 机的版本未实测
+#   （方案件 §9 未核实清单第 6 项＝PENDING），起栈前请用同一版本跑一次 config 渲染复核本件判据。
+
+services:
+  postgres:
+    # 清除基础件的 "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432" 发布条目。
+    # 判据＝渲染结果内本服务不再出现任何 published 字段（方案件 §5.9 B-07-b）。
+    ports: !reset []
+    # 基础件未给本服务声明 networks，此处声明即为最终归属：只挂内部网络，不落 default。
+    networks:
+      ecs_internal: {}
+
+  redis:
+    # 清除基础件的 "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379" 发布条目。
+    ports: !reset []
+    networks:
+      ecs_internal: {}
+
+  # migrate 只与库对话，同样收进内部网络；镜像与 api／worker 同源（Dockerfile 内含 alembic 与 migrations）。
+  migrate:
+    image: ${HERMES_BACKEND_IMAGE:-ghcr.io/${HERMES_IMAGE_NAMESPACE:-changeme}/${HERMES_IMAGE_NAME:-hermes-agent-platform}:${HERMES_IMAGE_TAG:-latest}}
+    build: !reset {}
+    networks:
+      ecs_internal: {}
+
+  api:
+    # 唯一对外发布 HTTP 的服务沿用基础件条目（本件不追加、也不清除）：
+    # "${API_BIND_IP:-127.0.0.1}:${API_PORT:-8000}:8000"。公网入口由 nginx 终结 TLS 后回源，
+    # 故 ECS 侧 API_BIND_IP 保持回环值，只让反代可达（方案件 §5.7 强制要求第 6 条）。
+    image: ${HERMES_BACKEND_IMAGE:-ghcr.io/${HERMES_IMAGE_NAMESPACE:-changeme}/${HERMES_IMAGE_NAME:-hermes-agent-platform}:${HERMES_IMAGE_TAG:-latest}}
+    # 镜像已在 ghcr，撤掉 build 段以避免 ECS 侧误触发本地构建；hermes-oc 的镜像代次因此由 pull 决定。
+    build: !reset {}
+    # 只新增内部网络，保留基础件的 default 与 opencode_agent_default（api 需按服务名访问两运行时）。
+    networks:
+      ecs_internal: {}
+
+  worker:
+    image: ${HERMES_BACKEND_IMAGE:-ghcr.io/${HERMES_IMAGE_NAMESPACE:-changeme}/${HERMES_IMAGE_NAME:-hermes-agent-platform}:${HERMES_IMAGE_TAG:-latest}}
+    build: !reset {}
+    networks:
+      ecs_internal: {}
+
+  # opencode／opencode-agent-2 不在此处改动：基础件已是只 expose 4096、无宿主端口发布，
+  # 且运行时实例数前提随方案件 §0.1 标「待重议」，本件不预判。
+
+networks:
+  # internal: true ＝该网络不接宿主机对外路由，容器经此网络不可达公网；
+  # api／worker 仍在 default 与 opencode_agent_default 上保留出网通道。
+  ecs_internal:
+    driver: bridge
+    internal: true

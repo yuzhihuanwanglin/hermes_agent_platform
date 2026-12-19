@@ -4,6 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Hermes 运营后台</title>
+    <style>
+      /* 表单控件的固有宽度会撑破窄容器，min-width 让网格列可以缩回来 */
+      select,
+      input,
+      textarea {
+        box-sizing: border-box;
+        min-width: 0;
+        max-width: 100%;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

@@ -4,9 +4,9 @@ services:
     environment:
       POSTGRES_DB: hermes
       POSTGRES_USER: hermes
-      POSTGRES_PASSWORD: hermes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -26,9 +26,13 @@ services:
       retries: 10
 
   migrate:
-    build: .
+    build:
+      context: .
+      args:
+        HERMES_UID: ${HERMES_UID:-10001}
+        HERMES_GID: ${HERMES_GID:-10001}
     environment:
-      DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/hermes
     command: ["alembic", "upgrade", "head"]
     depends_on:
       postgres:
@@ -36,31 +40,52 @@ services:
     restart: "no"
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        HERMES_UID: ${HERMES_UID:-10001}
+        HERMES_GID: ${HERMES_GID:-10001}
     environment:
-      DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
-      ADMIN_API_KEY: change-me
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/hermes
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_CREDENTIAL_ENCRYPTION_KEY: ${MODEL_CREDENTIAL_ENCRYPTION_KEY:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_BASE: ${EMBEDDING_API_BASE:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
       MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
       MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
+      OPENCODE_COLD_START_RETRIES: ${OPENCODE_COLD_START_RETRIES:-2}
+      OPENCODE_COLD_START_RETRY_SECONDS: ${OPENCODE_COLD_START_RETRY_SECONDS:-8}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
+      OPENCODE_RUNTIME_CONCURRENCY_LIMIT: ${OPENCODE_RUNTIME_CONCURRENCY_LIMIT:-8}
       OPENCODE_WORKSPACE_ROOT: /workspace
       OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
+      MODEL_DEFAULT_MAX_TOKENS: ${MODEL_DEFAULT_MAX_TOKENS:-4096}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
       TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-5}
       FILE_STORAGE_ROOT: /data/files
       FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
+      OPENCODE_WORKSPACE_MOUNT: ${OPENCODE_WORKSPACE_MOUNT:-/workspace}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-true}
+      ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}
     ports:
-      - "8000:8000"
+      - "${API_BIND_IP:-127.0.0.1}:${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,31 +96,57 @@ services:
     volumes:
       - file_storage:/data/files
       - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:ro
+    networks:
+      - default
+      - opencode_agent_default
 
   worker:
-    build: .
+    build:
+      context: .
+      args:
+        HERMES_UID: ${HERMES_UID:-10001}
+        HERMES_GID: ${HERMES_GID:-10001}
     environment:
-      DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/hermes
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_CREDENTIAL_ENCRYPTION_KEY: ${MODEL_CREDENTIAL_ENCRYPTION_KEY:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_BASE: ${EMBEDDING_API_BASE:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
       MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
       MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
+      OPENCODE_COLD_START_RETRIES: ${OPENCODE_COLD_START_RETRIES:-2}
+      OPENCODE_COLD_START_RETRY_SECONDS: ${OPENCODE_COLD_START_RETRY_SECONDS:-8}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
+      MODEL_DEFAULT_MAX_TOKENS: ${MODEL_DEFAULT_MAX_TOKENS:-4096}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
       TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-5}
       FILE_STORAGE_ROOT: /data/files
       FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
+      OPENCODE_WORKSPACE_MOUNT: ${OPENCODE_WORKSPACE_MOUNT:-/workspace}
+      OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-true}
+      ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
     volumes:
       - file_storage:/data/files
+    networks:
+      - default
+      - opencode_agent_default
     depends_on:
       postgres:
         condition: service_healthy
@@ -107,21 +158,27 @@ services:
         condition: service_started
 
   opencode:
-    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:latest}
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:1.19.6}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENAI_API_KEY: ${OPENCODE_AGENT_DEFAULT_API_KEY:-}
+      # OpenCode 1.19.6 不读 OPENCODE_CONFIG_CONTENT，服务商只认配置卷里的 opencode.json。
     expose:
       - "4096"
     volumes:
-      - ${OPENCODE_AGENT_WORKSPACE_HOST_PATH:-./workspaces/default}:/workspace:rw
+      - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:rw
       - opencode_data:/root/.local/share/opencode
       - opencode_config:/root/.config/opencode
+    networks:
+      - opencode_agent_default
 
 volumes:
   postgres_data:
   file_storage:
   opencode_data:
   opencode_config:
+
+networks:
+  opencode_agent_default:
+    driver: bridge

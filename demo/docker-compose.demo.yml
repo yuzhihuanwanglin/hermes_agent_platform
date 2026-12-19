@@ -1,0 +1,127 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: hermes
+      POSTGRES_USER: hermes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in demo/.env.demo}
+    ports:
+      - "127.0.0.1:${DEMO_POSTGRES_PORT:-15444}:5432"
+    volumes:
+      - demo_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hermes -d hermes"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: "no"
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:${DEMO_REDIS_PORT:-6390}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: "no"
+
+  migrate:
+    image: ${DEMO_API_IMAGE:-hermes-oc-api:latest}
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in demo/.env.demo}@postgres:5432/hermes
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: ${DEMO_API_IMAGE:-hermes-oc-api:latest}
+    environment:
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in demo/.env.demo}@postgres:5432/hermes
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in demo/.env.demo}
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
+      MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in demo/.env.demo}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
+      OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode-mock}
+      OPENCODE_WORKSPACE_ROOT: /workspace
+      OPENCODE_WORKSPACE_MOUNT: /workspace
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-25}
+      TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-45}
+      TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-1}
+      TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-2}
+      FILE_STORAGE_ROOT: /data/files
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://127.0.0.1:18081,http://localhost:18081}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${DEMO_API_PORT:-18811}:8000"
+    volumes:
+      - demo_file_storage:/data/files
+      - ${DEMO_WORKSPACE_ROOT:-./workspaces}:/workspace:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      opencode-mock:
+        condition: service_started
+    restart: "no"
+
+  worker:
+    image: ${DEMO_WORKER_IMAGE:-hermes-oc-worker:latest}
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in demo/.env.demo}@postgres:5432/hermes
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
+      MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in demo/.env.demo}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
+      OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode-mock}
+      OPENCODE_WORKSPACE_ROOT: /workspace
+      OPENCODE_WORKSPACE_MOUNT: /workspace
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-25}
+      TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-45}
+      TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-1}
+      TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-2}
+      FILE_STORAGE_ROOT: /data/files
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - demo_file_storage:/data/files
+      - ${DEMO_WORKSPACE_ROOT:-./workspaces}:/workspace:ro
+    depends_on:
+      api:
+        condition: service_started
+      opencode-mock:
+        condition: service_started
+    restart: "no"
+
+  opencode-mock:
+    image: python:3.12-slim
+    command: ["python", "/app/mock_opencode.py", "4096"]
+    environment:
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in demo/.env.demo}
+      MOCK_SCENARIO: ${MOCK_SCENARIO:-normal}
+      MOCK_STRICT_A4: ${MOCK_STRICT_A4:-true}
+      MOCK_VCS: ${MOCK_VCS:-none}
+    ports:
+      - "127.0.0.1:${DEMO_MOCK_PORT:-18891}:4096"
+    volumes:
+      - ./mock_opencode.py:/app/mock_opencode.py:ro
+    restart: "no"
+
+volumes:
+  demo_postgres_data:
+  demo_file_storage:

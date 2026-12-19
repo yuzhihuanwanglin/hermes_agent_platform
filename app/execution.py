@@ -24,6 +24,7 @@ from app.providers import (
     model_attempts,
 )
 from app.routing import max_mixed_request_steps
+from app.usage import record_usage_event
 
 logger = logging.getLogger(__name__)
 
@@ -343,6 +344,15 @@ def execute_task(
             task_result["warnings"] = result["warnings"]
         task.result = task_result
         task.completed_at = utcnow()
+        record_usage_event(
+            db,
+            task,
+            reported_provider=result.get("provider"),
+            model_ref=model,
+            usage=result.get("usage"),
+            provider_attempts=provider_attempts,
+            duration_ms=task_result["metrics"]["duration_ms"],
+        )
         logger.info(
             "Task execution succeeded",
             extra={

@@ -31,27 +31,18 @@ def get_tenant(
 ) -> Tenant:
     credentials = _bearer_credentials(authorization)
     if _is_admin_key(credentials):
-        if not x_tenant_id:
-            audit(
-                "admin_key_tenant_route_rejected",
-                method="tenant",
-                detail="X-Tenant-Id required",
-            )
-            raise HTTPException(
-                status_code=403,
-                detail=(
-                    "Administrator key cannot act as a tenant key. "
-                    "Send X-Tenant-Id to access a tenant API surface as an administrator."
-                ),
-            )
-        tenant = db.query(Tenant).filter(
-            Tenant.id == x_tenant_id,
-            Tenant.status == "active",
-        ).first()
-        if tenant is None:
-            raise HTTPException(status_code=404, detail="Tenant not found or inactive")
-        audit("admin_key_tenant_impersonation", tenant_id=tenant.id)
-        return tenant
+        audit(
+            "admin_key_tenant_route_rejected",
+            method="tenant",
+            detail="administrator key carries no tenant identity",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Administrator key cannot act as a tenant key. "
+                "Tenant API routes are authenticated by a tenant API key only."
+            ),
+        )
     credential_hash = api_key_hash(credentials)
     tenant = (
         db.query(Tenant)

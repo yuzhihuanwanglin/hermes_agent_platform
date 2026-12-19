@@ -2,7 +2,19 @@ from datetime import datetime, timezone
 from enum import Enum
 from uuid import uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 from pgvector.sqlalchemy import Vector
 
@@ -85,6 +97,127 @@ class ModelProvider(Base):
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ModelProduct(Base):
+    """Marketplace product: one Hermes Provider's model with display copy and a price.
+
+    Prices are minor currency units per ``price_unit`` tokens and a null price means
+    "not priced", never free. Nothing here repeats the vendor's base URL, protocol or
+    credential: those live on the ``ModelProvider`` row reached through ``provider_id``,
+    which is why deleting a referenced vendor row is refused rather than cascaded.
+    """
+
+    __tablename__ = "model_products"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    provider_id: Mapped[str] = mapped_column(
+        String(60),
+        ForeignKey("model_providers.id", ondelete="RESTRICT"),
+        index=True,
+        nullable=False,
+    )
+    model_ref: Mapped[str] = mapped_column(String(200), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    category: Mapped[str] = mapped_column(String(60), nullable=False, default="", index=True)
+    context_window: Mapped[int | None] = mapped_column(Integer)
+    input_unit_price: Mapped[int | None] = mapped_column(Integer)
+    output_unit_price: Mapped[int | None] = mapped_column(Integer)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    price_unit: Mapped[int] = mapped_column(Integer, nullable=False, default=1000000)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("provider_id", "model_ref", name="uq_model_products_provider_model"),
+    )
+
+    @property
+    def priced(self) -> bool:
+        return self.input_unit_price is not None or self.output_unit_price is not None
+
+
+class ProductPublication(Base):
+    """Which audience a product is listed for. Two switches gate the catalog: this row
+    plus ``ModelProduct.enabled``; a product with no publication row is invisible."""
+
+    __tablename__ = "product_publications"
+
+    AUDIENCE_ALL = "all_tenants"
+    AUDIENCE_TENANT = "tenant"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    product_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("model_products.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    audience: Mapped[str] = mapped_column(String(20), nullable=False, default=AUDIENCE_ALL)
+    tenant_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            f"(audience = '{AUDIENCE_ALL}' AND tenant_id IS NULL) "
+            f"OR (audience = '{AUDIENCE_TENANT}' AND tenant_id IS NOT NULL)",
+            name="ck_product_publications_audience_shape",
+        ),
+        Index(
+            "uq_product_publications_all_tenants",
+            "product_id",
+            unique=True,
+            postgresql_where=text("audience = 'all_tenants'"),
+            sqlite_where=text("audience = 'all_tenants'"),
+        ),
+        Index(
+            "uq_product_publications_tenant",
+            "product_id",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("tenant_id IS NOT NULL"),
+            sqlite_where=text("tenant_id IS NOT NULL"),
+        ),
+    )
+
+
+class UsageEvent(Base):
+    """Usage ledger: one append-only row per billed model call.
+
+    ``tasks.result.usage`` stays the per-task answer payload; this table is the only
+    queryable history the marketplace will meter and quota against, so no second
+    usage source may be introduced. ``product_id`` is filled only once the execution
+    layer can name a product for a call, so it carries no foreign key yet.
+    """
+
+    __tablename__ = "usage_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("tasks.id", ondelete="SET NULL"), index=True
+    )
+    product_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    provider_name: Mapped[str] = mapped_column(String(60), nullable=False)
+    model_ref: Mapped[str] = mapped_column(String(200), nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    vendor_reported_usage: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cost_minor_units: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+Index("ix_usage_events_tenant_created", UsageEvent.tenant_id, UsageEvent.created_at)
+Index("ix_usage_events_product_created", UsageEvent.product_id, UsageEvent.created_at)
 
 
 class TaskStatus(str, Enum):

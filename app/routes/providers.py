@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.credentials import CredentialEncryptionError, encrypt_credential
 from app.config import settings
 from app.database import get_db
-from app.models import Agent, ModelProvider
+from app.models import Agent, ModelProduct, ModelProvider
 from app.observability import audit
 from app.providers import (
     DEFAULT_PROTOCOL,
@@ -223,6 +223,15 @@ def delete_provider(provider_id: str, db: Session = Depends(get_db), authorizati
         raise HTTPException(
             status_code=409,
             detail=f"Provider '{row.id}' is still selected by {in_use} Agent(s); reassign them first",
+        )
+    listed = db.query(ModelProduct).filter(ModelProduct.provider_id == row.id).count()
+    if listed:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Provider '{row.id}' backs {listed} marketplace product(s); "
+                "delete those products before the provider"
+            ),
         )
     fallback_refs = [
         other.id

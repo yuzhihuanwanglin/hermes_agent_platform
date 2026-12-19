@@ -1,5 +1,6 @@
+from datetime import datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, model_validator, field_validator
 
 from app.model_ref import parse_model_ref
 
@@ -179,3 +180,98 @@ class TaskOut(BaseModel):
         redacted = dict(value)
         redacted["model_api_key_configured"] = bool(redacted.pop("model_api_key_encrypted"))
         return redacted
+
+
+class PublicationTarget(BaseModel):
+    audience: Literal["all_tenants", "tenant"]
+    tenant_id: str | None = Field(default=None, max_length=60)
+
+    @model_validator(mode="after")
+    def audience_shape(self):
+        if self.audience == "tenant" and not (self.tenant_id or "").strip():
+            raise ValueError("audience 'tenant' needs a tenant_id")
+        if self.audience == "all_tenants" and (self.tenant_id or "").strip():
+            raise ValueError("audience 'all_tenants' must not carry a tenant_id")
+        return self
+
+
+class PublicationOut(BaseModel):
+    audience: str
+    tenant_id: str | None
+    created_at: datetime | None = None
+
+
+class ModelProductCreate(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=60, pattern=r"^[a-z0-9][a-z0-9_-]{0,59}$")
+    model_ref: str = Field(min_length=1, max_length=200)
+    display_name: str = Field(min_length=1, max_length=200)
+    summary: str = Field(default="", max_length=2000)
+    category: str = Field(default="", max_length=60)
+    context_window: int | None = Field(default=None, gt=0)
+    input_unit_price: int | None = Field(default=None, ge=0)
+    output_unit_price: int | None = Field(default=None, ge=0)
+    currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
+    price_unit: int = Field(default=1000000, gt=0)
+    enabled: bool = True
+
+    @field_validator("model_ref")
+    @classmethod
+    def normalize_ref(cls, value: str) -> str:
+        return _normalize_model_text(value)
+
+
+class ModelProductUpdate(BaseModel):
+    """``provider_id`` and ``model_ref`` stay fixed: re-pointing a product at another model
+    would silently rewrite what its publications and prices describe."""
+
+    display_name: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=2000)
+    category: str | None = Field(default=None, max_length=60)
+    context_window: int | None = Field(default=None, gt=0)
+    input_unit_price: int | None = Field(default=None, ge=0)
+    output_unit_price: int | None = Field(default=None, ge=0)
+    clear_input_price: bool = False
+    clear_output_price: bool = False
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    price_unit: int | None = Field(default=None, gt=0)
+    enabled: bool | None = None
+
+
+class ModelProductOut(BaseModel):
+    id: str
+    provider_id: str
+    model_ref: str
+    model_name: str
+    display_name: str
+    summary: str
+    category: str
+    context_window: int | None
+    input_unit_price: int | None
+    output_unit_price: int | None
+    currency: str
+    price_unit: int
+    priced: bool
+    enabled: bool
+    publications: list[PublicationOut] = Field(default_factory=list)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ProductPublicationsReplace(BaseModel):
+    targets: list[PublicationTarget] = Field(default_factory=list)
+
+
+class MarketplaceEntryOut(BaseModel):
+    """The anonymous listing payload: display copy and price only."""
+
+    id: str
+    display_name: str
+    summary: str
+    category: str
+    model_name: str
+    context_window: int | None
+    input_unit_price: int | None
+    output_unit_price: int | None
+    currency: str
+    price_unit: int
+    priced: bool

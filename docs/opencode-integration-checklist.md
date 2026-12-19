@@ -91,3 +91,2172 @@
 - 外键行为：`DELETE /v1/agents/{id}` 返回 204，其名下任务行数由 1 变 0；事务内删除 Agent 后回滚，任务行数复原。API 与 Worker 最近日志中 `IntegrityError`／外键违反／重复键命中数为 0。
 - 端到端仍未过的部分：真实模型推理与 OpenCode 编程链路（缺可用供应商 Token），助理任务在真实调用处得到 `OPENAI_API_KEY is not configured` 或供应商 401，属预期的失败路径证据。
 
+
+
+## 2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告）
+
+本节是阶段 A 的交付正文。上一轮只在台账里记了结论摘要，本节按「执行环境 → 逐项实测 →
+复验轮 → 更正 → 修复方向 → 未完成项 → 证据索引」补齐，所有读数均来自本轮实际执行。
+
+本节用到的简称，一次说清（后续按此简称）：
+
+- 假模型服务（下文写作 mock）：本机起的一个假接口，只按预设内容回答，用来在没有真实供应商
+  口令的条件下验证「模型返回工具调用 → 服务端真写文件」这段机制。它不能替代真实模型验收。
+- SSE：服务器分块推送的响应格式，OpenAI Responses 接口用它流式返回。
+- 一轮（英文 `turn`，脚本里 `arm` 字段的取值如 `v1ctl`／`v2a`／`v2net` 各指一次独立运行）：
+  一次「投提示 → 模型执行 → 落盘或报错」的完整过程。
+- 通道 v1／v2：OpenCode 1.19.6 同时暴露两套接口。v1（下文亦写 legacy）＝`POST /session/{id}/message`
+  同步返回；v2＝`POST /api/session/{id}/prompt` 加 `delivery:"queue"`，先受理后排空执行。
+- 命令退出码（`rc`）：0＝该命令自报成功，非 0＝失败，只反映最后一条命令。
+- 用户号（`uid`）：Linux 里文件属主的数字编号，1000 是宿主普通用户、0 是容器内 root。
+- `params`＝HTTP 查询参数（URL 里 `?key=value` 那段）；`kwargs`＝Python 函数的关键字参数。
+- 数据库文件（下文直接写文件名 `opencode.db`）：OpenCode 的服务端存档，SQLite 单文件。
+- TCP 连接状态：`LISTEN`＝该端口有人听；已建立＝双向连通；`SYN_SENT`＝本端发出连接请求但对端
+  未响应，停在未建成。
+
+### 1. 执行环境与射程
+
+- 运行时镜像：`ghcr.io/anomalyco/opencode:1.19.6`（Alpine 3.24.4 ＋ musl、`linux/amd64`、容器内 `id -u`=0）。
+- 容器：`docker run --rm` 一次性容器，名称 `oc-verify`（阶段 A 首轮，宿主 `127.0.0.1:18893`、`18894`）与
+  `oc-rerun`（12-18 07:0x 复验轮，宿主 `127.0.0.1:18893`）。现役 `hermes-oc-*` 六容器全程未重启。
+- 工作区：`/tmp/oc-verify/ws-git`（宿主 `git init` ＋ 一次 commit `cedb984`，属主 uid 1000）挂到容器 `/workspace`；
+  `/tmp/oc-verify/ws-nogit`（无 `.git`）作反控制。数据目录分件：`data/`、`data-ng/`、`data-rerun/`。
+- 模型侧：本机 mock 出 OpenAI Responses API 的 SSE，返回 `apply_patch` 函数调用。首轮
+  `mock3.py`（sha256 `980ec64f1837bed1…3f467582`）；复验轮派生件 `mock4.py`
+  （sha256 `fadd6a29d3d98f21…f57c93ff`，只改证据落点与文件名注入，响应形状逐字未动）。
+- 鉴权：HTTP Basic（用户名 `opencode` ＋ 随机口令，口令件 `/tmp/oc-verify/srv.key` 权限 0600，全程未打印明文）。
+- 出网归因探针：v2 那一轮（脚本参数 `arm=v2net`）期间每 1 秒读一次容器内 `/proc/net/tcp`（内核 TCP 连接表，给出每条连接的对端
+  地址与状态），脚本 `runN1net.py`；另以同容器空载 90 秒同样采样作反控制，脚本 `netidle.py`。
+- 边界（射程＝阶段 A 与复验轮当轮）：仓内 `app/`、`tests/`、`Dockerfile`、`docker-compose.yml`、`OPENCODE_IMAGE`
+  0 改动；未提交、未 push。当时 `git status --short` 恰 6 个 `M`（`README.md`、`app/providers.py`、
+  `app/webhooks.py`、`tests/test_api.py`、`tests/test_providers.py`、`tests/test_webhooks.py`）＝上一批未提交的
+  遗留改动；本文件那一枚随本节落盘出现。A-4 修复轮的改动范围与收尾读数一律以 §9 为准。
+- 证据落点为宿主 `/tmp/oc-verify/`，**属易失路径**（本机 `/tmp` 会被清理），故关键读数已内联在本节，
+  不依赖目录还在。
+
+### 2. 阶段 A 逐项实测（A-1～A-5）
+
+| 项 | 判据 | 实测读数 | 结论 |
+| --- | --- | --- | --- |
+| A-1 无 git 可执行（负控制） | 容器内无 `git`、`/workspace/.git` 存在 | `command -v git` 空；`GET /path`（带 `x-opencode-directory: /workspace`）的 `worktree` 退回 `/`；turn 完成（`finish: stop`）且文件落盘，但 diff 两种取法均 `len 0` | PASS：`.git` 单独不够 |
+| A-2 运行中补装 git 能否补救 | 同一进程内 `apk add git` 后再跑一轮 | `apk add --no-cache git` 退出码 0（该命令自报成功）（git 2.54.1）＋ `safe.directory "*"` 后 `worktree` 仍 `/`、diff 仍 0；仅 `docker restart`（层内已有 git）后 `worktree` 变 `/workspace`、diff 立即非空 | PASS：`location.vcs` 在 location 启动时算一次并缓存，**必须预装进镜像** |
+| A-2b 属主闸 | root 运行的镜像读 uid 1000 的 `.git` | 容器内 `git rev-parse --show-toplevel` 报 `fatal: detected dubious ownership in repository at '/workspace'`（退出码 128）；加 `git config --global safe.directory "*"` 后返回 `/workspace` | PASS：派生镜像方案必须同时处理属主口径 |
+| A-3 模型 turn → 工具 → 落盘 | opencode 自己的工具真写文件 | 工具清单实测 10 个＝`apply_patch, bash, glob, grep, question, read, skill, task, todowrite, webfetch`（**无 `write` 工具**）；宿主侧可见 `mockwrite*.txt` 与 `ws-nogit/nogitfile.txt`（属主 root）；复验轮再新增 `rerun_v1ctl.txt`（内容 `ra\nrb\nrc\n`，07:01:00 落盘） | PASS：写盘只走 `apply_patch` 通道 |
+| A-4 diff 取法 | `GET /session/{id}/diff` 能否取到本轮改动 | 不带参数**恒** `[]`；带 `?messageID=<用户消息 id>` 返回非空（首轮 `[{"file":"mockwrite7.txt","patch":"Index: …"}]`；复验轮 `len 1 / files ["rerun_v1ctl.txt"]`）；带 assistant 消息 id 仍 `[]` | **FAIL（本仓代码缺陷）**：`app/opencode.py:352-360` 的调用不带任何查询参数 → **已于 12-18 07:2x 修复并复验，见 §9** |
+| A-5 有 git 无 `.git`（反控制） | 装了 git 但工作区不是仓库 | 容器内 git 2.54.1 可用、`git rev-parse` 报 not a git repository、turn 完成且文件写出，diff 恒 `len 0` | PASS：与源码读法一致 |
+| 快照实物 | 快照库落点 | `data/snapshot/cedb984b30a617d4d02f05d79e8265d3ce2d35d1/`（首轮与复验轮各一枚同名目录）；日志行 `message=tracking hash=<40hex> cwd=/workspace git=/root/.local/share/opencode/s…` | PASS：快照是数据目录下的独立内部 git object 库，目录名＝项目 HEAD |
+
+### 3. 复验轮（12-18 07:0x，`oc-rerun`，git 预装＋`safe.directory` 后的干净环境）
+
+同一容器、同一 mock、同一模型 `openai/gpt-5.6-terra`，先跑 legacy 通道作正控制，再跑 v2 通道：
+
+| 读数 | legacy `POST /session/{id}/message`（正控制） | v2 `POST /api/session/{id}/prompt`（`delivery:"queue"`） |
+| --- | --- | --- |
+| HTTP | 200，2.06 s 返回 | 200，1.53 s 返回 `{"data":{"admittedSeq":1,…}}` |
+| 模型请求 | mock 命中 2 次（`apply_patch:rerun_v1ctl.txt` → `text`） | **mock 0 命中**（该轮全程无新 `req_*.json`） |
+| 落盘 | `rerun_v1ctl.txt` 写出 | 无 |
+| 会话记账 | `tokens_input 15 / tokens_output 22 / cost 0.000294` | `tokens` 全 0、`cost 0` |
+| 服务端日志 | `process` → `stream providerID=openai` → `llm runtime selected llm.runtime=ai-sdk` → `evaluated permission` → `formatting/touching file` → `exiting loop` | 除 `global event connected` 外**无任何 `stream`／`llm runtime selected` 行**，直到 `ERROR "Failed to drain Session" cause="LLM.Error: RequestExecutor.execute: HTTP transport failed"` |
+| `/global/event` 事件 | 该通道事件齐全 | 只 4 条本会话事件：`session.next.prompt.admitted`（+1.53 s）、`session.next.prompted`（+1.79 s）、`session.next.step.started`（**+135.60 s**）、`session.next.step.failed`（+135.60 s）；**无** `message.updated`／`message.part.delta`／`session.idle` |
+| `GET /api/session/{id}/message` | — | 2 行，且形状是**扁平** `{"id","type":"assistant","content":[],"finish":"error","error":{"message":"HTTP transport failed"},"snapshot":{"start":"c49fa2aa…"}}`，**没有 `info`／`parts` 键** |
+| `GET /session/{id}/message`（v1 读法） | 3 行（user ＋ 2 assistant，assistant 带 `parentID`＝用户消息 id） | **0 行** |
+| diff | bare `0`；`?messageID=<user>` `1`（`rerun_v1ctl.txt`）；两个 assistant id 各 `0` | bare `0`；`?messageID=<我指定的 user id>` `0` |
+
+复验轮把阶段 A 的三条结论各自独立复现了一遍（A-3 写盘、A-4 三种取法 `0/1/0`、A-2 的 worktree 判定），
+并把 v2 通道的失败面从「没跑」精确到「跑了但拿不到结果」的三处具体缺口（见 §5）。
+
+#### 3.1 v2 出网归因探针（同轮 07:06，`arm=v2net` 那一轮）
+
+同一容器再投一次 v2 prompt，这次不监听事件流，改为每 1 秒读一次容器内的 TCP 连接表
+（`/proc/net/tcp`，内核记录每条连接的对端地址与状态），把受理后出现过的非 LISTEN 连接按
+（对端地址，状态）去重并记时点，同时统计这一轮期间 mock 的命中数：
+
+| 读数 | 值 |
+| --- | --- |
+| prompt | HTTP 200，`data.admittedSeq 1`、`delivery "queue"` |
+| 这一轮期间 mock 命中 | **0 条**（`mock.access.log` 行数未变、`req_*.json` 仍 3 枚，末两条时间仍 07:01） |
+| 落盘 | 无（`rerun_v2net.txt` 不存在） |
+| 对端 `172.17.0.1:59542` | 受理 +0.1 s 状态 `01`（已建立）→ +6.6 s 状态 `05`（等待对端关闭）。这是宿主侧临时端口，即我这次请求的**入向**连接 |
+| 对端 `54.234.18.200:443` | 受理 **+1.1 s** 状态 `02`＝**SYN_SENT（发出连接请求、未建成）**；此后不再出现，全程无该地址的已建立连接 |
+| 空载反控制 | 同容器不投任何 prompt 连续采样 90 s：非 LISTEN 连接 **0 条** ⇒ 上面那枚 SYN_SENT 由本轮 v2 turn 触发，不是程序自己的定期对外连接 |
+| 消息表 | assistant 行 `finish "error"`、`error {"type":"unknown","message":"HTTP transport failed"}`；受理 → 该行创建时间间隔 135.789 s；`role` 仍取不到（v2 行只有 `type`） |
+
+未定性的一格：`54.234.18.200` 归属哪家没查实——本机 `getent hosts api.openai.com` 给
+`2a03:2880:f117:83:face:b00c:0:25de`，容器内 `nslookup` 给 `128.242.240.253`，都不等于该地址
+（本机域名解析走本地代理出口，结果本身不可信）。所以本节只报「一次未建成的对外 443 连接」，
+不把它指名为某个厂商域名。
+
+### 4. 对上一轮 N-1 表述的更正（作废原句）
+
+上一轮写的是「v2 接口返回 200 与 `admittedSeq`，但**该 turn 从不执行**——mock 侧 0 命中、消息表只有
+user 一条」。本轮 DB 与日志把这四处归因逐条改判：
+
+- 「从不执行」**不成立**。`session_input` 表在三份数据目录里共 9 行（首轮 `data/` 1 行、
+  `data-ng/` 6 行、复验轮 `data-rerun/` 2 行），**9 行全部 `admitted_seq=1` 且 `promoted_seq=2`**
+  （即受理即提升）；`session_message` 里对应会话有 assistant 行，首轮 git 容器那枚还带
+  `snapshot.start`；服务端日志 `Failed to drain Session` 的栈帧明确经过
+  `SessionRunner.runTurn`。⇒ 队列确实被排空、执行器确实起过 turn。
+- 「消息表只有 user 一条」是**读法错配**造成的表象：v2 写 `session_message`、legacy 写 `message`
+  两张表（复验轮同会话 `message` 0 行 vs `session_message` 2 行），不是没落库。
+- 「mock 侧 0 命中」是真的，但**不是 v2 不执行的证据**：复验轮已把它与「模型可达」解耦——
+  同一容器同一模型 6 秒前的 legacy 轮命中了 mock，v2 轮 0 命中，且 v2 会话 `tokens` 全 0。
+- 失败点定位：**v2 执行路径没把请求发到已配置的 `baseURL`**。`/config` 与 `GET /path` 都确认
+  `provider.openai.options.baseURL` 已生效（日志 `loaded custom config from OPENCODE_CONFIG_CONTENT`），
+  但 v2 轮服务端无 `stream`／`llm runtime selected` 行、mock 无命中、`tokens` 归零，只余
+  `HTTP transport failed`。§3.1 的探针把这条从推断改为实测：同一容器、同一 v2 轮里
+  **对外只出现一枚指向 `54.234.18.200:443` 的 SYN_SENT（停在未建成）**，而已配置的
+  `http://172.17.0.1:18890/v1` 命中数 0，同容器空载 90 s 无任何对外连接。⇒ v2 走了另一套
+  地址解析，`HTTP transport failed` 是那次未建成连接的直接后果。
+
+### 5. 修复方向（只作分析与证据，未落盘、未验证）
+
+**A-4（非空 diff 永远取不到）**——单一行改动，与镜像／git／Token 无关（**本条已实施，读数见 §9**）：
+
+- 落点 `app/opencode.py:352-360`，给 `GET {base_url}/session/{session_id}/diff` 加
+  `params={"messageID": message_id}`；本轮 user 消息 id 已在 `app/opencode.py:323` 的局部量
+  `message_id = _message_id(task_id)`，无需回扫消息表。
+- 预期读数：复验轮正控制形状下 `0/1/0` → bare 仍 0、带参 1（`demo/` 仿真台切 `strict_a4=false`
+  时第一行变 1，即该形状）。
+- 用例影响：`tests/test_opencode.py:165-177` 现有断言不受影响（`params` 走 kwargs，
+  `client.calls[-1][1]` 串尾仍是 `/session/<id>/diff`，`diff_shape` 仍是裸数组），但**该修复目前
+  没有可反证的断言**——需补一条「diff 调用必须带 `messageID` 且值等于本轮 user 消息 id」。
+
+**N-1（v2 通道拿不到结果）**——复验轮把缺口拆成三条，彼此独立，修一条不等于修完：
+
+1. 事件词汇不同家：`/global/event` 在 v2 通道发 `session.next.prompt.admitted/prompted/step.started/step.failed`，
+   而 `app/opencode.py:145-185` 只认 `message.updated`／`message.part.delta`／`session.idle`／`session.status`／`session.error`。
+   ⇒ 现在这段等待只能靠 `completed` 永不置位、最后由 `app/opencode.py:203-204` 抛
+   「event stream ended before the assistant response completed」或 `:198-199` 的流超时收场。
+2. 消息形状不同家：v2 的行是扁平 `{id, type, content}`，`app/opencode.py:367-371` 找的是
+   `message["info"]["role"]` 与 `message["parts"]` ⇒ **即使 v2 turn 成功，`output` 也取不到文本**；
+   另外 `_prompt_with_events` 要求的 `info.parentID == prompt_id` 在 v2 形状里根本没有对应字段。
+3. 执行本身失败：见 §4 末条与 §3.1 探针——v2 那一轮对外只发起到 `54.234.18.200:443` 的 SYN_SENT
+   （未建成），已配置的 mock `baseURL` 命中 0，同容器空载 90 s 无对外连接 ⇒ 是 v2 绕过了
+   provider 的 `options.baseURL`，不是网络故障。
+- 两条候选路线，各自前置与代价（**均未实跑**）：
+  - 路线一：改走 legacy `POST /session/{id}/message`（同步）。实测 2.06 s 出全量结果、`message` 表与
+    `info/parts` 形状正是现在代码要的形状、`?messageID=` 的 diff 也非空 ⇒ 与 A-4 修复同批即可闭环。
+    代价：拿不到 `/api/session/*` 的 `data` 包裹与 `interrupt` 语义，需逐端点核对（取消现为
+    `app/opencode.py:263` 的 `/api/session/{id}/interrupt`，实测 legacy 侧另有一套）。
+  - 路线二：留在 v2，补三处适配（事件词汇＋消息形状）并先解决「v2 不出网」。
+    代价：第 3 条缺口未定性前，前两条改了也拿不到结果；且本地源码快照（`/home/wanglin/workspace/opencode`，
+    HEAD `d33b578333`，2026-11-19）服务端并未定义 `session.next.*` 这些串（128 处命中全在
+    `packages/app` 前端），拿它当依据不安全。
+- 阶段 A 当轮只登记方向、未改 `app/`；A-4 已在 §9 实施并跑过改后验证，N-1 三条缺口本批仍未动。
+
+### 6. 未完成项（不写成 PASS）
+
+- **NOT EXECUTED｜视觉复核**：Qoder 内置浏览器表面 `visible=false`，`take_screenshot`／`click` 报
+  `NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`。`demo/` 页面只完成了 `evaluate_script` 驱动的 DOM 读数与
+  781px 视口横向溢出审计（0 个溢出元素）；配色、字号、重叠、断点观感**未经人眼／截图复核**。
+- **BLOCKED｜真实模型验收**：缺可用供应商 Token；`hermes-oc-api-1` 容器内实测
+  `OPENAI_API_KEY` 长度为 0、`OPENAI_API_BASE=https://api.openai.com/v1`。mock 读数不得替代。
+- **BLOCKED｜真机非空 diff（现役栈端到端）**：A-4 已修（§9），不再列为前置；剩余前置＝A-2/A-2b 的派生镜像口径未定稿（是否新建
+  `FROM ghcr.io/anomalyco/opencode:1.19.6` ＋ `apk add --no-cache git` ＋ `safe.directory`，以及是否进
+  `OPENCODE_IMAGE`）＋ 上述 Token ＋ N-1 的路线裁定。
+- **BLOCKED｜N-2 协议口径**：`openai/<model>` 在 1.19.6 走 Responses API（实测 `POST /v1/responses`、
+  `include:["reasoning.encrypted_content"]`），仓内 `docker-compose.yml:149` 的 `OPENAI_API_BASE` 若指向
+  chat-completions 兼容端点仍会协议不匹配；自定义 provider（`@ai-sdk/openai-compatible`）本轮只打通一半
+  （`/provider` 的 `all` 有 `mockllm`、`/api/model` 目录里没有该模型，turn 报 `ModelUnavailable`）。
+- **待查｜~135 s 常数**：口径＝`session_input.time_created`（受理即提升的时刻）到同会话首条非 user
+  的 `session_message.time_created`。本轮从三份库机读，7 个有 assistant 行的会话各一枚：
+  133.152 / 133.746 / 134.065 / 135.072 / 135.294 / 135.789 / 136.319 s；另外复验轮 `arm=v2a` 那一轮的事件流里
+  `session.next.step.started` 落在受理后 135.602 s（同一现象的第二种量法，差 0.2 s）。
+  `data-ng/` 另有 2 个会话只有 1 行（无 assistant 行），不计入样本；极差 3.2 s、非离散双峰。
+  是排队提升延迟还是内部重试退避仍未定性；它决定 `OPENCODE_TIMEOUT_SECONDS` 该配多大。
+
+### 7. 现役栈旁证（只读，未重启）
+
+`GET /path` 在现役 `hermes-oc-opencode-1:4096` 上不带目录头时返回 `directory=/`、`worktree=/`；
+带 `x-opencode-directory: /workspace` 时 `directory=/workspace`、`worktree=/`。⇒ 两点：
+现役镜像确实没有 git（A-2 的环境闸在真机成立）；`app/opencode.py:226-248` 的 `GET /path` 不带该头，
+所以管理台「服务器根目录」读到的 `/` 是服务端默认实例目录，不是 Agent 绑定的工作区——该值只用于
+`app/routes/admin.py:257-261` 的说明文案，不参与 `consistency` 判定（判定只看 `session_directory`）。
+
+### 8. 证据索引（sha256 前 16 位，路径为登记时点值）
+
+- 阶段 A 首轮：`/tmp/oc-verify/ledger_stageA.md` `939f11f8ea726500`；`data/opencode.db` `ecde239b98c6815b`；
+  `data-ng/opencode.db` `1545704565422e71`；`logs/diff_p1_git_boot_f10859.json` `bfadbf15835fdcab`；
+  `logs/diff_p2_after_restart_82d431.json` `141bdf5e6c946d48`；`logs/req_3.json` `c0dd8b8c240ce7e4`；
+  `logs/mock.access.log` `b80372fad3f56ee0`。
+- 复验轮：`logs/rerun/v1ctl_readout.json` `b041307e734f528d`；`v2a_readout.json` `f953687c2279a1cc`；
+  `v2a_events.json` `efad4112eeaa3d32`；`v2a_raw_message_api.json` `ee4960730ba7c10f`；
+  `data-rerun/opencode.db` `fbd91730cc973e68`；`v2net_readout.json` `ffbf7ba690684f81`；
+  `netidle_readout.json` `d8fc921f4f157e08`（90 s 空载窗口，非 LISTEN 连接 0 条）。
+- 复验脚本：`mock4.py` `fadd6a29d3d98f21`；`boot_rerun.py`、`runN1.py`（同目录）；
+  网络归因探针 `runN1net.py` `23b57691ab8be415`；空载反控制 `netidle.py` `a5ea6ff38eaf8131`。
+- 仓内演示件：`demo/` 顶层 10 项，其中会进版本库的恰 10 个文件（`.gitignore`、`README.md`、`docker-compose.demo.yml`、`up.sh`、`down.sh`、`mock_opencode.py`、`probe.sh`、`serve.py`、`web/index.html`、`web/app.js`，见 `demo/README.md`）；`demo/logs/`、`demo/workspaces/`、`demo/.env.demo` 由 `demo/.gitignore` 排除，不进版本库。
+
+### 9. A-4 修复与回归（12-18 07:2x～07:3x，本批已实施）
+
+- 改动正文：`app/opencode.py:357-358` 给 diff 请求加查询参数 `params={"messageID": message_id}`，
+  值取 `app/opencode.py:323` 已有的本轮用户消息 id（`_message_id(task_id)`），单文件新增 1 行。
+  同函数其余部分未动：`app/opencode.py:74-84` 的 `_json_list_payload`（同时接受裸数组与 `{"data": […]}` 两种返回形状）、`app/opencode.py:362-366` 的取 diff 失败降级为
+  告警（`changes=None` ＋ `warnings`）都保持原样。
+- 用例改造：`tests/test_opencode.py` 净增 2 条、主用例加断言（共 +79/−10 行）。测试假客户端新增记录
+  diff 请求实际带的查询参数，并按四种形状应答：裸数组、对象包裹、空数组、HTTP 500。四条用例分别断言
+  「查询参数值必须等于本轮用户消息 id」，覆盖非空 diff、空 diff、异常降级、包裹形状四种结局。
+- 回归读数（落地那次整组跑）：`/tmp/venv-oc/bin/python -m pytest -q` → **86 通过 / 1 警告 / 退出码 0**
+  （改前该文件基线 84 通过＝由 86 减去本轮新增 2 条推算，改前计数未单独实测；唯一警告来自
+  `/tmp/venv-oc/lib/python3.12/site-packages/fastapi/testclient.py:1` 的 Starlette 弃用提示，非本仓代码）；
+  `compileall app/opencode.py tests/test_opencode.py` 退出码 0；跑完仓根被写 `test.db`（172032 字节，
+  被 `.gitignore` 的 `*.db` 遮住），已删除并当场 `ls` 复验「没有那个文件或目录」。
+- 反证（证明断言能红、不是自证）：把 `:358` 那一行摘掉后单跑该文件 → **4 失败 / 5 通过 / 退出码 1**，
+  四条失败全是 diff 断言；还原后 `app/opencode.py` 的 sha256 前 16 位 `6bae86e062e0c088`
+  与改前备份 `/tmp/opencode.py.A4fixed` 逐字节相同，复跑 **9 通过 / 退出码 0**。
+- 真机读数（OpenCode 1.19.6 ＋ 本机假模型，一次性容器 `oc-a4`，跑完已移除）：写文件那一步沿用阶段 A
+  已证可用的同步通道（2.33 秒落盘 `a4_fixed_diff.txt`）；取 diff 那一步改用仓内改后的
+  `_client`／`_request`／`_json_list_payload`，所以下表第二列是**改后代码真正发出的地址**而非手写请求。
+
+  | 取法 | 发出的路径与查询串 | 返回条数 |
+  | --- | --- | --- |
+  | 不带参数（改前形状） | `/session/ses_d79ac99f8ffe…/diff` | 0 |
+  | **改后形状** | `/session/ses_d79ac99f8ffe…/diff?messageID=msg_5004ae22d4d83e5de0503809e708d28c` | **1** |
+  | 换成助理消息 id | 同路径换 id | 0 |
+
+  非空那条的内容＝`{"file": "a4_fixed_diff.txt", "patch": "Index: … @@ -0,0 +1,3 @@ +la +lb +lc"}`。
+  容器内预装 git ＋ `safe.directory` ＋ 重启后 `/path` 的 `worktree`＝`/workspace`。
+- 判定：A-4 由 **FAIL 改 PASS（有证据）**——本仓客户端已按本轮用户消息 id 取 diff，且该形状在真实
+  1.19.6 上取到非空。范围只到此：现役六容器的端到端非空 diff 仍 **BLOCKED**，剩余前置两项
+  （N-1 的 v2 通道未修、现役镜像内无 git），不含 A-4。
+- 本批边界复测：未提交、未推送；现役六容器未重启（收尾读数 `hermes-oc-api-1`／`hermes-oc-worker-1`／
+  `hermes-oc-postgres-1`／`hermes-oc-opencode-1` 均「Up 4 hours」，`hermes-oc-opencode-agent-2-1`／
+  `hermes-oc-redis-1` 均「Up 11 hours」，与本批开始前同档）；一次性容器已随 `--rm` 移除、
+  `docker ps -a` 按 `oc-` 前缀 0 命中，本批用过的 18890／18893 两端口复测各 0 监听
+  （本机仍监听 18891 的是阶段 B 演示栈容器 `hapdemo-opencode-mock-1`，非本批残留）；`Dockerfile`、`docker-compose.yml`、`OPENCODE_IMAGE` 仍 0 改动；
+  N-1 的三条缺口本批一字未动。`git status --short` 现 9 个 `M`＝上一批遗留 6 枚＋本文件＋本批的
+  `app/opencode.py`、`tests/test_opencode.py`，另 `?? demo/`。
+- 证据（sha256 前 16 位）：`/tmp/oc-verify/logs/a4/a4_readout.json` `954c322ce9c64998`；
+  派生假模型 `mock5.py` sha256 前 16 位 `0d4ad06ec329675a`（由 `mock4.py` `fadd6a29d3d98f21` 改证据落点一行得来，
+  响应形状未动）；探针 `a4check.py` `86471b70d8bc1a08`；改前代码备份 `app/opencode.py` `6bae86e062e0c088`；
+  改后测试件 `tests/test_opencode.py` `506641720965114e`。
+
+### 10. N-1 修复与回归（12-18 07:3x～08:1x，本批已实施）
+
+按 §5 的三档缺口分别处理，结论先行：第 1 档（事件词表）与第 2 档（消息形状）**已修并有真机证据（失败路径）**；
+第 3 档（模型端点不受配置的基础地址约束）**本批未改代码**，由推断升级为实测并登记待裁。
+
+- 第 3 档定位（读现役镜像内的程序正文 ＋ 五组配置实测，非推测）：现役 1.19.6 单文件程序里
+  配置到 v2 模型目录的映射函数（正文偏移 116957400 处）是 `n = e.api ?? o.url` 且整个 `api` 字段被
+  `e.npm ? {…} : void 0` 包住——只有同一 provider 配置项里声明了 `npm`（官方 SDK 包名），地址才会写进
+  目录行的 `api.url`；`options.baseURL` 只进 `request.body`，不进 `api.url`。为验证这一点，用
+  `docker-compose.yml` 现役配置拼法为对照，另投四组改法（脚本 `/tmp/oc-verify/n1i.py`，
+  `arm` 取值 i1～i5，容器 `oc-i1`…`oc-i5`，端口 18909～18913，五容器并行、各自独立数据卷，容器内已装 git
+  并以 `git --version` 证实）：i1＝provider 级 `npm=@ai-sdk/openai-compatible` ＋ `api`＝本机假模型地址；
+  i2＝同上但 `npm=@ai-sdk/openai`；i3＝model 级 `provider{npm,api}`；i4＝现役拼法只给 `options.baseURL`；
+  i5＝自定义 provider `mockllm` 全套声明。五组读数一致：`/api/provider` 里 `openai` 行都是
+  `{"type":"aisdk","package":"@ai-sdk/openai"}` **没有 url 字段**，`/api/model` 共 158 行、`gpt-4.1` 行未被
+  任何一组改动；i5 的 `mockllm` 根本没进目录，服务端报
+  `SessionRunnerModel.ModelUnavailableError: Model unavailable: mockllm/mock-model` 且 `session.next.step.*`
+  事件 0 条。i1～i4 的助理行一律 `finish:"error"`、`error:{"type":"unknown","message":"HTTP transport failed"}`、
+  `content:[]`、宿主目录无文件、取差异接口 200 但返回 `[]`、假模型侧 0 次命中。
+  结合 §3.1 的出网探针（那一轮 v2 建连落在 `api.openai.com:443`）与本轮 TCP 侧读数，
+  **配置层没有任何一项能把 v2 通道的模型端点搬到自填地址**；要打通成功路径必须改代码或改部署口径，
+  属 Owner 裁定项，本批不动。
+- 第 1 档修复（`app/opencode.py`）：在既有事件分派里补三条分支——`:176` `session.next.text.delta`
+  直接把增量交给回调；`:183` `session.next.step.ended` 按 `finish` 字符串是否含 `tool` 判本轮是否还有下一步
+  （工具续跑＝未结束，`stop`／`length` 之类＝本轮末步）；`:191` `session.next.step.failed` 立即抛
+  `OpenCodeError`。判据取自现役程序正文里的事件结构定义：`step.started` 带 `assistantMessageID/agent/model/snapshot`，
+  `step.ended` 带 `assistantMessageID/finish/cost/tokens/snapshot/files`，`step.failed` 带
+  `assistantMessageID/error`，且所有 `session.next.*` 共用含 `sessionID` 的公共字段（所以现有
+  `:142` 的按会话过滤照用）。本轮实测确认线上键名＝`['assistantMessageID','error','sessionID','timestamp']`。
+  现役 32 种 `session.next.*` 类型只登记不逐一处理，本批改的三处是收敛与取文所需的最小集。
+- 第 2 档修复（同文件）：新增 `:225` `_assistant_row`（把 legacy 的 `{"info","parts"}` 嵌套行与 v2 的
+  `{"type","content"}` 扁平行归一成同一形状）与 `:247` `_row_text`（两种部件数组都按 `type=="text"` 取文）；
+  `:420` 的取行循环改用它；`:437` 在有行但无文本且首行带 `error` 时抛
+  `OpenCode assistant turn ended with an error: …`。抛错文案与事件路径那句
+  （`:193` `OpenCode assistant turn failed: …`）刻意分开，否则真机上无法归因是哪条路径报的。
+- 用例（`tests/test_opencode.py` 净增 3 条）：`test_opencode_completion_reads_v2_events_and_flat_assistant_row`
+  （v2 事件收敛＋扁平行取文）、`test_opencode_completion_raises_as_soon_as_v2_reports_a_failed_step`
+  （`step.failed` 立即抛且不再取行）、`test_opencode_completion_surfaces_the_v2_row_error_when_the_step_claimed_success`
+  （步成功但行内带 `error` 时按行内错误报）。假客户端同时补了 v2 事件构造器与 v2 消息应答。
+- 回归读数（落地那次整组跑）：`.venv/bin/python -m pytest -q` → **89 通过 / 1 警告 / 退出码 0**；
+  同一条命令换 §9 那批用过的解释器 `/tmp/venv-oc/bin/python -m pytest -q` 复测 → **89 通过 / 退出码 0**；
+  单跑该文件 → **12 通过**。与 §9 记的 86 通过相差 3 条＝本批新增用例数。唯一警告仍是
+  `fastapi/testclient.py:1` 的 Starlette 弃用提示，非本仓代码。
+  环境副作用申报：`/home/extra/hermes_agent_platform/.venv` 原先缺 `pyproject.toml` 已声明的
+  `pgvector`／`celery[redis]`／`cryptography`／`alembic`（整套跑不起来，导入 `app.models` 即报缺模块），
+  本批用清华镜像 `uv pip install` 补齐这四样，附带把 `packaging` 由 26.4 降到 26.3；
+  未改 `pyproject.toml`、未改 `Dockerfile`／`docker-compose.yml`、未动全局环境。
+- 反证（证明断言能红）：两处各一次，跑完逐字节还原。撤掉 `:176`～`:193` 那 18 行 v2 分支 →
+  **3 失败 / 9 通过**；把 `_assistant_row` 的 v2 扁平行分支禁用 → **2 失败 / 10 通过**（其中
+  `step.failed` 那条仍过，因为它只走事件路径、不进取行逻辑，符合预期）。
+  两次还原后的备份：第一次还原后 sha256 前 16 位 `416c07e67b41ad1f` 与 `/tmp/opencode.py.N1fixed` 同值；
+  随后又做了上面那句文案分离，现值 `b3eeeab037662b85`，新备份 `/tmp/opencode.py.N1fixed2` 同值。
+- 真机读数——改后代码（一次性容器 `oc-i4`，现役 1.19.6 ＋ 本机假模型 18890 ＋ 现役配置拼法，
+  探针 `/tmp/oc-verify/n1check.py` 直接调仓内 `opencode_completion`）：`status OpenCodeError`、
+  `elapsed 136.32 秒`、正文 `OpenCode assistant turn failed: {"type": "unknown", "message": "HTTP transport failed"}`、
+  文本增量 0 次、假模型 0 次命中。同一次运行里旁挂两条事件流（一条不带
+  `x-opencode-directory: /workspace` 请求头、一条带）读数完全相同：2.03 `session.created`／2.05 受理／
+  2.36 开始排空／之后每 10 秒一条 `server.heartbeat`／136.32 同时出 `step.started` 与 `step.failed`。
+  由此得两条：那 134 秒是服务端出错的耗时，不是事件投递滞后；该请求头不影响 v2 事件的收取，
+  仓内客户端不发它也能收到终态。
+  耗时不固定：同一容器同一配置在五组实测那轮，助理行在受理后约 0.5 秒即建且 `completed` 仅晚 5 毫秒；
+  而 §3.1 那轮是 135.789 秒后才建行。两读数间助理行的创建时机不一致，故客户端不能以「行是否出现」判完成，
+  必须以事件终态判——这正是第 1 档修复的落点。
+- 真机读数——改前对照（同一容器、同一配置，用 §9 备份 `/tmp/opencode.py.A4fixed` 经
+  `importlib` 另加载为独立模块运行，未替换仓内文件；脚本 `/tmp/oc-verify/n1old.py`）：
+  单次读超时设 45 秒、外层看门狗 220 秒。到点结果＝**仍在等**（`still_waiting_at_watchdog` 为真、
+  累计 221.0 秒），期间收到 legacy 事件 **0 条**、`session.next.*` 四条齐全（含 `step.failed`）、
+  心跳 22 条。判定：改前代码对 v2 会话是**无界挂住**——每 10 秒一条心跳会重置读超时，
+  所以 `OPENCODE_TIMEOUT_SECONDS`（生产值 270 秒）也兜不住；它是收到了失败事件而不认，不是没收到。
+- 遗留风险（本批不引入改动，登记待裁）：改后代码同样没有绝对截止时间。若服务端只发心跳、
+  永不出 `step.ended`／`step.failed`／`session.idle`，`_prompt_with_events` 仍会一直等下去。
+  可选做法是在该循环加一个由 `OPENCODE_TIMEOUT_SECONDS` 折算的墙钟上限，属新机制、需 Owner 点名。
+- 判定汇总：第 1 档、第 2 档＝**已修，失败路径有真机证据**；两档的**成功路径（v2 正常出文）本机仍为
+  BLOCKED**，前置就是第 3 档（端点无法指向自填地址）与缺真实模型密钥，不得写成已实现。
+  第 3 档＝**定位完成、未修、待裁**。端到端非空差异那一项照 §9 结论不变，仍 **BLOCKED**；
+  E1～E8 不因本批 mock 读数改判。
+- 证据（sha256 前 16 位）：改后 `app/opencode.py` `b3eeeab037662b85`；改后 `tests/test_opencode.py`
+  `c1ce2ed6b18f2d0f`；探针 `n1check.py` `29da977fbbeb0022`、`n1i.py` `47cd23bc9f5c9f75`、
+  `n1old.py` `f63f6eede8fcb029`；假模型派生件 `mock7.py` `05bf5e85eb02b4bf`；
+  改后真机读数 `/tmp/oc-verify/logs/n1/realclient_new2.json` `e13607c64c848010`；
+  改前对照 `/tmp/oc-verify/logs/n1/realclient_old.json`（同目录）；五组配置读数
+  `i1_readout.json`…`i5_readout.json`（同目录）。
+- 边界复测：未提交、未推送；现役六容器未重启（`docker ps` 按 `hermes-oc-` 前缀仍 6 个，
+  `http://127.0.0.1:18801/health` 返回 200；`/healthz`、`/api/health` 两路径本机应用未提供，返回 404）；
+  `Dockerfile`、`docker-compose.yml`、`OPENCODE_IMAGE` 仍 0 改动；一次性容器 `oc-i1`…`oc-i5`
+  与 18890 端口的假模型进程在本批收尾时移除并复测端口 0 监听；`git status --short` 现 10 行＝
+  上一批及更早遗留 6 枚 `M`（`README.md`、`app/providers.py`、`app/webhooks.py`、`tests/test_api.py`、
+  `tests/test_providers.py`、`tests/test_webhooks.py`）＋本文件（本批续写）＋本批的
+  `app/opencode.py`、`tests/test_opencode.py`，另 `?? demo/`。
+
+### 11. 绝对截止时间（12-18 09:5x～10:4x，Owner 12-18 裁定第 1 项，本批已实施）
+
+结论先行：**已实施并有真机证据**。整个助理轮次（assistant turn，指一次提交到 OpenCode 出终态的完整过程）
+现在受一个与事件流活动无关的墙钟上限约束，服务端心跳不得延长它；到点主动收流、释放运行时侧轮次、
+并按「整体超时／模型侧失败／事件流失败」三类分别抛出可判别的异常。
+
+- 定位（本轮实测，非推测）：§10 的改前对照已证 `OPENCODE_TIMEOUT_SECONDS`（生产值 270 秒）是**单次读取**
+  的超时，服务端每 10 秒一条心跳帧（heartbeat，服务端事件流的保活帧）会不断重置它，所以挂死的轮次
+  永远不会因它结束。本轮又补一次同形状对照：改前代码副本 `/tmp/opencode.py.N1fixed2`（sha256 前 16 位
+  `b3eeeab037662b85`，经 `importlib` 另加载、未替换仓内文件）在同一挂起轮次上把读超时设 60 秒、
+  外层看门狗 100 秒——到点**仍在等**（`client_elapsed_seconds` 100.0、`still_waiting_at_watchdog` 为真），
+  期间收到心跳 9 条、终态事件 0 条，事件类型只有 `session.created`／`session.next.prompt.admitted`／
+  `session.next.prompted`／`server.connected`／`sync`。落盘 `/tmp/oc-verify/logs/n1/hang_old.json`
+  `26106cf993ed4c46`。
+- 新配置项（`app/config.py:21`）：`OPENCODE_TURN_TIMEOUT_SECONDS`，默认 **240 秒**、下限 5 秒。取 240 的理由
+  是同文件 `task_max_runtime_seconds` 默认 300 且 `app/worker.py:30` 把它设成 Celery（任务队列）软超时，
+  留出 60 秒给会话创建之后的取行与取差异，见下面「后置读取」一条。
+- 异常分型（`app/opencode.py:21/25/29`）：新增 `OpenCodeTurnTimeout`（整体超时）、`OpenCodeModelFailure`
+  （模型侧失败）、`OpenCodeStreamFailure`（事件流失败），三者都继承既有 `OpenCodeError`，所以
+  `app/routes/admin.py:239`、`app/routes/tasks.py:444`、`app/execution.py:20` 这些按基类捕获的调用点行为不变。
+- 判定点（同文件）：`:430` 进入 `opencode_completion` 即取起点并算截止；`:444` 会话创建、`:176` 开事件流、
+  `:185` 提交本轮的读超时都被夹到「剩余预算」（`:124`）；`:192` 每收到一行事件先比墙钟，越线即
+  `:193` 置超时标记并跳出循环；`:280` 读超时发生时先比墙钟——预算已到判 `OpenCodeTurnTimeout`、
+  未到判 `OpenCodeStreamFailure`；`:289` 循环结束仍带超时标记时抛 `OpenCodeTurnTimeout`。
+- 资源释放：`:289` 抛错前 `:143` `_interrupt_turn` 以 `OPENCODE_HEALTH_TIMEOUT_SECONDS`（5 秒）为上限向
+  `POST /api/session/{id}/interrupt` 发一次中断并把结果写进异常正文（`accepted`／`rejected <码>`／`failed`），
+  中断自身失败不再另抛，以免盖掉它要报的超时；事件流由 `with` 语句在跳出时关闭。
+- 失败分类落点：`:256`（`session.next.step.failed`）、`:269`（`session.error`）、`:519`（有行但行内带 `error`）
+  改判 `OpenCodeModelFailure`；`:275`（事件流返回非 2xx）、`:282`（预算内的读超时）、`:287`（连接层报错）、
+  `:292`（流提前结束、无终态事件）改判 `OpenCodeStreamFailure`。三处抛错正文一字未改，`tests/test_opencode.py`
+  原有的三条 `match=`（断言异常正文包含该子串）因此照旧通过。
+- 后置读取：`:477` 取助理行与取差异两处改用 `:128` `_post_read_timeout`，取「`OPENCODE_TIMEOUT_SECONDS`」与
+  「`TASK_MAX_RUNTIME_SECONDS` 减去已用时」的较小值、下限 1 秒。理由：若不夹，最坏 240 秒轮次＋两次 270 秒
+  读取＝780 秒，会被 Celery 硬超时（`app/worker.py:31`，软限＋30 秒）先杀，任务只留下一条队列层报错，
+  本轮要做的三分类就失去意义。此项是本批为让「三分类可达」而补的一格；若 Owner 认为超出第 1 项射程，
+  撤销方式是删掉两处 `timeout=` 实参与 `:128` 那个函数，其余判定不受影响。
+- 用例（`tests/test_opencode.py` 净增 5 条，现 17 条）：
+  `test_opencode_turn_deadline_ends_the_stream_despite_heartbeats`（心跳帧照到、墙钟越线即停：断言事件流的
+  读超时被夹进预算、调用序列止于 `session`→`prompt`→`interrupt`、且**不再取助理行**、中断用 5 秒档超时）；
+  `test_opencode_stream_read_timeout_inside_the_budget_is_a_stream_failure`（预算内的读超时判事件流失败、
+  不发中断）；`test_opencode_model_failure_is_distinct_from_stream_and_timeout`（`step.failed` 判模型侧失败，
+  且不属于另两类）；`test_opencode_expired_budget_before_prompt_submission_is_reported_as_timeout`
+  （预算在会话创建阶段就用尽时报整体超时，且不发提交请求）；
+  `test_post_turn_reads_stay_inside_the_task_runtime_budget`（已过 0／250／299／400 秒四档下后置读超时分别
+  为 270／50／1／1 秒）。假客户端补了「只有心跳」与「读超时」两种事件流形状、以及按地址后缀注入连接超时的开关。
+- 回归读数（落地那次整组跑）：`.venv/bin/python -m pytest -q` → **94 通过 / 1 警告 / 退出码 0**（§10 记的 89
+  ＋本批净增 5）；单跑该文件 `.venv/bin/python -m pytest tests/test_opencode.py -q` → **17 通过**；
+  换 §9 那批用过的解释器 `/tmp/venv-oc/bin/python -m pytest tests/test_opencode.py -q` 复测 → **17 通过**。
+  唯一警告仍是 `fastapi/testclient.py:1` 的 Starlette（FastAPI 的测试客户端依赖）弃用提示，非本仓代码。
+  `ruff check`（Python 代码检查器）现 2 项：`app/opencode.py:34` 的 UP012 与
+  `tests/test_opencode.py:515` 的 I001，两项在 `git show HEAD` 的基线副本上同样报（基线共 4 项），本批未新增；
+  顺带把本批上一轮自己写的三处嵌套 `with` 合成多上下文写法，使 SIM117（嵌套 with 告警）归零。
+- 反证（五组各跑一次，跑完逐字节还原并复测哈希）：
+  反证 1 撤掉逐行墙钟比较 → **1 失败 / 15 通过**，红的正是超时用例；
+  反证 2 让读超时不再夹剩余预算 → **1 失败 / 15 通过**，红在同一用例（证明「心跳不能续期」这条有判据）；
+  反证 3 超时不再发中断 → **1 失败 / 15 通过**（红在 `interrupt accepted` 与调用序列断言）；
+  反证 4 把所有读超时一律判整体超时 → **1 失败 / 15 通过**，红在预算内那条流失败用例（证明两类可判别）；
+  反证 5 后置读取不再夹任务预算 → **1 失败 / 16 通过**，红在四档取值那条。
+  五次还原后 `app/opencode.py` 均回到当轮备份值。
+- 真机读数（一次性容器 `oc-hang`，现役镜像 `ghcr.io/anomalyco/opencode:1.19.6`，宿主端口 18894，
+  模型端点＝宿主黑洞 `127.0.0.1:18898`——该服务收下请求后 600 秒不作任何应答，用来制造「只出心跳、
+  不出终态」的轮次；探针 `/tmp/oc-verify/hangcheck.py`，读超时 270 秒、轮次预算 25 秒）：
+  客户端 **30.04 秒**返回，`status OpenCodeTurnTimeout`，正文
+  `OpenCode assistant turn exceeded the 25-second wall-clock budget; event stream closed, interrupt accepted`，
+  收表前共 3 条心跳、心跳到达后再无新事件。停表比预算晚约 5 秒的原因是判定点按「收到事件行」触发，
+  最后一帧落在第 30 秒；即**最坏超出量＝一个心跳周期（实测 10 秒）**，不是无界。
+  中断在服务端留下的证据：该会话消息表只有 1 行 `type:"user"`、**0 行助理行**（`logs/n1/hang_msgs_after.json`），
+  `GET /session/status` 返回空对象。黑洞侧 0 次命中——与 §10 第 3 档一致，模型请求并未走配置里的自填地址，
+  这一格属第 2 项待办，不影响超时判据成立。落盘 `/tmp/oc-verify/logs/n1/hang_new.json` `e6f3a64246bfcaf5`。
+- 判定：**PASS（绝对截止已实施，单元＋真机＋五组反证齐备）**。未做、且需 Owner 另行点名的两件事：
+  其一，硬停表（不等事件帧、由后台监视线程到点即断）——现实现的停表精度受事件到达间隔限制；
+  其二，`docker-compose.yml` 与 `.env.example` 未暴露 `OPENCODE_TURN_TIMEOUT_SECONDS`，
+  现役栈只能用默认 240 秒（本批依 Owner 第 3 项口径未改部署文件）。
+- 证据（sha256 前 16 位）：改后 `app/opencode.py` `c3613726fdecd719`；改后 `tests/test_opencode.py` 见 §12 收尾
+  复测值；`app/config.py` `2102e3f3f908aa97`；改前备份 `/tmp/opencode.py.N1fixed2` `b3eeeab037662b85`、
+  本批接线前的中间态 `/tmp/opencode.py.N1fixed3` `c48bfc296dfcae19`、本批最终态 `/tmp/opencode.py.N1fixed4`
+  同 `c3613726fdecd719`；真机改后读数 `e6f3a64246bfcaf5`、改前对照 `26106cf993ed4c46`；
+  黑洞与两份探针均在 `/tmp/oc-verify/`（`blackhole.py`、`hangcheck.py`、`hangold.py`）。
+
+### 12. v2 模型端点注入（12-18 10:2x～11:1x，Owner 12-18 裁定第 2 项，本轮为取证与真机验证、未落平台代码）
+
+结论先行：**注入机制已打通并在真实 OpenCode 1.19.6 上完成三场景验证**，但生效条件与 §10 的推断不同——
+决定成败的是**配置投递到哪一份文件**，不是字段写法。§10 那五组读数的归因需要更正（见下「对 §10 的更正」）。
+
+- 生效通道（真机正证）：把 provider 条目写进容器内的**全局配置文件** `/root/.config/opencode/opencode.json`，
+  同一条目里同时给 `npm`（官方 SDK 包名）、`api`（自填基础地址，字符串即可）和 `env`（密钥变量名列表）。
+  一次性容器 `oc-inj2`（宿主端口 18896，镜像 `ghcr.io/anomalyco/opencode:1.19.6`，宿主配置文件
+  `/tmp/oc-verify/conf-file/opencode.json` 以只读方式挂到该路径，容器另带 `HTTP_PROXY`／`HTTPS_PROXY`
+  指向宿主记录型代理 18897、`NO_PROXY` 放行宿主假模型 172.17.0.1）读数：
+  `GET /api/provider` 出现 `mockllm` 行且 `api` ＝ `{"type":"aisdk","package":"@ai-sdk/openai-compatible",
+  "url":"http://172.17.0.1:18890/v1","settings":{}}`，`GET /api/model` 里该模型行 `enabled:true`、`status:"active"`
+  （`logs/n1/v2_model_full_filecfg.json` `aded80c3ad32cb66`）。
+- 三场景真机读数（探针 `/tmp/oc-verify/injcheck.py` `8b6981087ffdbfbd`，双面记账＝宿主假模型访问日志增量
+  ＋代理连接日志增量；读数落 `logs/n1/inj_*.json`）：
+  1. 正常应答（端点＝宿主假模型 18890）：**0.94 秒返回**，`output` 正文 `mock ok`，助理行两行
+     `finish:"tool-calls"` → `finish:"stop"`，假模型侧 2 次 `POST /v1/chat/completions`（第一次带 12 个工具
+     并回 `apply_patch`，第二次为工具续跑后的文本回答），代理侧 0 条连接，宿主工作区目录出现
+     OpenCode 自己执行补丁生成的文件 `inj_ok_injC.txt`（28 字节，属主 root）。
+     `inj_injC.json` `208083ac0ee1643b`。**这是 v2 通道在本机上第一次走通成功路径**，§10 记的
+     「两档成功路径 BLOCKED」的前置条件之一（端点）已被满足，剩下的前置只有真实模型密钥。
+  2. 端口拒绝（端点＝`http://172.17.0.1:18899/v1`，该端口无监听）：容器 `oc-ref`（18892），
+     **0.35 秒**抛 `OpenCodeModelFailure`，正文 `HTTP transport failed`，助理行 `finish:"error"`、
+     `content` 空、宿主无文件、假模型 0 次命中、代理 0 条连接。`inj_injE.json` `ef4db0b4c245af17`。
+     对照 §10 那次同形状却耗了 136 秒——差别在于那轮拨的是外网地址（TCP 建连超时），本轮拨的是本机拒绝。
+  3. 端点不作答（端点＝宿主黑洞 18898，收下请求后 600 秒不回应）：容器 `oc-slow`（18893），轮次预算 120 秒，
+     **120.04 秒**抛 `OpenCodeTurnTimeout`、`interrupt accepted`、会话侧 0 行助理行、代理 0 条连接；
+     **黑洞侧记下这次拨号**：`10:56:56 POST /v1/chat/completions bytes=12340 model=mock-model stalling 600.0s`
+     （`logs/n1/blackhole.access.log`，该文件在本轮开始前为 0 行）。`inj_injG.json` `40624e0ba9a2e7e5`。
+     这条同时反证了 §11 那句「黑洞 0 命中」的成因：那一轮端点从未注入，所以根本不是没拨号，而是没拨对地方。
+- 对 §10 的更正（本节实测取代 §10 第 3 档定位段的归因）：§10 用五组配置（`n1i.py` 的 i1～i5）得出
+  「配置层没有任何一项能把 v2 通道的模型端点搬到自填地址」，但五组**都只通过环境变量
+  `OPENCODE_CONFIG_CONTENT` 投递**。本轮实测把投递通道逐条分离后得到：
+  - 环境变量 `OPENCODE_CONFIG_CONTENT`：**v2 不读**。容器 `oc-inj`（18895）只带该变量、值里已含
+    `npm`＋`api` 全套声明时，`/api/provider` 里 0 条 `mockllm` 行、`/api/model` 只有内置 `opencode` 一家
+    （10318 行的原始快照里也没有 `mockllm`）。
+  - 全局配置文件：**v2 读**，且拨号目标随它改变（上面三场景）。
+  - 项目级配置文件 `<workspace>/.opencode/opencode.json`：**只影响目录视图、不影响实际拨号**。容器 `oc-proj`
+    （18887，不挂全局配置、不设该环境变量，只在工作区放此文件）读数：`/api/provider` 出现 `mockllm` 行
+    且 `api.url` ＝文件里写的地址，但整轮 0 次假模型命中、0 条代理连接、60 秒到点抛超时（`inj_projA`，
+    同形状复现一次在 `oc-inj` 上 `injI`）。判定：项目级文件不能作为注入落点。
+  - 反号确认（防「两处同值误判」）：把 `oc-inj` 的项目文件地址从 18890 改成 18899、环境变量仍写 18890，
+    建会话后目录行 `api.url` 跟着变成 18899（`logs/n1/swap_session.json`）——目录视图确实只跟文件，与环境变量无关。
+  - 读数口径告警（本轮踩到）：`/api/provider`、`/api/model` 在**尚未建立会话**时返回的是内置原始快照
+    （约 10318 行、三百多家 provider，且自定义 provider 不出现），建会话后才收敛成个位数行的启用视图。
+    因此「目录行为空」不等于「配置未生效」，必须先建会话再读（`prev_18895.json` `5649a952af3893f0` 为此留证）。
+- 四条已被排除的路径（本轮新增，均给得出处）：
+  1. HTTP 写端点：v2 路由表里 `/api/provider/:providerID` 只注册 GET；线上对同一路径发 PUT／PATCH／POST／DELETE
+     一律返回 200 ＋前端单页应用兜底 HTML（`logs/n1/provider_write_probe.json` `c591481afa3b82b3`），
+     而 GET 返回的是后端 JSON（`ProviderNotFoundError`）——`OPTIONS` 里的 `access-control-allow-methods`
+     是跨域中间件的静态应答，不能当路由存在的证据。
+  2. 凭据写入口：唯一一条 `PUT /api/credential/:credentialID` 的请求体字段只有 `label`，无端点字段。
+  3. 插件目录改写钩子：源码取证给出的宿主对象键位在本机被逐字命中（`["options","agent","aisdk","catalog",
+     "command","integration","plugin","reference","skill"]`、`catalog` 为 `["reload","transform"]`，容器
+     `oc-proj` 日志），插件文件 `<workspace>/.opencode/plugin/*.js` 确实被扫描、被 `import`、`effect` 确实执行；
+     但注册的 `catalog.transform` 回调**从未被调用**——建会话、提交轮次、再显式调 `catalog.reload()` 三种触发
+     各试一次，回调内日志 0 条，目录行仍只有内置 `opencode`。判定：本版本插件路径不能注入端点。
+     附带更正：更早那次 `console.error` 出现在容器标准输出只证明模块被导入，不证明钩子被执行。
+  4. 内置 provider 标识的端点覆盖：**不生效**。把同一份全局配置改成只声明内置 id `openai`
+     （`npm`＋`api`＋`env` 齐全，模型 `gpt-4.1`）后提交轮次，1.37 秒抛 `OpenCodeModelFailure`
+     `HTTP transport failed`，假模型 0 次命中，而**代理记下了真实去向**：
+     `11:10:51 REQ CONNECT api.openai.com:443 HTTP/1.1`（`logs/n1/proxy_h.log`）。
+     这是第 3 档病灶第一次被拍到实际拨号目标，而不是靠推断。同一份日志里 11:10:41～42 的 5 条
+     `CONNECT models.opencode.ai:443` 是服务端拉取内置 provider 快照的地址。
+     推论：要走自填端点，**必须使用自定义 provider 标识**，不能指望覆盖内置 `openai`。
+- 现役部署的对应关系（只读核对，未改动）：`docker-compose.yml:148-149` 现役写法正是上面被排除的形状——
+  环境变量 `OPENCODE_CONFIG_CONTENT` ＋ 内置 id `openai` ＋ 只给 `options.baseURL`，两处都落在无效通道上；
+  同文件 `:155` 已经把 `opencode_config` 这个卷挂到 `/root/.config/opencode`，也就是说
+  **生效所需的文件位置已经是现成的挂载点，不必改部署文件**，只需往该卷里投一份 `opencode.json`。
+  `docker-compose.yml:61/112` 的 `OPENCODE_MODEL` 默认值 `openai/gpt-4.1` 同样是被排除的内置标识，需换成自定义标识。
+- 最小改动方案（已定，未执行，待 Owner 点名）：三件配套，`app/opencode.py` 的逻辑一行不改。
+  其一，往 `opencode_config` 卷投一份 `opencode.json`，内容为自定义 provider 标识（建议 `hermes`）＋
+  `npm`＝`@ai-sdk/openai-compatible` ＋ `api`＝现 `OPENAI_API_BASE` 的值 ＋ `env`＝该 provider 的密钥变量名；
+  其二，把 `OPENCODE_MODEL` 由 `openai/gpt-4.1` 改成 `hermes/<模型名>`，使 `app/opencode.py:46`
+  的 `_model_reference` 拆出的 `providerID` 与文件里的标识一致；
+  其三，保留环境变量那份旧写法不动以维持现状兼容（v2 不读它，legacy 侧行为不变）。
+  改动面：一个投递文件＋两个环境变量值，无镜像改动、无 `docker-compose.yml` 结构改动。
+- 本轮未执行与仍受阻（不得读成已实现）：
+  1. 上述三件**一件都没落地**，`app/`、`docker-compose.yml`、`Dockerfile`、`.env.example`、镜像本轮 0 改动；
+     投递文件属部署侧动作，需 Owner 点名。
+  2. **真实厂商端点未验证**：三场景全部使用本机假模型与本机黑洞。已证的是「自填地址会被真实 1.19.6 拨号」，
+     不是「接上真实模型后能出正确正文」。按 Owner 第 4 项口径，假模型读数不得登记为真实模型验收通过，
+     端到端非空差异一项仍按 §9 维持 BLOCKED（本轮只是把「端点」这一前置从阻塞原因里摘掉）。
+  3. 内置 provider 快照文件 `/root/.cache/opencode/models.json`（实测 7,056,199 字节）受
+     `OPENCODE_MODELS_PATH`／`OPENCODE_MODELS_URL` 控制，理论上也能承载自填端点，但该路径在容器可写层、
+     不在挂载卷，本轮**未测**。
+- 探针脚手架自身缺陷申报（会影响他人复现，必须记）：宿主假模型 `/tmp/oc-verify/mock7.py` 的
+  `/v1/chat/completions` 分支响应头声明了 `transfer-encoding: chunked` 却直接裸写分片内容，
+  导致任何严格客户端在第一个分片就断开——curl 报 `Malformed encoding found in chunked-encoding`，
+  OpenCode 侧表现为 `Failed to read mockllm/openai-compatible-chat stream`。该缺陷与 OpenCode 无关，
+  修法是把写出统一走分片封装函数（`/v1/responses` 分支本来就是对的）。改前副本
+  `/tmp/oc-verify/mock7.py.preframing` `05bf5e85eb02b4bf`、改后 `ad862e21d308b7a7`；
+  修复前的一次成功路径尝试 `logs/n1/ok_plain.json` `81466ecaf10fb49f` 保留作反例。
+  另：黑洞 `/v1/models` 类 GET 原本不记日志，已补记，因此「黑洞 0 命中」这类判据今后要区分
+  「没拨号」与「拨了但不是 POST」。
+- 回归读数（本轮 0 代码改动，仅为补齐 §11 欠下的哈希而整组复跑）：
+  `.venv/bin/python -m pytest -q` → **94 通过 / 1 警告 / 退出码 0**；
+  `.venv/bin/python -m pytest tests/test_opencode.py -q` → **17 通过**；
+  `ruff check app/opencode.py tests/test_opencode.py app/config.py` → **2 项**（`app/opencode.py:34` UP012、
+  测试文件那条 I001，均在 `git show HEAD` 基线内，基线该文件 1 项）；
+  全仓 `ruff check .` 现报 104 项，属仓库存量，与本批无关。
+  文件哈希（sha256 前 16 位）：`app/opencode.py` `c3613726fdecd719`（与 §11 同值，本轮未改）、
+  `tests/test_opencode.py` `4784d8e713c5a6b0`（与 §11 同值，此即 §11 引用的收尾复测值）、
+  `app/config.py` `2102e3f3f908aa97`。
+- 子代理取证报告（对 223,053,224 字节的现役镜像程序做只读静态取证，偏移逐条可复核）：
+  `/tmp/oc-verify/logs/n1/v2_endpoint_injection_report.md` `228d295ddc4a2038`，136 行。
+  其中「最推荐的最小实验」（改用 v2 复数键 `providers` ＋ 对象形 `api` 走环境变量）**已被本轮实测否证**：
+  问题不在键名，在环境变量本身不被 v2 读取；该报告的其余三条结论（无 HTTP 写入口、插件扫描路径与导出形状、
+  快照文件位置）与线上读数一致，其中键位清单在容器日志里逐字命中。
+- 判定：机制定位与真实 1.19.6 三场景验证＝**PASS**；平台侧落地＝**NOT EXECUTED（待 Owner 点名，
+  前置是允许往 `opencode_config` 卷投递文件并调整 `OPENCODE_MODEL`）**；
+  真实厂商模型的端到端正文与非空差异＝**仍 BLOCKED**，与 §9、§10 结论一致，本轮不改判。
+- 边界复测（本轮收尾时实测）：未提交、未推送；现役六容器未重启（`hermes-oc-` 前缀仍 6 个、
+  `http://127.0.0.1:18801/health` 返回 200）；`Dockerfile`、`docker-compose.yml`、`OPENCODE_IMAGE` 零改动；
+  本轮新建的一次性容器 `oc-inj`／`oc-inj2`／`oc-ref`／`oc-slow`／`oc-both`／`oc-proj`／`oc-hang`
+  与宿主假模型、代理、黑洞三个进程在收尾时全部移除并复测端口 0 监听；工作区状态仍为 10 个 `M` ＋ `?? demo/`。
+
+
+### 13. 部署配置落地与现役进程读取（12-18 11:1x～11:4x，Owner 12-18 裁定进入落地阶段、暂不投递真实 Token）
+
+结论先行：**配置文件已落到两个现役运行时的配置卷并被新进程验证生效，但现役进程不会热加载它，
+差一次容器重建**；同时本轮取证暴露出现役栈两项既有缺陷（与本轮改动无关，见末两节）。
+
+- 落地件形状（生产意图值）：`provider.hermes` ＝ `name` ＋ `npm: "@ai-sdk/openai-compatible"` ＋
+  `api: "https://api.openai.com/v1"` ＋ `env: ["OPENAI_API_KEY"]` ＋ `models.gpt-4.1`（含 `limit`）。
+  `api` 取现役 `OPENAI_API_BASE` 的同值，所以「换成自填端点」今后只改这一格。
+  件正文哈希（sha256 前 16 位）：生产件 `988f62fe3d91619a`、假模型验证窗口变体 `768276377442d3d0`
+  （两份只差 `api`，变体指向宿主假模型 `http://172.24.0.1:18892/v1`）。
+- 落点（两个运行时各一份，内容逐字节相同）：卷 `hermes-oc_opencode_config` →
+  容器 `hermes-oc-opencode-1:/root/.config/opencode/opencode.json`；卷
+  `hermes-oc_opencode_agent_2_config` → 容器 `hermes-oc-opencode-agent-2-1` 同路径。
+  权限实测 `-rw-r--r-- root root 394`，两卷挂载实测 `rw=true`。
+- 写前备份（Owner 第 1 步）：`~/backups/opencode-config-volumes.20261218-111805/`（两份 0444）。
+  实测两卷当时**都没有** `opencode.json`，目录里只有 OpenCode 自己写的 `.gitignore`（哈希
+  `663a068e76d264d0`）、`package.json`、`package-lock.json`、`node_modules`；因此本轮写入是纯新增，
+  **回滚＝删掉这一个文件**，不需要恢复任何旧内容。
+- OpenCode 会就地规范化该文件：一次性容器挂载同卷后，文件头部被补了一行
+  `"$schema": "https://opencode.ai/config.json"`，`provider` 块原样未动（哈希由 `c0b272f4ea09f2fd`
+  变 `70aa2770083728545`，此后我以规范化后的正文为准重写为生产值）。登记这条是为了让后来者
+  不把「哈希变了」读成「配置被改写」。
+- 现役进程读取（Owner 第 5 步，判定＝**未读取，需重启**）四条实测：
+  1. 写入后现役容器日志（`/root/.local/share/opencode/log/opencode.log`）没有再出现任何
+     `message=loading path=/root/.config/opencode/opencode.json` 行；该日志最后一条 loading 行停在
+     `2026-12-17T19:16:36`，即写入之前。
+  2. 现役 `GET /config` 的 provider 键只有 `["openai"]`（来自环境变量 `OPENCODE_CONFIG_CONTENT`），
+     没有 `hermes`。
+  3. `POST /instance/dispose` 返回 `true` 后重读 `/config` 仍无 `hermes`；改在新目录
+     `/workspace/freshdir` 建会话（200）后重读，依旧只有 `openai`，且日志无新行。
+  4. 现役运行时上真实提交轮次（会话号必须 `ses` 前缀）→ 提示词入队返回 200，但 45 秒内无助理行、
+     宿主假模型 **0 命中**，日志给出确定成因：
+     `SessionRunnerModel.ModelUnavailableError: Model unavailable: hermes/gpt-4.1`。
+- 同卷新进程对照（Owner 第 6 步，判定＝**配置件本身有效、能真实拨到指定端点**）：一次性容器只挂
+  这个现役配置卷、补一个非空的 `OPENAI_API_KEY` 假值后：
+  `GET /config` provider 键＝`["hermes", "openai"]`；一轮 `MAKEWRITE` 轮次的助理行为
+  `finish: tool-calls` → `finish: stop` 且正文 `mock ok`，假模型访问日志由 15 行增至 17 行（两次命中＝
+  工具调用一次＋续跑一次），全程 3.26 秒。⇒ 剩下的唯一差距是「现役进程是在文件存在之前启动的」。
+- 凭据门槛（本轮新量出的一条硬条件）：`env` 指向的变量若**不存在或为空串**，该 provider 不进启用视图——
+  实测未给密钥时 `GET /api/provider` 行数 0、轮次报 `Model unavailable`。往数据目录写
+  `/root/.local/share/opencode/auth.json`（`{"hermes":{"type":"api","key":"…"}}`）**不能**让
+  `hermes` 进视图，只让内置 `opencode` 行出现（1 行）。⇒ 现役唯一的密钥来源是容器环境变量
+  `OPENAI_API_KEY`，它由 `/tmp/hermes-oc/.env` 注入且现值长度为 0；改它就必须重建容器。
+- 现役栈既有缺陷 A（新登记，非本轮引入）：现役 OpenCode 日志里 `2026-12-17T12:30:13Z`～`12:49:01Z`
+  有 **7 次** `Model unavailable: openai/gpt-4.1`——即现役栈本来就执行不了任何 OpenCode 轮次，
+  与 §9、§10 的「端到端非空差异 BLOCKED」互为印证，成因同上（密钥为空 ⇒ 内置 `openai` 也不可用）。
+- 现役栈既有缺陷 B（新登记）：`OPENCODE_RUNTIME_HOSTS=opencode,opencode-agent-2`，但容器
+  `hermes-oc-opencode-agent-2-1` 只接入网络 `hermes-oc_opencode_agent_2`，而 api／worker 在
+  `hermes-oc_default,hermes-oc_opencode_agent_default`。从 api 容器按名字访问该运行时直接
+  `ConnectError: [Errno -3] Temporary failure in name resolution` ⇒ 第二个现役运行时对平台不可达，
+  且把它加进共享网络要改 compose 网络段（本批 Owner 令禁止修改）。
+- 探针侧三条告警（复用脚手架前必读）：① 配置目录以**只读**方式挂载会让实例引导失败——日志
+  `EROFS: read-only file system, open '/root/.config/opencode/.gitignore'`，表现为 `/config` 报
+  `UnknownError`、轮次静默无输出，容易被误读成「配置写法不对」；② 用宿主普通目录（属主 uid 1000）
+  可写挂载做配置目录时，该一次性容器随后连 `/global/health` 都超时，成因未查，登记为未解疑点，
+  不要再照抄这种挂法；③ 会话号前缀写错会得到 400 `Expected a string starting with "ses"`，
+  这与 provider 无关（我第一轮就踩了）。
+- 待点名动作（Owner 第 3 步唯一剩余，本批未执行）：改 `/tmp/hermes-oc/.env` 两行
+  （`OPENCODE_MODEL` → `hermes/gpt-4.1`；`OPENAI_API_KEY` → 假模型验证窗口填假值，真实 Token 仍不投递）
+  后跑一次 `docker compose --env-file /tmp/hermes-oc/.env -f docker-compose.yml
+  -f /tmp/hermes-oc/override.yml up -d`。影响面＝重建 `opencode`、`opencode-agent-2`、`api`、`worker`
+  四个容器（`postgres`、`redis` 不动），中断在跑的轮次与 Celery 任务；不改 `Dockerfile`、不改
+  `docker-compose.yml`、不投递真实 Token。批准后的执行顺序：写假端点变体 → 重建 → 在现役运行时上取
+  「真实拨到指定端点」的证据 → 写回生产件（其生效留待下一次重启，本批会如实标注未验证）。
+- 边界复测（本轮收尾实测）：`git diff --stat -- docker-compose.yml Dockerfile .env.example` 为空；
+  `git status --short` 仍是 10 个 `M` ＋ `?? demo/`；未 add／commit／push；现役六容器**未重启**
+  （`docker ps` 六个 `hermes-oc-` 前缀容器 Up 时长与本轮开始时一致，`http://127.0.0.1:18801/health` 200）；
+  本轮新建的一次性容器 `oc-bootcheck`／`oc-s1`／`oc-s2`／`oc-hot`／`oc-final` 全部移除，
+  `docker ps -a` 按 `oc-` 前缀 0 命中。
+- 判定：配置件落地＝PASS；配置件生效性（同卷新进程）＝PASS；现役进程读取＝**FAIL（需重启，非授权动作）**；
+  现役服务通过自定义 provider 真实拨号＝**NOT EXECUTED（前置就是上一条）**；真实厂商端到端与非空差异＝
+  仍 BLOCKED（无 Token）。
+
+### 13.1 落地执行与现役拨号（12-18 11:54～12:35，业主七步的第 5～7 步收口）
+
+- 重建后现役读取（改判上一段第 5 步）：`opencode` 与 `opencode-agent-2` 两个现役运行时
+  `GET /config` 的 provider 键都是 `["hermes", "openai"]`，`hermes.api=http://172.24.0.1:18892/v1`
+  与卷内正文一致（卷内 sha256 前 16 位 `b587d402b095726d`＝假端点变体 `768276377442d3d0` 被进程
+  补 `$schema` 行后的结果）。⇒ 上一段「现役未读取＝失败」的射程只到「进程存活期间改文件」这一条；
+  重启后即读取，本条改判为过。
+- 上一段那条「现役真实提轮失败」的成因要更正：既不是配置形状，也不是密钥或网络，而是**全新目录
+  实例的首轮竞态**。三条排除证据：
+  1. 网络：在同一张 `hermes-oc_opencode_agent_default` 网络上起探测容器取
+     `http://172.24.0.1:18892/v1/models`、`172.17.0.1:18892/v1/models`、`172.25.0.1:18892/v1/models`
+     和 `https://models.dev/api.json`，四项全通。
+  2. 形状：`env:["OPENAI_API_KEY"]`、`env`＋`options.apiKey`、上一段那次成功用的纯
+     `options.apiKey` 三种写法各起一次性容器、只发一轮 → 三格全报
+     `Model unavailable: hermes/gpt-4.1`；而同一容器 12 秒后的第二轮立刻成功（假模型 2 次命中、
+     `tool-calls`→`stop`、文件落盘）。上一段那次成功之前我先打了一次 `GET /api/provider`，
+     这就是它与本轮失败格之间唯一的动作差量。
+  3. 定量：在现役上新建 `coldwin-m3`、`coldwin-m4` 两个目录，各自第 1 次提轮在 T+15.3 秒读不到
+     助理行（同期运行日志 `Model unavailable` 计数由 11 增至 13，增量 2 正好对上两次首轮），
+     第 2 次在 T+20.8 秒 `finished:tool-calls`，假模型 12:33:51 与 12:34:12 各 2 次 POST，
+     两份文件各落宿主挂载。⇒ 冷目录首轮的不可用窗口约 15～21 秒，失败后隔 5 秒重试即可用。
+- 业主第 6 步「先用假模型验证真实拨号和请求路由」在**现役**服务上取到读数（判定＝过），三条独立路径：
+  1. 直连第二版接口：会话 `ses_6b24b4b6liveA`、目录 `/workspace/deploy-landing`，2.04 秒完成，
+     助理行 `tool-calls`→`stop`，宿主假模型 12:21:11 两次 POST（`model=gpt-4.1`、12 个工具），
+     `live_a1.txt` 出现在宿主挂载 `/tmp/hermes-oc/workspaces/deploy-landing/`。
+  2. 现役 api 镜像内的平台代码路径（外部会话号 `land-opencode-2`）：请求 12:25:44 到达端点、
+     `landing_probe2.txt` 落盘，但客户端到 150 秒看门狗仍未返回——镜像内 `settings` 没有
+     `opencode_turn_timeout_seconds` 字段，即部署镜像早于 §11 与 §10 第 1/2 档的那几处修复，
+     与配置无关。
+  3. 仓内代码打同一个现役运行时（一次性容器只读挂本仓、代码快照取于 12:29，早于 12:33 那批并发
+     改动）：1.07 秒返回，`output="mock ok"`，返回键 `changes/cost/model/output/provider/usage/warnings`
+     齐，12:29:12 假模型 POST，`repo_code_probe.txt` 落盘。⇒ §10 第 1/2 档的修复在真实部署形态下同样成立。
+- 判据修正：「启用视图行数」不能当就绪判据——成功的一次性容器里 `GET /api/provider` 是 0 行，
+  现役热实例是 3 行且带
+  `api={"type":"aisdk","package":"@ai-sdk/openai-compatible","url":"http://172.24.0.1:18892/v1",...}`。
+  上一段的凭据门槛（密钥为空 ⇒ 不进视图）仍然成立，但「视图 0 行」不等「拨不通」。
+- 回写（本批收尾，已执行）：两卷写回生产件 sha256 前 16 位 `988f62fe3d91619a`
+  （`api=https://api.openai.com/v1`，两个容器读回一致）；`/tmp/hermes-oc/.env` 的
+  `OPENCODE_AGENT_DEFAULT_API_KEY` 与 `OPENCODE_AGENT_2_API_KEY` 恢复空值（写前落仓外 0444 备份
+  `~/backups/hermes-oc-env.20261218-123435.before-keyrevert`，sha256 前 16 位 `b3b74ab59127cde3`）；
+  `OPENCODE_MODEL=hermes/gpt-4.1` 保持，平台自身 `OPENAI_API_KEY` 仍长度 0。
+  并存态必须记清：**现役进程仍持假端点配置与假密钥，卷内文件已是生产值**，二者一致要等下一次重启；
+  按业主约束第 5 条本批没有擅自执行第二次重启，该动作列入待点名。
+- 并发观察（非本批成果，如实归因）：11:54 由外部执行者重建 api／worker／opencode／agent-2 四容器
+  并重跑迁移，这正是上一段判为「现役未读取」的那条在 12:0x 之前自行变绿的原因；12:33～12:34 另一名
+  执行者改写 `app/config.py`（第 21 行新增 `opencode_provider` 字段）、`app/opencode.py`、
+  `app/execution.py`、`docker-compose.yml`、`.env.example`、`README.md`，并新增未跟踪件
+  `deploy/opencode.provider.example.json`，本批未复核这批改动。
+- 边界复测（本批收尾实测）：六个 `hermes-oc-` 容器全部 Up（api／opencode／agent-2／worker 30 分钟，
+  postgres 9 小时，redis 16 小时），`http://127.0.0.1:18801/health` 返回 200；`docker ps -a` 按
+  `oc-` 前缀 0 命中；本批假模型（宿主 18892）与黑洞端口（18898）进程已收，`ss -ltn` 复查
+  18890～18899 只剩 `127.0.0.1:18891`，其持有者是 6 小时 10 分钟前启动的
+  `python /app/mock_opencode.py 4096`，早于本批、非本批脚手架，未动；本批探针目录
+  `deploy-landing*`、`coldwin-m1`～`coldwin-m4` 已从宿主挂载删除；未执行任何写入版本库的命令，
+  `git status --porcelain` 里 `docker-compose.yml`、`.env.example` 的 `M` 由上面那条并发执行者产生。
+- 本批提轮计数：共 39 次——11 次失败（报 `Model unavailable` 或客户端不返回）、9 次成功拨到假模型、
+  1 次是重复读数（同一会话第二次提轮读回了上一轮的助理行，探针没按新行区分）、18 次整批作废
+  （第一版冷窗口脚本把等待基准写在外层，每格都在已耗尽的窗口里读，未取增量证据，不采信）。
+- 判定：配置件落地＝过；配置件生效性＝过；现役进程读取（重启后）＝过；现役服务经自定义 provider
+  真实拨到指定端点（假模型）＝过；真实厂商端到端与非空差异＝仍阻塞（未投递 Token）；
+  新增待裁一项＝冷目录首轮竞态要不要进缺陷台账、以及平台侧是加重试还是加预热探针。
+
+### 14. 外部改动复核、冷启动缺陷登记与主机重启后现况（12-18 12:5x～13:1x，Owner 12-18 裁定第 1、2 项）
+
+#### 14.1 12:33 那批外部改动的取证口径与归因限制
+
+- 取证手段：`git diff HEAD`（对比提交号 1931a4a）现 15 个文件、新增 1682 行、删除 153 行；`git status --porcelain` 13 个 `M` ＋ 2 个未跟踪（`demo/`、`deploy/opencode.provider.example.json`）。
+- 归因限制（先声明）：这份差异是我此前批次与 12:33 批次的**累计**，单看差异内容切不出某一行属于谁。本节的归属判定只用文件修改时间：12:33＝`app/config.py`、`app/execution.py`、`docker-compose.yml`；12:34＝`deploy/opencode.provider.example.json`；12:37＝`app/opencode.py`、`README.md`；12:41＝`.env.example`。`app/providers.py`（02:20）与 `app/webhooks.py`（02:27）早于 12:33，属本仓更早批次。
+
+#### 14.2 逐条判定：与本轮验收结论的关系
+
+| 改动 | 正文要点 | 与本轮结论的关系 |
+|---|---|---|
+| `app/config.py` | 新增 `DEFAULT_OPENCODE_PROVIDER = "hermes"` 与 `opencode_provider` 字段；`opencode_model` 默认由 `openai/gpt-4.1` 改空串；新增 `opencode_turn_timeout_seconds`（默认 240 秒，下限 5 秒）；`_normalize_opencode_selection` 把空 provider 回落为 `hermes` | 同向。落地件用的 provider 标识正是 `hermes`，与 §13.1 的读数一致 |
+| `app/opencode.py` | `_model_reference(business_model)` 取代旧无参版；provider 段回落 `settings.opencode_provider`；空值报错点名两个来源变量名；`deadline = started + opencode_turn_timeout_seconds` 贯穿事件流与读回；`_turn_read_timeout` 取「单请求上限」与「剩余预算」的较小值 | 同向，但引入 §14.4 的 N-4。超时链补上了 §10 认定的「心跳重置读超时导致无界挂住」，方向与我那两条修复一致 |
+| `docker-compose.yml` ＋ `.env.example` | 两处服务的 `OPENCODE_MODEL` 默认由 `openai/gpt-4.1` 改为取空值，新增 `OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}`；示例文件写 `OPENCODE_PROVIDER=hermes`、`OPENCODE_MODEL=`（留空）并加四行优先级注释 | 同向。但它与 §14.5 的部署物料丢失叠加后，报错位置会从「模型段为空」变成「找不到 Agent 模型」 |
+| `deploy/opencode.provider.example.json`（未跟踪新件） | 与我的落地件同形（`npm`＝`@ai-sdk/openai-compatible`、`env`＝`["OPENAI_API_KEY"]`、`api`＝`https://api.openai.com/v1`），`models` 多声明一个 `gpt-4o-mini` | 形状与 §12／§13.1 验证过的写法一致，可作生产模板；与现役卷的差异登记为 N-4 |
+| `app/execution.py` | `model = task.config_snapshot.get("model", agent.model)`（`app/execution.py:93`）并传入 `opencode_completion(..., model=model)`（`app/execution.py:183`） | **与现役配置件不一致的根源**，登记为 N-4 |
+| `app/providers.py`、`app/webhooks.py`、`web/index.html`、`web/src/main.jsx`、`tests/*` | 厂商直连侧新增「流未收到结束标记即报错」；webhooks 新增内网地址拒绝解析；前端是窄容器换行与 `min-width: 0` 样式；测试新增若干用例 | 与本轮自定义 provider 拨号路径无调用关系，不构成反证（厂商直连那条走的是平台直连通道，不是 OpenCode 通道） |
+
+- 判定：**没有一处推翻本轮「配置读取过／假模型端到端过」的读数**。但我 12:29 那次「仓内代码打现役运行时 1.07 秒返回」用的是当时快照，`app/opencode.py` 在 12:37 又被改过，该读数不覆盖新语义，按 §14.4 另行处置。
+
+#### 14.3 N-3 冷目录实例首轮竞态（按 Owner 裁定登记为已定位缺陷；建议有限重试、不做预热机制；本批未改代码）
+
+- 现象：一个**从未被访问过的工作目录**上，第一轮请求返回 `SessionRunnerModel.ModelUnavailableError: Model unavailable: hermes/gpt-4.1`；同一容器同一会话稍后再发一轮立刻成功。
+- 定量：全新目录两轮实测，首轮 T+15.3 秒无读数，第二轮 T+20.8 秒返回 `finished:tool-calls`；OpenCode 运行日志错误计数 11→13 的增量与两次首轮一一对上。窗口按 15～21 秒记账，更精确的上下界未测出。
+- 排除项（同轮实测）：出网通（该容器网段到宿主三个网关地址的 18892 端口与 models.dev 均可达）；provider 三种写法（仅 `env`／`env`＋`options.apiKey`／纯 `options.apiKey`）在热实例下都能拨通，故不是写法问题；`GET /api/provider` 的行数在成功的一次性容器是 0 行、热实例是 3 行，不能当就绪判据。
+- 影响面：`grep -n -i` 在 `app/opencode.py` 找 `retry`／`retries`／`attempt`／`backoff`／`sleep` 五串，0 命中——平台侧无任何重试，首轮失败直接以 `OpenCodeModelFailure` 抛给任务，用户看到的是一次失败任务。
+- 建议处置（Owner 取向，未实施）：对「首轮 `Model unavailable`」做有限重试（建议 2 次、间隔 5～15 秒、总耗时压在 `opencode_turn_timeout_seconds` 预算内并保留原报错），不引入预热机制。
+- 实施时的反证判据（三条要同时成立）：① 全新目录首轮经重试后任务成功；② 把重试次数调成 1 同一次测量回红，证明过读来自重试而非环境变热；③ 真实模型未声明时（用 N-4 那个 `gpt-4o-mini`）重试仍红，不被重试掩盖成慢成功。
+
+#### 14.4 N-4 `hermes` provider 未声明 Agent 的默认模型（本批新发现，未修）
+
+- 事实链：`app/models.py:37` 的 Agent 模型字段默认 `gpt-4o-mini` → `app/execution.py:93` 取它 → `app/opencode.py:54` 让业务模型优先于 `OPENCODE_MODEL` 的模型段 → 现役配置卷 `hermes.models` 只声明 `gpt-4.1`（本批 13:0x 由只读容器复测，`sha256` 前 16 位 `988f62fe3d91619a`）。
+- 后果：默认模型的 Agent 走 OpenCode 通道必然报 `Model unavailable`——与 N-3 同一错误串，但这是确定性失败而非竞态。未跟踪的 `deploy/opencode.provider.example.json` 已声明 `gpt-4o-mini`，实际卷内没有。
+- 未验证：现役库中各 Agent 的 `model` 实际取值（`hermes-oc-postgres-1` 已停机，启动它属重启口径，未擅自执行）。
+- 修法二选一，待 Owner 裁：① 往配置卷的 `hermes.models` 补 `gpt-4o-mini`（与仓内示例件对齐；写卷＝部署动作，改完需容器重建才生效，依据是 §12 的「进程存活期间不重读配置文件」）；② 把这些 Agent 的模型业务配置改为 `gpt-4.1`。
+
+#### 14.5 12:51:53 主机重启后的部署现况（本批实测）
+
+- 主机 `uptime -s`＝2026-12-18 12:51:53（本机重启过一次），宿主 `/tmp` 随之清空。
+- 停止：`docker ps -a` 里六个 `hermes-oc-*` 容器全部 `Exited (255)`（opencode／opencode-agent-2／api／worker／postgres／redis），18801 端口无服务。按硬约束「现役六容器重启＝不擅自执行」，本批只登记不启动。
+- 丢失：部署用环境变量文件 `/tmp/hermes-oc/.env`（0600，含 `OPENCODE_MODEL=hermes/gpt-4.1` 与两条 Agent 密钥空占位）与全部探针脚手架 `/tmp/oc-verify/`（假模型程序、探针脚本、结果件）都不在盘上。容器标签 `com.docker.compose.project.working_dir`＝`/home/extra/hermes_agent_platform`，仓内 `.env` 只有 3 个键、不含 `OPENCODE_MODEL`。
+- 存活：配置卷 `hermes-oc_opencode_config` 内的 `opencode.json` 仍是 §13.1 回写的生产件（`sha256` 前 16 位 `988f62fe3d91619a`、`api`＝`https://api.openai.com/v1`）；可复原的环境变量备份两枚＝`~/backups/hermes-oc-env.20261218-120427.before-landing`（`8f37a3ed850118f9`）与 `~/backups/hermes-oc-env.20261218-123435.before-keyrevert`（`b3b74ab59127cde3`，即密钥已恢复空值那份）。
+- 对 §13.1 一处待办的改判：「卷内是生产端点、现役进程仍持假端点」的并存态已随进程消失而不复存在，改为「待重建后复测读取」。真实厂商端到端与非空差异仍阻塞（未投递 Token）。
+- 建议（待点名）：先把部署环境变量从 `/tmp` 挪到持久目录（仓内未跟踪的 `.env`，或 `~/deploy/hermes-oc/`）再重建，否则每次主机重启都要重造该文件；移动与重建都请 Owner 点名。
+
+#### 14.6 本批申报：一处凭据出现在输出里
+
+- 取 `docker inspect` 证据时我未过滤 `OPENCODE_PASSWORD`，其 32 位明文进入本轮会话输出（这是 OpenCode 服务的基础认证口令，不是厂商 Token）。按「出现在输出里就算暴露」的口径登记，建议轮换；轮换要同时改环境变量并重建 api／worker 容器，属重启口径，等 Owner 点名后再动。
+
+#### 14.7 本批未执行（NOT EXECUTED）
+
+- 仓内单元测试与回归门禁：未跑。依据 `~/ai-rules/01-role-and-authority.md` §五.4 第 6 条，测试执行需 Owner 逐次授权，本批未点名。因此 §14.2 提到的 `tests/test_opencode.py` 新增用例（含 turn 超时链四条）状态是「已写入、未执行」，不得记为通过。
+- 现役库 Agent 模型取值查询：未做，原因见 §14.4／§14.5。
+- 配置卷写入、容器重建、口令轮换、任何写入版本库的动作：均未执行。
+
+### 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）
+
+**代码／配置侧（落盘已完成）**
+
+- `app/opencode.py:46` `_model_reference(business_model)` 一条规则：服务商＝`OPENCODE_MODEL` 的斜杠前缀，前缀缺失回落 `OPENCODE_PROVIDER`（默认 `hermes`）；模型名＝**业务配置优先**，业务为空才取 `OPENCODE_MODEL` 的模型段，两处都空报错并点名两个来源。13:0x 把优先级由「配置优先」翻转为「业务优先」，依据是当轮实测现役库 10 个 Agent 的 `model` 全为 `gpt-4o-mini`（`hermes-oc-postgres-1` 内 `select a.id,a.name,a.model from agents a` 只读），配置优先会把它们统一盖成 `gpt-4.1`，与业主「不擅自改变现有业务选择」冲突——这也把 §14.4／§14.7 里「未验证：现役库各 Agent 的 `model` 实际取值」补为已验证（该读数取自 12:51 重启前的 postgres）。
+- `app/config.py`：`DEFAULT_OPENCODE_PROVIDER = "hermes"` 与 `_normalize_opencode_selection` 保证 compose 传空值时不被空串盖掉代码默认。
+- `docker-compose.yml:150`、`deploy/docker-compose.agent2.example.yml:23` 删除 `OPENCODE_CONFIG_CONTENT` 注入（业主二.4「避免重复配置」）。删除依据两条：§12 已实测 1.19.6 不读该变量；且本批实测两运行时 `/config` 的 `openai.api`＝`https://api.openai.com/v1`，与该注入值、OpenCode 内置默认三者相同，所以无论该变量是否被读，删除都不产生行为差。渲染件里四个服务 `CONFIG_CONTENT` 0 命中，`README.md:106` 已改写为「生效通道只有配置卷」。
+- `.env.example` 注释与 `README.md` 改为业务优先口径，示例值 `OPENCODE_MODEL=`（留空），服务商单点 `OPENCODE_PROVIDER=hermes`；`deploy/opencode.provider.example.json` 为投递模板（已声明 `gpt-4.1` 与 `gpt-4o-mini`）。
+- 静态检查：`ruff check app/config.py app/opencode.py app/execution.py` 报 2 条（`app/execution.py:1:1` I001、`app/opencode.py:34:13` UP012）。用 `git show HEAD:<file> | ruff check --stdin-filename <file> -` 逐文件复测基线＝HEAD 同样各 1 条同名同规（UP012 行号 22→34 只因上方插入行），**本批 0 新增**，`app/config.py` 干净。基线条目按「不顺手修」登记未动。
+- 固定模型串清查：`app/opencode.py`、`app/execution.py` 对 `gpt-4` 0 命中；`app/config.py:40` 的 `gpt-4o-mini` 是平台侧 `AVAILABLE_MODELS` 目录默认，不属 OpenCode 解析链。
+
+**12:51:53 重启后的栈恢复（对 §14.5 的处置）**
+
+- 先取证后动手：`docker inspect` 七个 `hermes-oc-*` 容器 → `~/.hermes-oc/pre-reboot-containers.json`（92836 字节），即使容器被移除也能复原。
+- 环境变量反推：`~/.hermes-oc/recover_deploy_env.py` 由快照生成 `~/.hermes-oc/deploy.env`（0600，48 键），再复制为 `/tmp/hermes-oc/.env` 以兼容既有命令。全程只打印键名／来源／长度，无任何明文；`POSTGRES_PASSWORD` 与 `DATABASE_URL` 内嵌口令一致性判为 `True`。两条反向映射：运行时容器内的 `OPENAI_API_KEY` 对应部署侧 `OPENCODE_AGENT_DEFAULT_API_KEY`／`OPENCODE_AGENT_2_API_KEY`，`OPENCODE_SERVER_PASSWORD` 对应 `OPENCODE_PASSWORD`——这两个容器侧变量一律不导出为同名部署键，否则会把运行时占位密钥推给 api／worker。`HERMES_UID/GID` 取 `Config.User`＝`10001:10001`。
+- 工作区宿主目录：`/tmp/hermes-oc/workspaces` 随重启丢失，改指 `/home/extra/hermes-oc-workspaces`（0777；宿主属主 uid 1000，容器以 10001 写入）。
+- `override.yml` 判定为可弃：base＋`deploy/docker-compose.agent2.example.yml` 渲染结果与重启前容器逐项对齐（api／worker 三网络 `hermes-oc_default,hermes-oc_opencode_agent_default,hermes-oc_opencode_agent_2`、`127.0.0.1:18801/15434/6380`、卷与 `Config.User`），故本批起不再传 `-f /tmp/hermes-oc/override.yml`。
+- 镜像重建要加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`：`Dockerfile:8` 默认 `pypi.org` 在本机直连失败（`files.pythonhosted.org` 读超时 15 s，四次重试后 `pip install .` 退出 1），换镜像源后两个镜像 Built。
+- 起栈后实测：六容器 Up、`http://127.0.0.1:18801/health` 200、api 容器内按名访问两运行时 `/global/health` 均 401（认证挑战＝网络与 HTTP 通，非 §13 那种 DNS 失败）、`hermes-oc-migrate-1` 退出码 0。
+- 配置漂移对账（不打印值）：api／worker 相对重启前仅新增 `OPENCODE_PROVIDER`，其余键 0 缺失、0 值变化；两运行时容器 0 新增、0 缺失、0 值变化 ⇒ 管理员 Key 与 OpenCode 口令与重启前同值，未换未泄露。
+
+**验收逐条**
+
+| 业主验收条 | 判定 | 读数 |
+|---|---|---|
+| Provider 正确命中 `hermes` | PASS | api／worker 内执行解析，四场景 `providerID` 全为 `hermes`；两运行时 `GET /config` 启用视图 provider 键＝`["hermes","openai"]` |
+| Model 用实际配置值而非代码固定值 | PASS | 业务 `gpt-4o-mini` → `hermes/gpt-4o-mini`；业务 `None` → `hermes/gpt-4.1`（取配置模型段）；`gpt-4o-mini#thinking` → `variant=thinking` 保留 |
+| API、Worker 解析结果一致 | PASS | 同一脚本在 `hermes-oc-api-1` 与 `hermes-oc-worker-1` 内跑，四场景输出逐字符相同；渲染件两服务 `OPENCODE_MODEL=hermes/gpt-4.1`、`OPENCODE_PROVIDER=hermes` |
+| 自定义端点鉴权成功 | BLOCKED | 卷内 `api` 是真端点，但两运行时容器 `OPENAI_API_KEY` 长度实测 33（占位值），本机无该形态真实 Token |
+| 两个 Agent 均完成真实模型调用 | BLOCKED | 两道前置：① §14.4 N-4 未解——卷内 `hermes.models` 只有 `gpt-4.1`，而业务模型全是 `gpt-4o-mini`，本批实测两运行时 `hermes_models=['gpt-4.1']` ⇒ 确定性 `Model unavailable`；② 写卷后需重建运行时才生效 |
+| 后续切换 Model 不改业务代码 | PASS | 改 Agent 的 `model` 业务配置或 `OPENCODE_MODEL`／`OPENCODE_PROVIDER` 即可，OpenCode 解析链内无模型常量 |
+
+**窄屏修复（业主另批授权，与本项独立推进）**
+
+- 三处改动：`web/index.html` 加控件复位（`box-sizing:border-box`、`min-width:0`、`max-width:100%`）；`web/src/main.jsx:527` 证据表由 `max-content 1fr` 改 `minmax(96px, 45%) minmax(0, 1fr)`；四处 `display:"flex"` 加 `flexWrap:"wrap"`。
+- 第一次尝试 `minmax(88px, max-content)` 已作废：同页实测 360／390 档值列被压到 0 px（`dlTemplate=262px 0px`／`292px 0px`），比原状 28 px 更差。
+- 复测环境：临时 vite（`VITE_API_URL=http://127.0.0.1:18801`，5173）＋一次性本机密钥桥（127.0.0.1:18877，锁定来源、送达一次即退出），页面取到的是真实 `workspace_evidence` 12 行数据。
+- 六档读数（改 `documentElement` 宽度模拟）：320／360／390／480／768／1024 档值列最小宽＝106／128／145／194／353／489 px，越界元素 0，`dd` 无裁切（`scrollWidth−clientWidth=0`）。
+- 真视口交叉验证：360／390 隐藏 iframe 内 `documentElement.scrollWidth` 与 `innerWidth` 相等（360／390），无横向溢出。
+- 反证（尺子能红）：同页同宽把该 `dl` 的 `gridTemplateColumns` 改回 `max-content 1fr`，值列最小宽立刻回到 28 px，与修复前读数一致。
+- 控制台 error／warn 0 条；`npm --prefix web run build` 通过（`dist/assets/index-*.js` 157.15 kB／gzip 51.13 kB）。截图仍不可用（`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`）⇒ 视觉复核仍 BLOCKED。方法申报：六档是文档宽度约束而非真设备视口，本页无 `@media` 规则、宽度只通过 body 盒影响布局，故与真视口等价，并已用上一条 iframe 交叉验证。
+- 收尾：vite 与密钥桥均已关闭（5173／18877 监听 0 命中，桥日志 `closed after one delivery`），本轮 Browser 页已关闭，`docker ps -a` 按 `^oc-` 前缀 0 命中。
+
+**边界复测与未执行**
+
+- 租户数据未改：`agents` 表只 `SELECT`；未写库、未重建库（数据卷沿用）。管理员 Key 未换未泄露（见上「配置漂移对账」）。Git 写入 0 次；`git status --porcelain`＝16 个 `M` ＋ 2 个未跟踪（`demo/`、`deploy/opencode.provider.example.json`）。本批所有凭据读数只有键名／来源／长度。
+- NOT EXECUTED：仓内 pytest 与回归门禁（需业主逐次点名，`tests/test_opencode.py` 那批用例状态仍是「已写入、未执行」）；配置卷写入；两个 OpenCode 运行时重建；§14.6 那枚 `OPENCODE_PASSWORD` 的轮换；真实厂商 Token 投递。
+- 待点名（验收第 4／5 条的唯一路径，四步一起或分次点名）：① 把 `deploy/opencode.provider.example.json` 投到 `hermes-oc_opencode_config` 与 `hermes-oc_opencode_agent_2_config` 两卷（改前件 sha256 前 16 位 `988f62fe3d91619a`，写前先落仓外 0444 副本）；② 在部署环境注入真实 Token 到 `OPENCODE_AGENT_DEFAULT_API_KEY`／`OPENCODE_AGENT_2_API_KEY`；③ 重建两运行时；④ 之后才取「真实端点鉴权成功」与「两个 Agent 真实模型调用」的读数。假端点窗口的读数按既有口径不得记为真实模型验收。
+
+**补充实测（13:3x）：真实模型调用现在有三道前置，不止两条**
+
+- 现役进程读取已生效（补 §14.5 的「待重建后复测读取」）：重启后两运行时 `GET /config` 的 `hermes.api`＝`https://api.openai.com/v1`，即 §13.1 回写的生产件已由新进程装载，并存态消除。
+- 出网阻塞（本批新发现，实测）：运行时容器内 `getent ahostsv4 api.openai.com` 返回 **31.13.95.17**（Facebook 段，本机 DNS 被污染的形态），容器内既无 `curl` 也无任何代理变量，`wget --timeout=12 https://api.openai.com/v1/models` 超时；宿主侧同址直连 `curl` 返回 000（6.2 s），走本机 7897 代理返回 401（1.32 s）＝端点本身可达、只差 Token。
+- 代理不可复用（实测）：`ss -ltn` 显示 Verge 只监听 `127.0.0.1:7897`；从容器按 `https_proxy=http://172.24.0.1:7897` 试连仍超时。所以「给运行时加 `HTTPS_PROXY`」要先把代理监听从回环放开到宿主网关（或另建转发），该动作属宿主网络变更，本批未做、待点名。
+- 因此验收第 4／5 条的完整前置是三条：① 卷内 `hermes.models` 补业务模型（N-4）；② 真实厂商 Token；③ 运行时出网通道（DNS 污染或代理暴露）。三条齐备前，任何「鉴权成功」的读数都取不到。
+- 探针副作用申报：为取「平台算出的引用直接拨运行时」的读数，在两个运行时各建过一个会话（`provider-model-check`，租户号用探针专用串），写入的是运行时会话卷，未触碰租户库；该轮 `POST /session/{id}/message` 在客户端 45 s 超时，即上一条出网阻塞的直接后果，未产生任何模型输出。
+
+#### 14.8 对本节 §14.5 的更正与并发碰撞申报（同轮 13:2x 实测）
+
+- 更正：§14.5 写「本批只登记不启动、栈停机」是 13:0x 的读数。13:17 另一执行者已用 `~/.hermes-oc/deploy.env` 恢复整栈，现役六容器 `Up`、`http://127.0.0.1:18801/health` 返回 200。本节 §14.5 的停机描述射程止于 13:0x。
+- 我这一步的实际作用（如实记账）：我 13:2x 跑 `docker compose --env-file <我的 env> config --quiet`（退出码 0）与 `up -d`，`up` 在 `migrate` 服务构建处中止（`pip install --no-cache-dir --index-url "$PIP_INDEX_URL" .` 退出码 1），**没有改动任何容器**——`hermes-oc-opencode-1`／`api-1` 的 `State.StartedAt` 仍是 13:17:18／13:17:25；但它重建了 `hermes-oc-api:latest` 与 `hermes-oc-worker:latest` 两枚镜像（构建时间 13:2x），运行中容器仍指向上一次构建的镜像层。从零执行 `up` 会被 `migrate` 构建失败整体中止，这条单独记为部署缺口。
+- 重复配置件已清理：我另建的 `~/deploy/hermes-oc/.env`（sha256 前 16 位 `f2a0c942c795e2af`）与本目录 `workspaces` 已删除，部署环境变量唯一落点恢复为 `~/.hermes-oc/deploy.env`（0600，1698 字节，13:06）。同一份配置不留两个家。
+- 新读到的残留（本批实测，未改）：`~/.hermes-oc/deploy.env` 里 `OPENCODE_AGENT_DEFAULT_API_KEY` 与 `OPENCODE_AGENT_2_API_KEY` 各 33 位、前缀 `fake-vali`，即 §13.1 验证期的假密钥；`docker inspect` 显示两个 OpenCode 容器内 `OPENAI_API_KEY` 长度 33（同一假值）。来源推断为同目录 `recover_deploy_env.py` 依据 `pre-reboot-containers.json`（13:05 的容器环境快照）复原，把验证期取值当生产值带回——与 Owner「密钥恢复空值」的指令相反。归因标注：该推断未逐行读脚本证实。
+- 与 §15 说法不一致的一处待复核：我 13:2x 读到的 `docker-compose.yml`（文件修改时间 12:33）第 151 行仍在注入 `OPENCODE_CONFIG_CONTENT`，而 §15 记的是「死注入已删」；现役两个 OpenCode 容器环境里该键长度 75 也说明它仍在生效注入。两种读法（工作树未删／删后未重建）都需该执行者确认后收敛，本节不代为改判。
+- 待点名两项：① 清空两枚假密钥并重建 opencode／opencode-agent-2／api／worker；② `OPENCODE_PASSWORD` 轮换（§14.6）。
+
+#### 14.9 业主 12-18 13:3x 裁定（登记为处置终态，非待办）
+
+- 「假密钥清理」与「`OPENCODE_PASSWORD` 轮换」两项均判**不动**：`~/.hermes-oc/deploy.env` 保留两枚 33 位假值、现役六容器保持 13:17 那一代不重建、口令不轮换。§14.8 待点名两项据此关闭，现役形态记为「业主知情后选定」，后续不得再当作疏漏重复提出。
+- 由此固定的两条现况：真实厂商端到端仍阻塞（既无真实 Token，卷内 provider 也未声明 `gpt-4o-mini`，即 N-4 未修）；`OPENCODE_PASSWORD` 的暴露状态保持未处置。
+
+### 16. N-4 写卷方案审查与只读裁定（12-18 13:3x～13:4x，业主五口裁定）
+
+**业主裁定（登记为终态）**
+
+1. `gpt-4o-mini` 模型声明方案通过，差异审查 PASS：保留现有 `gpt-4.1`，只增加 `gpt-4o-mini`，其他配置全部不动。
+2. 本轮只读——不写生产卷、不重建容器；配置待后续正常重启时生效，不为此单独重建 `opencode` 与 `opencode-agent-2`。
+3. 任意模型名缺少校验属独立问题，本轮不扩范围：不改 `app/schemas.py`、不追加代码修复（故本档不把它立成整改待办）。
+4. 拟落件 `/tmp/oc-verify/proposed_opencode.json` 保留作方案证据，不覆盖现卷。
+5. 报告须区分「方案通过／实施未执行／运行时未验证」三档。
+
+**方案内容（已批，未实施）**
+
+- 改动＝在 `provider.hermes.models` 下新增 `gpt-4o-mini`（`name` 同名、`limit` 上下文 128000／输出 16384），`$schema`／`name`／`npm`／`env`／`api`／`gpt-4.1` 块全部原样。
+- 依据（当轮只读实测）：现役库 `select model, model_provider, count(*) from agents` ＝ 13 行全部 `gpt-4o-mini|platform`；`OPENCODE_MODEL=hermes/gpt-4.1` 为业务为空时的回落段故保留；`text-embedding-3-small` 不经 OpenCode 通道，不需要声明。
+- 证据件：现卷 442 字节 sha256 `e8325377f13c687be99b042ce9bee763249ef98f4e689d2bcee098d2439dc927`；拟落件 603 字节 sha256 `8695a05b480c87a8132b262135632a609c72f25190322ea1da2f4b9e4b77e1c5`，JSON 解析通过。 拟落件持久副本＝`~/.hermes-oc/opencode.json.proposed-20261218`（0444，603 字节，与 `/tmp/oc-verify/proposed_opencode.json` 同哈希；业主 13:4x 点名另存，因 `/tmp` 重启必丢）。写卷时用这份持久件，不用 `/tmp` 那份。
+- 与仓内模板 `deploy/opencode.provider.example.json` 的模型集合一致，唯一差别＝拟落件保留现卷已有的 `"$schema"`（模板无）。模板文件本身未改。
+- 更正 §15 与 §14.4 引用的现卷哈希 `988f62fe3d91619a`：那是 13:0x 时点值，现卷文件写入时间 13:17（另一执行者回写生产件那一步），§15 的「卷内只声明 `gpt-4.1`」结论不受影响。
+
+**状态三档**
+
+| 档位 | 内容 |
+|---|---|
+| 方案通过 | 上述改动内容与范围（业主裁定第 1 项） |
+| 实施未执行 | 写 `hermes-oc_opencode_config` 卷、写 `hermes-oc_opencode_agent_2_config` 卷、重建任何容器、改 `deploy/` 模板 —— 全部 0 次 |
+| 运行时未验证 | 两运行时 `GET /config` 的 `hermes.models` 仍只含 `gpt-4.1`；`hermes/gpt-4o-mini` 能否被接受、错误串是否变为鉴权类，均未取读数，不得记为通过 |
+
+**生效路径（待后续正常重启，不需单独重建）**：下次重启前先写卷（写前按既有口径落仓外 0444 改前副本），新进程装载后才有读数；仅写卷不重启＝不生效，依据 §12 的「进程存活期间不重读配置文件」。
+
+**对 §14.8 待复核条的收敛（本批实测）**：`OPENCODE_CONFIG_CONTENT` 的两条相反读数都成立，属不同对象——工作树 `docker-compose.yml:150` 与 `deploy/docker-compose.agent2.example.yml:23` 现均为说明注释（0 注入行），`docker compose --env-file ~/.hermes-oc/deploy.env config` 命中 0；而 `hermes-oc-opencode-1`／`-agent-2-1`（`Created`＝`2026-12-18T05:17:18Z`＝本地 13:17:18）容器内该键长度 75。即现役那一代是按仍含注入的 compose 状态创建的（该文件当前修改时间 13:22:23 晚于容器创建时刻，故 13:17 时的正文无法由修改时间断定）。行为无差：1.19.6 不读该变量，且注入值＝内置默认＝运行时读数（§15）。
+
+**边界**：本批 Git 写入 0 次；未写卷、未重启、未改代码；凭据读数只有键名／长度。
+
+### 17. 阶段B 方案件落档（12-18 13:5x～14:0x，本轮只读＋建档，未实施）
+
+- 需求唯一源＝`docs/phase-b-plan.md`（v1 待批）。本台账只留本指针，不复制其需求正文、边界与验收条（该件 §4 验收第 7 条要求唯一源）。
+- 本轮实测更正：原需求表「当前平台实现状态」列有 **4 格与仓内不符**（B-01 示例件已存在、B-04 远端仓库已建且可达、B-08 测试目录与 CI 工作流均已存在、B-06 结论成立）。关键一条：`.github/workflows/ci.yml` 只存在于**未推送**的 `18c1e70`（`git branch -r --contains 18c1e70` 空输出），远端任何分支无 `.github/` ⇒ **Actions 从未运行过一次**，「CI 全绿」目前 0 条读数。
+- 决定性结论（B-02／B-03 不需改代码）：任务按 `app/execution.py:115` 的 `config_snapshot["opencode_base_url"]` 选运行时，现役两 Agent 已分别指 `http://opencode:4096` 与 `http://opencode-agent-2:4096`，`OPENCODE_RUNTIME_HOSTS` 已放行两主机，而 `model_provider` 在 OpenCode 解析链零命中 ⇒ 两家厂商的差异只落「各自配置卷的 `hermes.api` ＋各自容器 `OPENAI_API_KEY`」，服务商标识仍统一 `hermes`。
+- 三条边界缺口本轮量到并登记：compose 工作区默认值 `./workspaces` 落仓内（与阶段B 边界第 6 条相抵）；`app/config.py:35` CORS 默认只放行本机 5173；`web/src/main.jsx:4` 的 `VITE_API_URL` 是构建期内联值。
+- 未执行：B-01～B-08 任何代码／配置改动、写卷、重启、推送、测试编写与执行。Git 写入 0 次。
+
+### 18. N-3 冷启动有限重试实施与修复后门禁读数（12-18 13:5x～14:0x，业主指令第 1、3 项）
+
+**授权与射程**：业主 12-18 指令「进入 N-3／N-4 缺陷修复……3. 修复后再执行新增用例和相关门禁」。N-4 按 §16 终态＝方案已批、本轮不写卷不重建 ⇒ 本批只实施 N-3（冷启动有限重试），N-4 代码侧 0 改动；真实厂商端到端仍单独保留。
+
+**18.1 改动清单（4 件，均只落工作树；Git 写入 0 次）**
+
+| 件 | 行位（当轮实测） | 内容 |
+|---|---|---|
+| `app/config.py` | 27–28 | 新增 `opencode_cold_start_retries`（默认 2，允许 0～5）、`opencode_cold_start_retry_seconds`（默认 8，允许 1～30） |
+| `app/opencode.py` | 13／30–36／301／515–546 | 标记串 `COLD_START_MARKER`＝`model unavailable`；`OpenCodeModelFailure` 带 `turn_started` 属性；`session.next.step.failed` 改抛该异常并以 `bool(assistant_ids)` 定 `turn_started`；单次提交改为有界重试环 |
+| `docker-compose.yml` | 63–64（api）／117–118（worker） | 两个新键透传，默认值与代码一致 |
+| `.env.example` | 31–35 | 两键＋注释，写明与 `TASK_RETRY_LIMIT` 是两层、仍受 `OPENCODE_TURN_TIMEOUT_SECONDS` 墙钟约束 |
+
+**18.2 重试判据（三条同时成立才重发，任一不满足原样抛出）**
+
+1. 错误正文含 `model unavailable`（大小写不敏感）。
+2. `turn_started` 为假＝本轮没有产生任何已登记会话消息的增量。依据 §14.3 的现场事件流：`session.next.step.failed` 在 T+1.0 s 出现、此前无文本增量，且平台侧没有 `session.next.step.started` 处理器 ⇒ 抛错时 `assistant_ids` 为空。重发沿用同一消息 `id`，假服务商返回 200 且 `promotedSeq` 递增，故 A-4 的 `?messageID=` 归因不受影响。
+3. 剩余墙钟 > 待重试次数 ×（间隔＋1）秒（`app/opencode.py:529-537`），预算不够时直接按原错上报，不留「重试到超时」。
+
+次数上限＝`opencode_cold_start_retries`，含首轮共 3 次提交。它与 Celery 层的整任务重投（`app/config.py:40`、`app/worker.py:38`）是两层：本层只重发同一轮提示词，不重跑整个任务，两者互不替代。
+
+**18.3 反证读数（本机假服务商 `127.0.0.1:18961-18964`，13:58 重跑；脚手架在 `/tmp/oc-probe2/`，非仓内件）**
+
+| 场景 | 重试次数设值 | 实际提交 | 读数 |
+|---|---|---|---|
+| 首轮失败、次轮成功 | 2 | 2 | `ok`，`output=OK`，T+1.0 s —— 修复按预期生效 |
+| 每轮都 `Model unavailable` | 0 | 1 | 抛 `OpenCodeModelFailure: Model unavailable: hermes/gpt-4.1` —— 关断开关即回到改前行为，构成红色对照 |
+| 每轮都 `Model unavailable` | 2 | 3 | 同一错误照抛，T+2.0 s —— 有界，未无限重试 |
+| 服务商拨号 `HTTP 401` | 2 | 1 | 抛原错、0 次重发 —— 非冷启动错误不重试 |
+
+**18.4 修复后的测试与门禁读数**
+
+| 检查 | 命令 | 结果 |
+|---|---|---|
+| 编译 | `.venv/bin/python -m py_compile app/opencode.py app/config.py` | PASS（退出码 0） |
+| Compose 渲染 | `docker compose --env-file ~/.hermes-oc/deploy.env config --quiet` | PASS（退出码 0），新键渲染 4 处 |
+| 测试全量 | `.venv/bin/python -m pytest tests -q` | **92 过／2 红**（2.50 s） |
+| 静态检查 | `/snap/bin/ruff check app/opencode.py app/config.py` | 1 条 UP012 位于 `app/opencode.py:44`；`HEAD` 版第 22 行同串 ⇒ 既有已提交代码，非本批引入。仓库虚拟环境内未装 ruff，本条只用系统侧 ruff 0.17.5 取读数 |
+| 类型检查 | — | NOT EXECUTED：虚拟环境无 mypy／pyright，`pyproject.toml` 也未声明该依赖 |
+| 门禁脚本 | — | 仓内无 Makefile，`scripts/` 只有 `setup_env.py`、`evaluate_routing.py`，无其它可执行门禁件 |
+
+**18.5 两条红的归因（本批改测试代码 0 处）**
+
+| 用例 | 现象 | 归因 |
+|---|---|---|
+| `tests/test_opencode.py:431`<br>`test_opencode_completion_rejects_assistant_message_for_another_prompt` | 期望错误串 `ended before`，实际在模型标识解析处早退抛 `OpenCode model identifier is empty: …`（`app/opencode.py:56-75`，抛点在 73） | 该早退逻辑在 `HEAD:app/opencode.py` 中 0 命中，属 12:33 那批外部改动（§14 复核对象，§15 记为「业务配置优先」）引入。以 `OPENCODE_COLD_START_RETRIES=0` 单跑该两例仍红 ⇒ 与本批重试环无关。连带后果：全仓 `ended before` 仅剩这一处断言，「拒收属于别的提示词的助手消息」这条 A-4 相关路径当前无通过用例覆盖 |
+| `tests/test_opencode.py:508`<br>`test_compose_protects_each_opencode_server_with_server_password_env` | `KeyError: 'OPENCODE_CONFIG_CONTENT'` | §16 已收敛：`docker-compose.yml:154` 与 `deploy/docker-compose.agent2.example.yml:23` 现为说明注释、注入行 0 条，而该用例仍断言键存在 ⇒ 同一批改动的断言未同步，非本批引入 |
+
+两条同属「未提交代码与工作树测试不同步」，修正动作是改测试断言；按业主口径（测试代码的新建与修改需逐次点名授权）本批不动，登记待点名。
+
+**18.6 生效边界（不得写成现役已修）**
+
+- 改动仅在工作树。现役 `hermes-oc-api-1`／`hermes-oc-worker-1` 仍是 13:17 那代镜像，未含本批代码 ⇒ **N-3 对现役服务未生效**，需下一次计划内容器重建才生效；本批重启 0 次、写卷 0 次（遵 §14.9、§16）。
+- 假服务商读数只证「重试环按判据工作」，不证真实厂商行为；真实端到端仍 BLOCKED（未投递 Token）。
+- 对 §14.4 的 N-4（默认模型 `gpt-4o-mini` 未在配置卷声明）本批既不修复也不掩盖：那种确定性缺声明会多耗约 2×（8＋1）＝18 s 后仍抛原错。
+
+**18.7 未执行清单**：写卷、重建镜像、重启容器、修改测试代码、修改 `app/models.py` 默认模型、真实厂商调用、Git 写入 —— 全部 0 次。
+
+**18.8 两条红的处置（业主 14:0x 点名「授权我修两条断言」，本批改测试代码 2 处）**
+
+| 用例 | 改法 | 当轮行位 |
+|---|---|---|
+| `test_opencode_completion_rejects_assistant_message_for_another_prompt` | 补一行 `monkeypatch.setattr(settings, "opencode_model", "openai/gpt-4.1")`，与本文件其余 11 处同款式（238／285／312／337／358／388／410／558／594／622／645）一致，使流程能走到事件流而不是在模型标识处早退 | `tests/test_opencode.py:435`（该用例断言在 441） |
+| `test_compose_protects_each_opencode_server_with_server_password_env` | 删去对 `OPENCODE_CONFIG_CONTENT` 的解析断言，改为反向断言该键不在服务商容器环境里，并注释「1.19.6 不读该变量，端点由配置卷决定」（§16 收敛结论入码，防止死注入悄悄回流） | `tests/test_opencode.py:509-510` |
+
+- 改后全量：`.venv/bin/python -m pytest tests -q` → **94 过／0 红**（2.54 s）。
+- 反证两格（均在 `/tmp/redctl/` 副本内做，仓内件 0 改动）：把注入键加回容器环境 → 该 compose 用例红（`assert 'OPENCODE_CONFIG_CONTENT' not in {...}`）；删掉 `assistant_parent_id_override = "msg_unrelated"` → 拒收用例红（`tests/test_opencode.py:440: Failed`）⇒ 两条断言都能变红，非恒真尺。
+- 连带效果：「助手消息属于别的提示词 ⇒ 拒收并按流中断上报」这条 A-4 相关路径重新落到通过用例上（此前全仓该断言唯一且恒不可达）。
+- 边界重申：改的是断言，不改被测行为码；`HEAD:tests/test_opencode.py` 未动，Git 写入仍 0 次；§18.6「现役镜像未含本批修复」不受本小节影响。
+### 19. N-4 写卷落地与 N-3／N-4 合并重建的核对件（12-18 14:3x，业主三项指令）
+
+**19.1 射程**：业主 12-18 指令三项＝① 修复 N-4（统一 Agent 默认模型与生产模型卷声明）；② N-3／N-4 合并进下一次计划内镜像重建，不单独重复重建；③ 重建后核对 API、Worker 实际加载的代码版本与配置。本轮执行 ①（写两卷）＋③ 的改前基线与核对件；② 的重建动作 0 次——容器重启仍按 §14.9 待业主点名时刻。
+
+**19.2 N-4 写卷读数**
+
+| 项 | 改前（14:34 实测） | 改后 |
+|---|---|---|
+| `hermes-oc_opencode_config` 内 `opencode.json` | 442 字节，sha256 前 16 位 `e8325377f13c687b`，`models` 只 `gpt-4.1` | 603 字节，sha256 前 16 位 `8695a05b480c87a8`，`models`＝`gpt-4.1`＋`gpt-4o-mini` |
+| `hermes-oc_opencode_agent_2_config` 内 `opencode.json` | 与上一格同字节数同哈希 | 与上一格同哈希 |
+| 逐键差异 | — | `$schema`／`provider.hermes.name`／`npm`／`env`／`api` 全同，`gpt-4.1` 块原样不动，唯一变化＝新增 `gpt-4o-mini` ⇒ 与 §16 已批方案逐字一致 |
+| 写前副本 | 两枚 0444：`~/backups/opencode-config.20261218-143441.hermes-oc_opencode_config.before-n4`、`…hermes-oc_opencode_agent_2_config.before-n4`（各 442 字节） | — |
+| 写后属主权限 | — | 卷内 `opencode.json` 644 root:root（与改前一致） |
+| 用的源件 | `~/.hermes-oc/opencode.json.proposed-20261218`（0444，603 字节，哈希回撞一致）——即 §16 指定的持久件，非 `/tmp` 那份 | — |
+
+**19.3 一致性对账（N-4 的「统一」判据）**：库内 `select model, model_provider, count(*) from agents group by 1,2` ＝ 13 行全部 `gpt-4o-mini|platform`；部署环境 `~/.hermes-oc/deploy.env` 的回落段＝`OPENCODE_MODEL=hermes/gpt-4.1`、`OPENCODE_PROVIDER=hermes`。两枚标识现均已在两卷声明 ⇒ 此前 §14.4 的确定性 `Model unavailable: hermes/gpt-4o-mini` 不再有触发条件（业务配置优先链：`app/execution.py:93` → `app/opencode.py:56-75`）。
+
+**19.4 一次性容器校验（只证新件被接受，不等于部署完成）**：把配置卷复制成 `/tmp/oc-n4-cfg` 后用 `ghcr.io/anomalyco/opencode:1.19.6` 起一次性进程读 `/config` → `provider.hermes.models=['gpt-4.1','gpt-4o-mini']`、`api=https://api.openai.com/v1`、`npm=@ai-sdk/openai-compatible`、`env=['OPENAI_API_KEY']`。探针容器已删；副本内容已清空，空目录 `/tmp/oc-n4-cfg` 属 root、本机无免密 root 删不掉（0 字节，重启即失）。
+
+**19.5 现役读数（只读，未重启）**：`hermes-oc-opencode-1` 与 `hermes-oc-opencode-agent-2-1` 的 `GET /config` 仍 `hermes_models=['gpt-4.1']` ⇒ 写卷对现役进程 0 影响，装载点在进程启动（§12 结论沿用）。
+
+**19.6 改前代码版本基线（N-3 仍未生效的证据）**
+
+| 对象 | `app/opencode.py` sha256 前 16 | 冷启动键 |
+|---|---|---|
+| 宿主工作树 | `334cffe71ccfd204` | 源码命中、compose 已透传 |
+| `hermes-oc-api-1` 内 `/app/app/opencode.py` | `2e4612c656c8cafd` | 源码 0 命中；环境无 `OPENCODE_COLD_START_RETRIES` |
+| `hermes-oc-worker-1` 内同路径 | `2e4612c656c8cafd` | 同上 |
+
+现役两容器创建时刻 `2026-12-18T05:17:18Z`＝本地 13:17:18。工作树另两枚基线：`app/config.py` `df29f891c615a848`、`docker-compose.yml` `42ab589be56a45a7`。
+
+**19.7 下一次计划内重建后的核对件（逐项只读，绿色判据写在右侧）**
+
+| # | 取数方式 | 通过判据 |
+|---|---|---|
+| 1 | `docker exec hermes-oc-api-1 python -c "import hashlib,app.opencode as m;print(hashlib.sha256(open(m.__file__,'rb').read()).hexdigest()[:16])"`，worker 同 | 两容器读数一致，且＝重建所用工作树的 `app/opencode.py` 哈希（本轮基线 `334cffe71ccfd204`；若期间又有改动，取当时宿主值并记录） |
+| 2 | `docker exec hermes-oc-api-1 python -c "from app.config import settings as s;print(s.opencode_cold_start_retries, s.opencode_cold_start_retry_seconds)"` | `2 8`（或与 `deploy.env` 显式值一致） |
+| 3 | `docker exec hermes-oc-api-1 printenv OPENCODE_COLD_START_RETRIES` | 非空 ⇒ compose 透传生效 |
+| 4 | 两运行时 `GET /config`（从 api 容器内取，凭据只在容器内读环境变量） | `provider.hermes.models` 含 `gpt-4o-mini` 且 `api=https://api.openai.com/v1` ⇒ N-4 装载完成 |
+| 5 | 库内模型清单 ∩ 第 4 步模型集合 | 无缺失项 ⇒ N-4「统一」成立，非只改文件 |
+| 6 | 一次真实业务任务（新建目录首轮） | 日志出现 `OpenCode cold start retry …` 或有界抛错；成功不得由假服务商读数代替 |
+
+第 1 条用文件哈希而非版本库号：本批平台代码仍未提交（HEAD `1931a4a`），在镜像里烙一个 Git 号会给出假精确。
+
+**19.8 未执行清单**：镜像重建 0、容器重启 0、`app/models.py` 默认值改动 0（走声明侧统一，遵 §16）、`app/schemas.py` 校验 0（§16 裁定属独立问题不扩范围）、Git 写入 0、真实厂商调用 0（未投递 Token）。
+
+**19.9 术语对齐（遵 14:3x 两层命名裁定＝方案件 §0.3 唯一口径）**：本档 §18 与 §19.7 第 6 行写的「假服务商」＝本机一次性假 OpenCode 进程，按口径读作「运行时层 OpenCode Provider 的假端点」；§18.5 的「服务商拨号 `HTTP 401`」＝运行时层向上游模型 API 的请求。两层都不删除、互不引用；标识值 `hermes` 本轮未改（是否换厂商名仍挂方案件 §9 待裁）。本轮写卷的授权来源＝业主 14:3x 指令第 1 项，不引用该命名裁定充当授权。
+
+### 20. 合并重建执行与重建后六条核对（12-18 14:39～14:52，业主点名「现在就执行这一次合并重建」）
+
+**20.1 授权与射程**：业主 12-18 14:3x 指令第 2 项「合并 N-3、N-4 进入下一次计划内镜像重建，不要单独重复重建」，加请裁回答「现在就执行这一次合并重建」。本轮重建＝该一次授权内的一个事件，内含三次 `docker compose`（容器编排命令）调用；§14.9「栈不重建」的处置终态由这次点名在本轮放行，不延伸到后续。
+
+**20.2 三次调用读数**
+
+| 序 | 命令要点 | 退出码 | 结果 |
+|---|---|---|---|
+| 1 | `-p hermes-oc --env-file ~/.hermes-oc/deploy.env up -d --build`（只带主 `docker-compose.yml`） | 1（失败） | 构建依赖包阶段连 `files.pythonhosted.org` 读超时，日志出现 `incomplete-download`。现役六容器未被替换，服务 0 中断 |
+| 2 | 同项目同环境文件，加 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`，先 `build api worker` 再 `up -d`（仍只带主文件） | 0 | 14:48:02 起 `api`／`worker`／`opencode`／`migrate` 换新镜像运行；`opencode-agent-2` 未被本次调用触动 |
+| 3 | 补 `-f deploy/docker-compose.agent2.example.yml` 后 `up -d` | 0 | 14:48:40 `opencode-agent-2` 重建；14:49:27 `api`／`worker` 再次重建以补挂缺失的网络 |
+
+镜像源取值依据：`docker history hermes-oc-api` 显示上一代现役镜像的构建参数即为清华源；`Dockerfile:8` 已声明 `ARG PIP_INDEX_URL`，本轮未改任何构建件。本机直连 Python 包索引服务必超时属既有事实。
+
+**20.3 我的调用口径失误（申报）**：第 2 次调用只带主 compose 文件，而 `deploy/docker-compose.agent2.example.yml` 给 `api`、`worker` 两个服务额外声明了 `opencode_agent_2` 网络。单文件重建按主文件的网络定义生成容器，于是 `api`／`worker` 丢掉该网络，`hermes-oc-api-1` 内解析主机名 `opencode-agent-2` 返回 `gaierror`（域名解析失败），第 4 条核对首次取数因此报 `Temporary failure in name resolution`。第 3 次调用带齐两份文件后恢复。固定口径：本栈的 compose 调用必须同时带 `-f docker-compose.yml -f deploy/docker-compose.agent2.example.yml`，缺第二份就会削掉第二运行时通路，且该缺口只在跨主机名访问时才暴露。
+
+**20.4 §19.7 六条核对件的逐条读数**（14:49～14:52 实测，取数方式沿用 §19.7 表格，全只读）
+
+| # | 通过判据 | 实测读数 | 结论 |
+|---|---|---|---|
+| 1 | `api`／`worker` 内 `app/opencode.py` 哈希一致且＝重建所用工作树值 | 两容器均 `334cffe71ccfd204`，宿主工作树同值；`app/config.py` 两容器均 `df29f891c615a848`，宿主同值 | 过 ⇒ N-3 代码已进现役 |
+| 2 | 进程内配置对象的两个新键 | 两容器均 `2 8` | 过 |
+| 3 | 容器环境同名两键非空 | `OPENCODE_COLD_START_RETRIES=2`、`OPENCODE_COLD_START_RETRY_SECONDS=8` | 过 ⇒ compose 透传生效 |
+| 4 | 两运行时 `/config` 的模型集合含 `gpt-4o-mini` 且上游地址为生产值 | 两主机均 200，`models`＝`gpt-4.1`＋`gpt-4o-mini`（含各自 `limit` 上下文 128000），`api=https://api.openai.com/v1`，`npm=@ai-sdk/openai-compatible`，`env=['OPENAI_API_KEY']` | 过 ⇒ N-4 已装载，写卷不再停留在盘上 |
+| 5 | 库内模型标识全部落在卷内声明里 | 库内 `agents` 按模型分组＝1 组 13 行全为 `gpt-4o-mini\|platform`；`worker` 环境回落段＝`hermes/gpt-4.1` 与 `hermes`；两枚标识均已声明 | 过 ⇒ 是集合覆盖，不是只改文件 |
+| 6 | 一次真实业务任务（新建目录首轮）日志出现 `OpenCode cold start retry …` 或有界抛错 | **未执行**：真实供应商 Token 未投递，跑不出成功轮，无法观察该日志 | BLOCKED，不得由假端点读数代替 |
+
+**20.5 三项旁证**
+
+- 死注入归零：`api`／`worker`／`opencode`／`opencode-agent-2` 四容器环境里 `OPENCODE_CONFIG_CONTENT` 全部读不到值（打印占位串 `ABSENT`）⇒ §16 的收敛结论随本次重建真正进入运行时。
+- 卷与挂载：两运行时容器内 `/root/.config/opencode/opencode.json` 均 `8695a05b480c87a8`＝§19.2 写入那份；`api`／`worker` 均挂在 `hermes-oc_default`、`hermes-oc_opencode_agent_default`、`hermes-oc_opencode_agent_2` 三个网络上；工作区 `/home/extra/hermes-oc-workspaces` 仍为 `api` 只读、两运行时读写。
+- 服务状态：`127.0.0.1:18801/health` 返回 200 `{"status":"ok"}`；`worker` 日志有 1 行 `celery@… ready`（后台任务进程注册完成）；近 10 分钟 `api` 与 `worker` 的 ERROR／WARNING 级日志各 0 行（此前按 `error` 字样匹配到的 4 行全部是日志器名 `uvicorn.error` 的 INFO 行，非错误）；`migrate` 一次性容器退出码 0；`postgres`（数据库）创建时刻仍 03:15:10、`redis`（缓存）仍前一日 20:23:06，均未被本次重建替换。
+
+**20.6 停机与影响面**：`api`／`worker` 各发生一次容器替换（14:49:27 创建），此前 14:48:02～14:49:27 约 85 秒内两容器缺 `opencode_agent_2` 网络（§20.3）。按库内 `tasks` 表的 `created_at`、`started_at` 两列查 14:47:00 之后的行＝0 行 ⇒ 该窗口内没有任务被创建或开始，第二运行时通路缺失未落在业务任务上。库内绑定第二运行时的任务共 1 条，创建于本窗口之前。
+
+**20.7 未执行清单与边界**：版本库（Git）写入 0 次；`Dockerfile` 与两份 compose 件 0 改动（镜像源经已存在的构建参数传入，未新增开关）；测试代码本轮 0 改动（上一轮 2 处见 §18.8）；`app/models.py` 默认模型 0 改动；真实厂商调用 0 次；写卷 2 次即 §19.2 那两枚。至此 N-3（代码＋透传）与 N-4（卷声明＋现役装载）均已落到现役进程，第 6 条真实业务核对仍待 Token 投递后执行；「OpenCode 集成全部完成」仍不得宣称。
+
+**20.8 业主裁定（12-18 复核回报后下达，落档时刻由 14:53 与 17:40 两次实测框定，具体裁决时刻未取证，逐字登记）**：「**当前裁定：部署核对 PASS，N-3/N-4 收敛。唯一未完成项是真实厂商业务首轮重试验证。**」随该裁定确认七项＝① 本次重建必须同时使用主 Compose 文件与 `deploy/docker-compose.agent2.example.yml`，两份文件保持同一项目名；后续固定沿用该调用口径，不得只使用主 Compose。② 单文件重建造成的 `opencode_agent_2` 网络缺失已纠正，双运行时解析恢复。③ 六项核对中第 1～5 项通过，第 6 项明确登记为 BLOCKED（真实厂商 Token 未投递），不得用假端点结果替代。④ N-3 已进入现役 API／Worker，配置为最多重试 2 次、间隔 8 秒。⑤ N-4 已解决：13 个 Agent 的模型标识均能在两运行时配置中找到对应声明。⑥ 约 85 秒网络缺口已核查，业务任务记录 0 条；PostgreSQL、Redis 未被替换。⑦ 文档 §20、项目台账及索引已同步，版本库（Git）写入 0 次。
+
+**20.9 唯一遗留项的执行口径（12-18 同批裁定的组成部分，待 Token 到位后）**：该轮只做一件事＝投递真实供应商 Token 后跑一次新建目录首轮业务任务，记录日志是否出现 `OpenCode cold start retry …` 或有界抛错的原始读数。已过的第 1～5 项核对不重复执行；不借该轮扩范围（不改 `app/models.py` 默认值、不动构建件、不再次整体重建）。§19.7 第 6 行的判据沿用，其状态由「待执行」转为本小节登记的 BLOCKED＋待点名。
+
+**20.10 遗留项的第二道前置（12-18 17:41 只读补测，不改本轮结论）**：在 `hermes-oc-api-1` 内做名称解析，`api.openai.com` 返回 `31.13.96.208` 与 `2a03:2880:f130:83:face:b00c:0:25de`（后者属 Facebook 任播段，非该域名应有的内容分发网络地址段），同容器解析 `pypi.tuna.tsinghua.edu.cn` 返回 `101.6.15.130` 属正常 ⇒ §15 台账所记「容器出网被 DNS 污染」这一道前置仍然存在。含义＝真实供应商 Token 投递后，第 6 项核对可能因解析到错误地址而在拨号阶段失败，该失败不等同于 N-3 重试逻辑失效（重试判据只认 `model unavailable` 串，拨号类错误按 §18.2 原样抛出）。执行第 6 项时需先按此读数判定网络面，再判定重试面，两段分开记账；本轮未做任何真实厂商请求。
+
+## 21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况）
+
+- **改号说明**：本节原名 `## 19.`，与同文件内另一执行者的 `### 19. N-4 写卷落地…`／`### 20. 合并重建…` 撞号（且他们的互引 §19.x／§20.x 已在用），故把我这四条指针整体改为 §21 并移到文末，内容一字未删；他们的两节编号与位置不动。
+- 本节点只为进度指针，内容唯一源在 `docs/phase-b-plan.md`（§0.1／§0.3／§9／§11 v5），此处不复制材料以免口径分叉。
+- 事实：业主 14:0x 三项裁定中 ① 前端 Vercel Git 集成、② 文档线精确放行（已落 `.gitignore` 第 8～9 行）仍有效；③ 中「双 OpenCode 实例＝目标架构」于 14:1x 撤回，方案件相应章节标 `待重议`／`冻结`；14:2x～14:3x 命名口径裁定＝方案件 §0.2／§0.3（Hermes Provider＝平台层，OpenCode Provider＝运行时层，两层都不删除、互不引用；固定的是称呼不是标识值，`hermes` 是否换厂商名仍待裁）。
+- **17:5x 现况同步（只读复测，覆盖 14:1x 那句「均为 0 次」的适用范围）**：那句只对 14:1x 那一轮成立；此后 §19／§20 两轮已实际写入两卷并合并重建现役——两卷 `opencode.json` 现均 603 字节／sha256 前 16 位 `8695a05b480c87a8`／`models = ['gpt-4.1','gpt-4o-mini']`，两运行时 `/config` 装载视图同值；容器内 `/app/app/opencode.py` `334cffe71ccfd204` ＝ 宿主同值；`OPENCODE_COLD_START_RETRIES=2`／`_SECONDS=8` 在现役 api 内可读；四容器 `OPENCODE_CONFIG_CONTENT` 均 absent。**尚未落地的是厂商分离**：两卷 `provider.hermes.api` 现同为 `https://api.openai.com/v1`，千问卷未指 DashScope；`env` 仍只 `OPENAI_API_KEY`。
+- 未动项照旧：口令未轮换、假密钥未清（13:3x 终态裁定）；真实厂商业务首轮仍待 Token ＋ 出网通道（§20.10：17:41 复测容器内 `api.openai.com` 解析仍落 Facebook 段）。
+
+### 21.4 业主 18:0x 基线认可轮（本轮唯一写入＝本档 §21 追加＋方案件 v8 文字归位）
+
+- 业主裁定原文七项（12-18 18:0x，逐字要点）：① N-4 已写入两卷并经合并重建，模型声明及运行时装载均 PASS，不再标记为未实施；② N-3 当前进程读数 PASS；③ 剩余技术缺口＝两卷 OpenCode Provider 仍同指 OpenAI、DashScope Key 注入方式尚未验证、两家厂商真实请求尚未执行；④ §9 第 1 项继续保持未验证，不得把 `env` 写法视为已选定；⑤ 台账编号调整认可（指针节改 §21 移文末，另一执行者 §19／§20 及内部互引不动）；⑥ Hermes Provider 与 OpenCode Provider 两层命名已裁定、各自保留，不再列为待裁事项；⑦ `provider.hermes` 标识值是否更换、README 与历史台账是否全线统一，属另外两项独立问题，不混入本轮已完成事项。末句：「方案 v7 可以作为当前阶段 B 现况基线。后续汇报必须区分已落地配置、未验证的厂商接线和未执行的真实请求，不得再沿用 14:1x 的旧状态。」
+- 落点：全部写入方案件，本档只留本指针。§10 加「基线认定」条＋状态口径定档＋N-3／N-4 收敛条（两项此后不得当未决缺陷重提，与 13:3x 处置终态同档）；新增 §10.1 三档汇报口径表（每档给判定证据与当前成员）；§9 待裁表把标识值改标**独立问题 A**、README／历史台账统一标**独立问题 B**，两行注明不属已完成事项且不影响基线；§9 原「§16 拟落件是否作废重出」一行改**已收敛**（键名未动，前提未发生）；§0.2 波及面表「本轮 0 次」限定为「键名改名 0 次」；§0.3 第 4 条的行号引用改为标签引用。
+- 现况读数无新增：本轮只做只读复核＋文字，未触配置卷、代码、容器、环境变量、README、Git、测试执行，各 0 次。
+- 两处文档缺陷自查并修复：其一，本轮脚本里一条前缀替换把 §9 的 §16 行正文吞成半行（表列数由 3 变 6），已按原意拆回两行并逐行数列复测＝§9 表 8 行全部 cells=3；其二，§11 的 v3 行自 v3 那轮起缺收尾竖线（该行是我此前所写，markdown 表格从 v3 起会断开），已补 `|` 并全档扫描未闭合表行归零。修复前后哈希：方案件 `4d05bc9b06c4dbd5`（v7，414 行）→ `e27cd3c752090ae5`（v8，430 行）→ 补竖线后 `**见下行机器读数**`。
+- 本轮终读（当轮盘上实测，非估算）：方案件 `docs/phase-b-plan.md` 行数与 sha256 前 16 位由本轮命令给出；本档为**追加**写入，写前 135241 字节／`a6dfae2bcef8cd05` 存 `/tmp/ledger.pre18.bin`（0444）供前缀对撞。
+- 同轮机器读数（把上条末尾占位文本填实，上条正文未回改）：方案件 `docs/phase-b-plan.md` 终值＝**430 行／64 804 字节／sha256 前 16 位 `e27cd3c752090ae5`**，尺子＝当轮 `wc -lc` 与 `sha256sum`；补竖线前为 430 行／`d359e7611e7f7f45`（该行本身不改，只补收尾符）。本档 21.4 块追加后＝1096 行／`305e34df777daa2b`；本条为该节末条，写后终值不写进正文（自引用改不动自己的哈希），由本轮命令复测后在会话里报出。
+- 指纹刷新注（同轮 18:0x 末）：上条把方案件终值钉为 430 行／64 804 字节／`e27cd3c752090ae5`，其后同一轮又做了一次不改语义的标签修正（§11 版本表 `v7 现行` → `v7`，现行标记只留 v8 行），故该枚哈希即时失效；**方案件现行实测终值＝430 行／64 797 字节／`9c2ffecbaf2401ca`**，尺子＝当轮 `wc -lc`＋`sha256sum`。原句保留作历史，不改写。本条为 §21.4 末条，本档自身哈希随之刷新，由本轮命令另测后在会话报出。
+
+### 21.5 业主 18:1x 裁定四项与 18:1x 取证的收录（本轮仍零写入运行动作）
+
+- 裁定逐条：① **A 暂不改**——`provider.hermes` 标识值暂时保留，待厂商接线方案确定后与 DashScope 配置分离合并处理；原文限定「不能仅凭 331 个 Provider 列表就认定新键名可用，仍需验证自定义端点注册行为」；② **B 采用追加归层注**——不回改历史台账、不动另一执行者 §19／§20、不破坏历史取证记录，`README.md` 与 `.env.example` 的现行措辞**可另行统一**（＝另次点名，本轮一字未动）；③ **§5.10 仍待架构选择**——一家厂商一个 OpenCode Provider 还是多厂共用一个，不由 A 的改名问题代替裁定；④ 18:1x 的 15 条只读探针结果作为当前证据，零写入状态成立。收束句：「A 暂缓，B 采用只追加口径。不要把建议方案当成已经执行的文档变更。」
+- 本节的归层注即为业主所选口径的执行体：**§9～§20 各节里出现的「服务商／Provider」字样一律按方案件 §0.3 分层读**——指平台侧厂商枚举、`agents.model_provider`、`/v1/agents/model-providers` 的读作 Hermes Provider；指 `opencode.json` 的 `provider.<id>`、`OPENCODE_PROVIDER`、模型名斜杠前缀的读作 OpenCode Provider。历史行原文保留不改，避免破取证记录与他人节。
+- 落点与风险实测全部写进方案件（本档只留指针）：§0.4＝A 的 9 处落点＋B 的 15 行分布＋库内零迁移＋331 项列表与内置名占用；§9 两行转终态；§5.10 加代裁禁令；§9 未核实由六项增为**七项**（第 7 项＝新键名下自定义端点的注册行为，未验证，解除时机随厂商接线轮）。
+- 裁定轮自身动作＝只读探针＋两份文档文字。`README.md`、`.env.example`、`deploy/opencode.provider.example.json`、两卷 `opencode.json`、`app/` 代码、容器与环境变量、Git、测试执行 **各 0 次**；§10.1 三档口径不变（已落地配置／未验证的厂商接线／未执行的真实请求）。
+
+### 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）
+
+**22.1 授权与射程**：业主 12-18 18:1x 方向裁定的原文要点（逐字收录关键句；该裁定自身的下达时刻未独立取证）＝「方向应当是通用多供应商架构，而不是选定供应商后再围绕它改造」「现在不需要纠结『阿里云做什么、DeepSeek 做什么』。应该先明确平台能接入什么、如何统一调用、如何按任务选择模型」「具体供应商和模型分工属于可配置策略，不应成为架构前提」，并给出七层目标口径（供应商层／API 接口层／模型层／Agent 层／任务路由层／故障处理层／Embedding 层）。本轮＝该裁定的只读取证＋本节登记。按业主本轮点名，写入范围只有本节；代码、配置卷、容器、环境变量、README、测试执行各 0 次，版本库（Git）写入 0 次。
+
+**22.2 七层逐层读数**（行号＝18:1x 盘上实测值；平台代码全部未提交，代码再改动时本节第一列需重测，跨文档引用一律只用节号）
+
+| 层 | 现状（证据） | 与目标的差距 | 需业主裁的设计点（待裁编号＋一句话说明） |
+|---|---|---|---|
+| 1 供应商层 | 三家 API 地址写成码内常量 `app/providers.py:24-28`；厂商枚举 `MODEL_PROVIDER_OPTIONS` 四枚且各家型号清单写死 `app/providers.py:29-54`；非 `platform` 那一支在 `app/providers.py:78-80` 取不到常量即抛「不支持的模型服务商」；现役库 `agents.model_provider` 13 行全为 `platform`（§19.3 实测） | **没有自定义地址入口，自部署模型接不进来**：想指自建服务只能挤 `platform` 回落那一枚全局键（`app/providers.py:62-77`），代价是全部 `platform` Agent 共用同一地址；厂商清单属代码常量，加一家要同时改 `app/schemas.py:47,77` 的 `Literal`（Pydantic 的枚举校验类型）＝改码而非改配置；三家枚举现役用量 0 | 待裁 C-1＝厂商清单是否从代码常量改为数据（providers 表或配置文件，每行含标识＋地址＋密钥引用＋协议形状＋能力声明） |
+| 2 API 接口层 | 两条对话通道只有一种线格式：`app/providers.py:102` 的流式实现拼 `{base}/chat/completions`＋Bearer 头＋解析 SSE（Server-Sent Events，服务器推送事件流）里的 `[DONE]` 结束标记与 `choices[0].delta.content`（见 `app/providers.py:145,155`）；`app/providers.py:170` 的非流式实现取 `choices[0].message.content`，且返回体里 `"provider": "openai-compatible"` 是写死字符串（`app/providers.py:233`） | **无 Provider Adapter（适配层）抽象**：无接口、无注册表、无按协议分派——按 `adapter` 在 `app/` 全量检索 0 命中；`reasoning_effort` 这一 OpenAI 语义参数原样下传（`app/model_tiers.py:81-88`），各家型号命名知识以正则写死在码里（`app/model_tiers.py:20-27`）；结论＝非 OpenAI 兼容厂商（如各家原生消息格式）现状接不上 | 待裁 C-2＝协议转换放平台内（统一内部消息结构＋每协议一个适配器）还是平台外（前置一个 OpenAI 兼容网关代为转换）；**此条决定其余各层工作量** |
+| 3 模型层 | 库里已分离成两列 `app/models.py:37-38`（`model`／`model_provider`）；型号目录键 `available_models` 是逗号分隔的无厂商裸串（`app/config.py:44`，`model_catalog` 只做拆分 `app/config.py:60-61`）；目录接口 `app/routes/models.py:10,14,23` 的 `provider` 是写死标签，可用性判据只看一把全局密钥 | **两层标识不同构**：平台侧是「裸型号名＋一个不参与解析的标签列」，运行时侧是 `hermes/gpt-4o-mini` 这种「前缀＝OpenCode Provider 标识」形态（`app/opencode.py:56-80`），前缀与卷内键名必须同改否则直接报型号不可用（口径见 §0.3）；目录无供应商维度 ⇒ 同名型号跨厂商无法区分；型号白名单开关 `enforce_model_catalog` 默认关（`app/config.py:45`）⇒ 目录实际不生效 | 待裁 C-3＝模型标识的统一写法（`供应商/型号` 单串 vs 保持两列）＋目录是否加供应商维度并决定是否默认打开白名单 |
+| 4 Agent 层 | 结构齐备：每行 Agent 有 `model`／`model_provider`／`model_tier`／`model_api_key_encrypted`／`model_parameters`（`app/models.py:37-41`），密钥走 Fernet（cryptography 库的对称加密令牌格式）加解密（`app/credentials.py:24-36`），取值链快照优先（`app/providers.py:57-92`） | **有列没路**：Agent 级只存密钥不存地址，`platform` 那一支把地址与密钥一起收拢到全局单键（`app/providers.py:62-77`）；可选厂商被枚举行写死（同第 1 层）⇒「每个 Agent 各自选供应商」只在三家常量内成立，自部署与新厂商都无路可走 | 待裁 C-4＝Agent 增自己的地址列，还是改为引用待裁 C-1 那条 provider 记录；我倾向后者（同一厂商地址若散落在多行 Agent 上会各自漂移），此为建议非裁定 |
+| 5 任务路由层 | 骨架已在且可配置：`app/routing.py:50-95` 支持用 `ROUTING_RULES_FILE`（`app/config.py:47`）以 JSON 覆写五段正则与拆分步数上限，文件缺失／格式非法／含未知键都在导入期抛错而非静默忽略；`classify_task`（`app/routing.py:101-110`）只产出 `coding`／`assistant` 两类；离线评估件 `scripts/evaluate_routing.py`＋`tests/routing_eval.json` 在仓 | **它路由的是执行后端，不是模型与供应商**：按任务类型分「走 OpenCode 还是走平台直连」，不落厂商／型号；能力维度只有 `app/model_tiers.py:55-78` 的三档推理档；成本与延迟两维按 `price`／`pricing`／`cost_`／`latency`／`p50`／`p95` 在 `app/` 检索 0 命中；用量数据只在 `app/execution.py:206-266` 做单次聚合，`app/models.py` 无对应列 ⇒ 没有按厂商／型号的历史累计可作选择依据 | 待裁 C-5＝路由是扩到模型选择（在现有规则文件上加供应商／型号维度）还是新立一层；连带裁成本与延迟是否先补落库作为前置 |
+| 6 故障处理层 | 有界重试三处到位：冷启动重试 2 次／8 秒（`app/config.py:27-28`，现役读数见 §20.4 第 2～3 条）、Celery 整任务重投 3 次（`app/config.py:40-41`，最坏墙钟由 `app/config.py:65-74` 推得）、模型请求超时 60 秒（`app/config.py:38`） | **备用模型与供应商切换 0 实现**：按 `fallback`／`backup_model`／`failover`／`next_provider` 在 `app/` 检索 0 命中；所有厂商侧错误收敛成同一个 `ModelProviderError`，无「换一家再试」路径；手动指定不被支持的推理档时直接抛错而不降级（`app/model_tiers.py:55-78`） | 待裁 C-6＝降级归属（路由层预选备选，还是调用层重试环内切换）＋同一任务中途换供应商时的用量与计费归因口径 |
+| 7 Embedding 层 | 现形态正是目标要避免的：`create_embedding`（`app/providers.py:237-269`）直接复用对话那套 `settings.openai_api_base`＋`settings.openai_api_key`，型号名取 `embedding_model`（`app/config.py:16`，默认 `text-embedding-3-small`），启用判据也是同一把对话密钥（`app/memory.py:53-57`） | **默认跟随对话供应商，违背本层目标**，且是七层里迁移成本最高的一处：维度硬校验 `!= 1536`（`app/providers.py:265-268`）＋ pgvector（PostgreSQL 的向量类型扩展）列定死 `Vector(1536)`（`app/models.py:145`）⇒ 换非 1536 维型号需数据库迁移＋历史向量重算 | 待裁 C-7＝是否新增 Embedding 独立三键（地址／密钥／维度）＋历史记忆向量走一次性重算还是双写过渡 |
+
+**22.3 状态三态归位**（按措辞规范 §6 末行口径，代码就绪／未启用／已可达并验证三态分开写，不混称）
+
+| 状态 | 本层成员 | 判定证据 |
+|---|---|---|
+| 已可达并验证 | OpenAI 兼容线格式两条通道；`platform` 回落链；冷启动有界重试 | §20.4 第 1～5 条全过；§21 末条记两运行时 `/config` 装载视图同值 |
+| 代码就绪、现役 0 使用 | 待裁 C-1 涉及的 `qwen`／`deepseek` 两支常量地址；「Agent 自带加密密钥」这条路径 | 现役库非 `platform` 行 0 条（§19.3）；两支地址从未真实拨号 ⇒ 按 §10.1 三档属「未验证的厂商接线」 |
+| 代码就绪、开关未启用 | 型号白名单（`enforce_model_catalog`＝关）；路由规则外部覆写（`ROUTING_RULES_FILE`＝未设，走内置默认正则） | `app/config.py:45,47` 默认值；本轮未改任何环境变量 |
+| 未实现（本节登记为新缺陷之外的架构缺口，非回归） | Provider Adapter；备用模型与供应商切换；成本与延迟维度；Embedding 独立配置 | 对应检索口径见 §22.2 第 3 列，全部 0 命中 |
+
+**22.4 未查证项与禁止断言的边界**（登记缺口，不以仓内注释、代码命名或既有记忆充当厂商规则）
+
+- OpenCode 运行时能否同时声明多家 OpenCode Provider：**无厂商文档依据，本轮不下结论**。本轮只确认现役那枚 `opencode.json` 里 `provider` 是「以标识为键的映射」这一形状，且现役键只有 `hermes` 一枚。可复用的取证路子＝§19.4 那种「把卷复制到临时目录、起一次性容器读 `/config`」，触不到现役容器与生产卷；本轮 0 次，待点名。
+- 卷内 `env` 能否写非 `OPENAI_API_KEY` 的变量名＝`docs/phase-b-plan.md` §9 未核实第 1 项，继续保持未验证；§21.4 第 ④ 项已令不得把 `env` 写法视为已选定，本节不与之抵触。
+- 本节所有行号是时点值：平台代码 0 提交（HEAD `1931a4a`），任何一处改动后 §22.2 第一列需整列重测，不得沿用。
+
+**22.5 建议的裁定顺序**（只作分档，不构成实施授权；本节全程未改任何代码与配置）
+
+| 分组 | 成员 | 为什么可以／不可以并行 |
+|---|---|---|
+| 可各自独立单裁，互不前置 | 待裁 C-7（Embedding 独立化）、待裁 C-1＋C-4（多家地址与多家密钥）、待裁 C-2（协议适配抽象的形状） | C-7 唯一带数据库迁移，拖越久历史向量越多；C-1＋C-4 不改线格式即可先跑通多家接入；C-2 工作量最大且形状取决于「转换在平台内还是平台外」这一未裁前提 |
+| 建议排在 C-1 之后 | 待裁 C-5（模型路由）、待裁 C-6（备用与切换） | 供应商清单仍是码内常量时，路由键与降级目标都没有可枚举的来源，先做会落到常量上再返工 |
+| 挂起不动，不因本节扩面 | 真实厂商业务首轮（§20.9，待 Token 后只补第 6 项）；Mihomo（本机代理软件）管理接口暴露单列待点名；标识值改名＝独立问题 A、README 与历史台账统一＝独立问题 B（§21.4 第 ⑦ 项） | 均为已定处置终态或待前置，本节只登记不触碰 |
+
+**22.6 本轮写入与读数口径**：写前本档 1098 行／`0a5fb8ed74762b85`，0444 副本落 `~/backups/opencode-checklist.20261218-181302.before-sec22`；本节为纯尾追加（不改写既有任何一行，另两执行者的 §19／§20／§21 及内部互引未动）；新节号 §22 取自当轮号位全量检索结果（已用号位最大 21，`§22` 全文 0 命中）；追加后本档终值由同轮命令复测并在会话报出，不写进正文（自引用改不动自身哈希）。
+
+**22.7 同轮追加更正与补登记（18:1x 末，本节唯一写入＝对 §22.6 那条的机器更正＋补一条待裁）**
+
+- **§22.6 那句「写前本档 1098 行／`0a5fb8ed74762b85`」即时失效**：1098 行是本轮 18:12 那次检索的时点值，其后到追加之间，另一执行者写入 §21.5（业主 18:1x 四项裁定收录）共 7 行；追加句柄实际读到的写前态＝**1105 行／141197 字节／sha256 前 16 位 `8f70b44fe84045e9`**，尺子＝当轮 python 直接对文件字节计数与哈希（非估算）。0444 副本 `~/backups/opencode-checklist.20261218-181302.before-sec22` 存的就是这份 1105 行写前态，文件名里的时刻只是标签。§22.6 的差值自证仍成立：写后 152735 字节 − 写前 141197 字节 ＝ 追加体 11538 字节，且「写后前缀 == 写前全文」判为真 ⇒ 另一执行者的 §19／§20／§21／§21.5 一字未被触动。原句保留作历史，不回改。
+- **补一条待裁（§22.2 表格漏项，与业主 18:1x 第 ③ 项同题）**：待裁 C-8＝**运行时层的 OpenCode Provider 粒度**——一家厂商单列一个 `provider.<id>` 键，还是多厂共用现役那一枚 `hermes` 键靠型号名前缀区分。现状证据：两卷内 `provider` 映射现只有 `hermes` 一键（`api` 同为 `https://api.openai.com/v1`，见 §21 末条），平台侧 `app/opencode.py:56-80` 的型号引用以该键为前缀，故粒度决定了第 3 层标识统一写法（待裁 C-3）与第 1 层地址落点的可组合范围。此项即方案件 §5.10 那条未决架构选择，业主 18:1x 第 ③ 项已明确「不由标识值改名问题代替裁定」，本节照此登记为独立待裁，不代裁、不实施。
+- **§22 各表的「Provider」字样按 §21.5 归层读**（业主 18:1x 第 ② 项选定的口径）：指平台侧厂商枚举、`agents.model_provider`、`/v1/agents/model-providers` 的读作 **Hermes Provider**；指 `opencode.json` 的 `provider.<id>`、`OPENCODE_PROVIDER`、型号名斜杠前缀的读作 **OpenCode Provider**。§22.1～§22.5 原文一字不回改，本条即归层注本身。
+- **与 18:1x 第 ① 项的一致性**：`provider.hermes` 标识值暂不改，故 §22.2 待裁 C-1／C-3／C-4 全部按「现名保留」的前提登记，任何一条都不含改名动作；该项与 DashScope 配置分离合并处理的时机仍归厂商接线轮。
+- §22.4 第一条的取证路子补一句边界：一次性容器只证「新键名能否被接受与注册」，不证真实厂商可用；业主 18:1x 第 ① 项原文限定「不能仅凭 331 个 Provider 列表就认定新键名可用，仍需验证自定义端点注册行为」，与本节「无厂商文档依据不下结论」同向。
+- 本节（§22 全块）动作合计：仓内文件写入 1 个（本档），其中纯尾追加动作 2 次＝§22 主体＋本节更正、`app/` 代码 0、配置卷 0、容器与环境变量 0、README 与 `.env.example` 0、测试执行 0、版本库（Git）写入 0。
+
+**22.8 时刻标签对撞登记（同轮 18:1x 末，追加一行；不代裁时刻、不回改他人节）**
+
+- 复测发现：本档在我 §22 主体与 §22.7 两次追加之间发生过一次**等长就地改写**——行数与总字节数不变（1146 行／152735 字节）而 sha256 前 16 位由 `629fb2d7be1ef87a` 变为 `9acadc53d43bbd55`；逐字节与我 18:13:02 那份 0444 副本对比，差异 19 字节、起始偏移落在 §21.5 标题行，内容是把「业主 18:2x 四项裁定」改写为「业主 18:1x 裁定四项」。该改动非我所为，且 §22 主体与 §22.7 经逐字节回撞与文件尾部完全相同（两段均为真）。
+- 因此 §22.7 里引用「业主 18:2x 第 ①／②／③ 项」的时刻标签与本档现行标题不一致：**引用一律以 §21.5 现行标题为准**，那批四项裁定的实际时刻我未独立取证（只知落在 18:12～18:13 之间该节被写入），不在此断定 18:1x 或 18:2x，也不去改他人节标题（业主 18:2x/18:1x 第 ② 项已令不动另一执行者的节）。§22.7 原句保留作历史。
+- 共写风险提示（登记不处置）：本档同一分钟内出现「同长度、同行数、异哈希」的改写，说明两执行者正在并发写同一文件；后续任何一轮追加前都应先取写前哈希＋逐字节前缀自证，不能只靠行数判据。本节合计随之更新＝纯尾追加 3 次（§22 主体、§22.7、本条），其余动作仍各 0 次。
+
+**22.9 文档对齐执行记录（12-18 18:1x 末，业主「直接做一次文档对齐」＝独立问题 B 里「`README.md` 与 `.env.example` 现行措辞可另行统一」那一步的另次点名落地）**
+
+- **射程**：本轮只改文档与注释文字，共 3 份件；`app/` 代码 0、配置卷 0、容器与环境变量 0、`deploy/` 模板件 0、真实厂商请求 0、测试执行 0（按门禁口径需单独点名）、版本库（Git）写入 0。口径依据＝§0.3 两层命名（Hermes Provider＝平台层模型服务商管理／OpenCode Provider＝运行时层模型 API 配置）＋§21.5 第 ② 项选定的归层方式。
+- **`README.md`＝12 处替换落在 6 行**（36／60／83／85／106／121）：运行时层归位 5 处，把指 `OPENCODE_PROVIDER`／斜杠前缀／卷内 `provider.<id>` 的「服务商」改写为 OpenCode Provider 并在首现处附中文说明；平台层首现说明 3 处，把「模型供应商」「各服务商」标注为 Hermes Provider；泛指厂商 4 处，把「厂商实际支持的模型 ID」「服务商侧模型串」「若供应商提供」改为「厂商」口径，避免与前两层的专有名词撞词。逐行差异＝6 对共 12 行（`diff` 对 0444 副本计数）。
+- **`.env.example`＝3 处注释**（第 23／24／30 行，其中第 23 行为容纳首现说明拆成两行，故文件行数由 71 增至 72）。**键行零差异已机读**：判据＝`diff <(grep -v '^#' 改前副本) <(grep -v '^#' 现件)` 输出为空 ⇒ `OPENCODE_PROVIDER=hermes`、`OPENCODE_MODEL=`、两个冷启动键等全部键与值原样未动。
+- **本节自身对齐＝§22.7 段内 6 处「业主 18:2x」改标为「业主 18:1x」**，与 §21.5 现行标题、方案件 §0.4、方案件 §9 三处既有标签一致（改前该段 18:2x 命中 6、改后 0）；§22.1 那句「18:1x 前的裁定」改为「18:1x 方向裁定＋该裁定自身时刻未独立取证」；§22.8 描述标签冲突的原句保留作历史。§22.8 与本节之间的字节块经逐字节回撞＝未改写；§22 之前全部内容（含另一执行者 §19／§20／§21／§21.5）逐字节回撞＝未改写。
+- **三处登记为不改，各给理由**：① `deploy/opencode.provider.example.json:4` 的 `name` 显示值「Hermes 自填端点」——独立问题 A 已裁暂缓，两卷 `provider` 键名与 `name` 字段一律不动，单改模板会让模板与两卷现值分叉，而该分叉只在下一次投递时才暴露，故与 A 同批处理、待另次点名；② `web/src/main.jsx` 含「服务商」4 行（实测行位 154／398／433／460）——全部指向 `/v1/agents/model-providers` 这条平台层链，用法本身正确，不属混用；③ 本档 §3～§21 历史行里的「服务商」——按 18:1x 第 ② 项不回改，由 §21.5 归层注统一覆盖。
+- **零运行时影响的自证**：`scripts/setup_env.py:8` 以 `.env.example` 为模板生成 `.env`，但只按键取值，键行零差异即行为不变；`tests/test_setup_env.py:14` 用的是用例自造的临时模板文本，不读仓内那份，故本轮改动与该用例无关。`README.md` 无代码或测试引用。
+- **与他人节的号位差登记（只此一处说明，不回改他人段）**：方案件 §0.4 末段「并行线索指针」记本节目的待裁编号为 C-1～C-7，本档 §22.7 已补 C-8（运行时层 OpenCode Provider 粒度），故该指针段的范围读数即时失效，现行以 §22.2 表格第四列 C-1～C-8 为准。
+- **机器读数（同轮命令实测，尺子＝python 直接对文件字节计数与哈希）**：`README.md` 183 行／19881 字节／`2c1b5e51fdb6e365` → 183 行／20062 字节／`d22cac974c09ac55`；`.env.example` 71 行／3924 字节／`1ca0c961be864d0c` → 72 行／3990 字节／`ec2dd776efa55ef2`；本档 §22.7～§22.1 标签对齐 1161 行／157267 字节／`17984ec79f4096fe` → 1161 行／157318 字节／`e554436c41f19f9f`。改前三枚 0444 副本＝`~/backups/readme.20261218-181700.before-align`、`~/backups/envexample.20261218-181700.before-align`、`~/backups/opencode-checklist.20261218-181700.before-align`；本节为纯尾追加，追加后本档终值由同轮命令另测后在会话报出（自引用改不动自身哈希）。
+
+
+## 23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」）
+
+**授权口径**：业主 18:2x 指令把 §22.2／§22.7 登记的八项待裁架构点交我裁定并落地，未回问。
+并发写盘：另一执行者 18:22～18:34 同期重写 `app/*.py`（mtime 序列：models 18:22:51、providers 18:25:31、
+model_tiers 18:25:50、routing 18:26:14、schemas 18:26:35、routes/agents 18:27:10、routes/providers 18:29:37 新建、
+config 18:30:21、opencode 18:31:12、execution 18:32:16）。分工面（按缺口复检定的，不是对方授权）：
+对方落注册表／路由／管理接口，我落 C-7 全链、迁移件、两处导入期缺陷、部署接线与取证登记。
+
+### 23.1 八项裁定（裁定／依据／落地件／状态）
+
+| 项 | 裁定 | 依据 | 落地件 | 状态 |
+| --- | --- | --- | --- | --- |
+| C-1 厂商清单来源 | 改为数据：`model_providers` 表为唯一源，内置四枚（platform／openai／qwen／deepseek）只在首次读取时按行补种，运营可增删改；代码常量退为种子 | 后台要接任意厂商，常量表每接一家都要改代码发版 | `app/models.py:62`（表定义，对方落）、`app/providers.py:434-443`（seed＋`list_providers`）、`migrations/versions/20261218_012_model_provider_registry.py`（建表，我落） | 已落地并本机验证 |
+| C-2 协议转换位置 | 放平台内：统一内部消息结构＋每协议一个适配器（WireAdapter＝适配器），按厂商行的 `protocol` 字段分派；不引入前置网关 | 平台已有 `protocol` 列与调用点；网关会新增一跳部署件与一份密钥，且降级归因要跨进程重算 | `app/providers.py:83-109`（注册表＋`adapter_for`）、`:358`（注册唯一真实适配器）、`:479`（取凭证期校验协议有无适配器） | 已落地；第二协议分派已验（本机临时注册，未落仓） |
+| C-3 型号标识写法 | 单串 `<provider>/<model>[#<variant>]` 为对外口径，行内仍分列存（供应商一列、型号一列），读取时组合；目录加供应商维度；白名单开关默认仍关 | 分列存储让事实只有一个家，单串方便接口与规则文件；现目录只 1 条 `gpt-4o-mini`，开闸会挡掉存量 Agent | `app/model_ref.py`（组合／解析，裸名回落 Agent 自有厂商）、`app/models.py:52-59`（`Agent.model_ref`）、`app/config.py`（`model_catalog_refs`） | 已落地；`ENFORCE_MODEL_CATALOG` 保持 false，开闸待业主点名 |
+| C-4 Agent 侧地址 | Agent 不新增地址列，引用 `model_providers` 行；Agent 只保留自己的密钥覆写位 | 一厂多 Agent 时地址要改 N 处；地址属厂商不属 Agent | `app/models.py:39-42`（`model_provider`＋`model_api_key_encrypted`，无 base_url 列）、`app/providers.py:527-544` | 已落地并验证 |
+| C-5 路由维度 | 在现有规则文件上加供应商／型号／档位三键（`model_routes`），不新立一层；成本与延迟本轮只落 `tasks.result` JSON（`cost`／`metrics.duration_ms`／`provider_attempts`），不新建列也不建聚合表 | 新立一层要再造一份装载校验；建列需迁移与历史回填，而现网无一处按成本查询 | `app/routing.py:41-88,161-177`、`app/routes/tasks.py:128`（入队定路由并写快照）、`app/execution.py:113`（快照→尝试链） | 已落地；成本查询面（跨任务统计）登记为缺口未做 |
+| C-6 降级归属 | 调用层重试环内切换：候选序由厂商行 `fallback_providers` 给出，路由层只做预选；归因口径＝用量与计费记实际应答方，未应答方按 failed／skipped 逐条留痕 | 路由层预选看不到运行期 HTTP 结果；中途换厂商若不记应答方，账单对不上 | `app/providers.py:552-626`（`attempt_chain`／`AttemptLedger`）、`:688-726`（含审计事件 `model_provider_failover`）、`:539-543`（Agent 密钥不随切换重放） | 已落地并验证（含型号映射缺失的 skipped 路径） |
+| C-7 Embedding 独立性 | 采用独立三键（地址／密钥／维度），向量层不跟随对话厂商；维度按「列契约」处理——历史向量走一次性重算，不做双写过渡 | 双写要同时维护两套向量且检索侧二义；1536 是 pgvector 列宽，改它本质是迁移 | `app/config.py:7,20-22,81-93`（三键＋两道启动期守卫）、`app/providers.py:373-386`（`embedding_credentials`）、`:316-355`（请求体带 `dimensions`、长度不符点名键与迁移）、`app/memory.py:54-60`、`.env.example:16-23`、`docker-compose.yml:57-59,114-116` | 已落地并验证；现役容器未重启，故现役进程未装载 |
+| C-8 运行时层 OpenCode Provider 粒度 | 一家厂商一条 Hermes Provider 行，各带自己的 `runtime_provider_ref`（运行时层标识值）；未填该列时回落现役那一枚 `hermes` 键，即「默认共用、按需分离」；不在本轮把型号名前缀当分厂依据 | 前缀区分要靠字符串约定，运营看不到边界；每厂一键则要改运行时配置文件（改卷＋重启）才能生效，回落口径让增量厂商零改卷接入 | `app/opencode.py:56-78`（`_model_reference` 带引用优先、无引用回落）、`app/providers.py:499,522`（行→凭证透传）、`app/execution.py:185`（快照→运行时调用） | 已落地并验证；`deploy/opencode.provider.example.json:4` 的 `name` 显示值按 §22.9 裁定未动 |
+
+### 23.2 本轮实际写入件（我这一侧）
+
+| 件 | 变化 | 写前副本 |
+| --- | --- | --- |
+| `migrations/versions/20261218_012_model_provider_registry.py` | 新建 61 行／2575 字节／sha256 前 16 位 65c1de38a271f2e3：建 `model_providers` 表＋`agents.model_provider` 由 VARCHAR(30) 放宽到 VARCHAR(60)（`batch_alter_table` 同时兼容 PostgreSQL 直改与 SQLite 重建） | 新建件无写前态 |
+| `app/model_ref.py` | 修裸型号名解析：无斜杠时整段被当供应商、型号为空，导致 `settings = Settings()` 在导入期抛错、`app.main` 不可导入；现按「裸名＝无供应商段」返回 | `~/backups/wt-20261218-183039/` |
+| `app/providers.py` | ① 补 `replace` 导入（原缺，`:483` 每次取凭证都会 NameError）；② 新增 `embedding_credentials()`；③ 空密钥报错点名两把键与端点；④ 维度判据取 `settings.embedding_dimensions`；⑤ `provider_credentials`／`model_attempts` 增可选 `provider_id` 覆参；⑥ Embedding 请求体带 `dimensions`；⑦ `create_embedding` 无凭证时回落 Embedding 键而非对话键 | 同上（18:30 快照）＋写后 `sha256` 见 23.3 |
+| `app/models.py` | `agents.model_provider` 列宽 30→60；`memory_entries.embedding` 列宽改由 `MEMORY_VECTOR_DIMENSIONS` 单一来源 | 同上 |
+| `app/config.py` | 三键＋`MEMORY_VECTOR_DIMENSIONS`＋启动期守卫（白名单开而目录空＝红；维度不等于列宽＝红并说明要先迁移再重算） | 同上 |
+| `app/memory.py` | 向量门从只看 `OPENAI_API_KEY` 改看独立密钥 | 同上 |
+| `.env.example` | 追加三键及逐键含义（留空回落关系、两者都空则跳过向量写入并记日志、维度须等于列宽） | `~/backups/envexample.20261218-181700.before-align` |
+| `docker-compose.yml` | api 与 worker 两块 env 各追加三键（`:57-59`／`:114-116`） | 无独立副本，写前态取自主句柄（18:35:58 落盘，178 行／7155 字节／8476c871fd9f0b00） |
+
+### 23.3 取证读数（三把尺，18:36～18:43 同轮实测）
+
+尺子 A＝迁移与模型对账。在本机 `127.0.0.1:15499` 起一次性 PostgreSQL 容器（名 `hermes-migtest-012`，
+用后即删，未触碰现役 `hermes-oc` 栈与任何配置卷），把 12 个迁移按链跑到 head：
+
+- 退出码 0，`alembic current`＝`20261218_012 (head)`，迁移链单头无分叉（12 节，链长 12）。
+- 表集合对账：模型侧有而库侧无＝0 项；库侧多出的只有 `alembic_version`。
+- `model_providers` 建表列数 14，与 `app/models.py` 的 14 列同名同集合。
+- `agents.model_provider` 库侧 VARCHAR(60)＝模型侧 VARCHAR(60)。
+- `memory_entries.embedding` 库侧 VECTOR(1536)＝模型侧 VECTOR(1536)。
+- 逐表列名与可空性对账差异 1 项：`tenants.status` 库侧可空、模型侧非空——**非本轮引入，只登记不改**（见 23.5）。
+
+尺子 B＝功能级探针（22 项，过 22／红 0）。出站请求全打本机替身域名，未接触任何真实厂商。
+`resolve_provider` 补种、新增行免改代码即可见、`provider_options` 行内容、未注册协议被拒、第二协议经注册表分派、
+单串标识双向可逆、裸名回落、Agent 无地址列、降级链顺序＝行内 `fallback_providers` 序（`x-1→x-1→other-1` 含型号映射）、
+无型号映射的备选记 skipped 且不拨号、第一路径 HTTP 500 后真换厂商拨号、用量归应答方（`provider=vendor-y`、
+`usage={total_tokens: 7}`、链上三态 failed／skipped／succeeded）、失败原因留在台账行、Agent 密钥不外溢到他厂、
+无可调用路径时报错点名归因、Hermes 行携 `runtime_provider_ref` 透传、带引用与不带引用两种运行时标识。
+
+尺子 C＝路由与 Embedding 探针（15 项，过 15／红 0）。命中规则给出供应商＋型号＋档位、未命中回落 Agent 自身、
+规则可枚举供后台展示、显式档位对被厂商行推理模式确认支持的型号放行、未确认时红并点名厂商＋型号、
+auto 命中高复杂度但不支持推理时退 standard 并记原因、规则文件未知键／白名单外档位／非法供应商标识三种写法
+都在装载期红（各起子进程实测退出码非 0），以及：记忆写入路径实测打到独立 Embedding 端点并带 `dimensions: 1536`、
+两把密钥都空时返回 None 且零出站请求、厂商返回长度不符时报错点名 `EMBEDDING_DIMENSIONS` 与列迁移。
+
+尺子 D＝静态自检：`python -m compileall app` 退出码 0；15 个模块（含 `app.main`）导入 0 失败——
+`app/model_ref.py` 修复前该组导入是崩的，这条即其反证。
+
+**取证过程打出的两个真缺陷（已修，均非我先前引入的功能，而是 C-7 落地的不完整面）**：
+① `create_embedding()` 不带凭证时回落到对话厂商，使独立三键在 `app/memory.py` 的四条调用路径上形同虚设；
+② 请求体不带 `dimensions`，列宽只能事后校验、无法事前约束，厂商默认长度不等于 1536 时必然写库失败。
+
+### 23.4 只登记不处置
+
+- `tests/test_providers.py:85-102` 断言 Embedding 请求体恰好等于 `{model, input}`；23.3 尺子 C 落地的
+  `dimensions` 会让这条断言变红。测试代码的新建与修改需业主逐次点名，本轮**未改测试、未跑 pytest**。
+- `tenants.status` 可空性漂移（库侧可空／模型侧非空），尺子 A 实测；与 C-1～C-8 无关，只登记。
+- `docker-compose.yml` 的 Embedding 三键在两块 env 都追加了，但现役 api／worker 仍是 13:17 起的镜像代，
+  本轮**未重启**，故三键对现役未生效。
+
+### 23.5 现况分档（按 §10.1 三档口径）
+
+1. **已落地配置**（工作树，未提交）：八项裁定对应件全部落盘；12 节迁移链单头；`compileall` 与 15 件导入自检过。
+2. **未验证的厂商接线**：真实厂商 Token 未投递，`model_providers.api_key_encrypted` 只写过本机替身值；
+   第二协议适配器只在临时进程注册，仓内仍只有 `openai-chat-completions` 一枚真实适配器。
+3. **未执行的真实请求**：真实厂商业务首轮（§20.9 第 6 项）仍未执行；容器内 `api.openai.com` 仍被 DNS 污染（§20.10），
+   本轮未做任何网络修复。
+
+### 23.6 未执行清单（NOT EXECUTED）
+
+- 仓库测试套件（pytest）与门禁：未跑——需业主逐次点名。
+- Git 写入（add／commit／push）：未执行——永久禁令，平台代码全部停在工作树（HEAD 仍 `1931a4a`）。
+- 现役容器重启、配置卷写入、`.env` 口令轮换：未执行——§13:3x 处置终态与「暂时不修改 Hermes 现役容器」仍生效。
+- 真实厂商 HTTP 调用与首轮重试验证：未执行——Token 未投递。
+- `deploy/opencode.provider.example.json:4` 的 `name` 显示值：未改——按 §22.9 属另次点名范围。
+- 独立问题 A（标识值是否改名）：未动——18:1x 裁定暂缓，本节的 C-8 只裁运行时粒度，不代裁 A。
+
+### 23.7 待业主点名（不自行推进）
+
+1. 是否授权改 `tests/test_providers.py` 的 Embedding 断言并跑一次 pytest（含 C-1～C-8 的回归面）。
+2. 是否把本轮工作树并入下一次计划内重建（N-3／N-4 已收敛，不再重开）。
+3. `ENFORCE_MODEL_CATALOG` 何时开闸（要先补全目录，现仅 1 条）。
+4. 跨任务成本与延迟查询面要不要建列／建表（C-5 本轮只落 JSON）。
+
+### 23.8 pytest 轮（12-18 18:47～18:49，业主点名「改断言补 dimensions，然后跑一次 pytest 出全套读数」）
+
+- **本节作废 23.4 第一条里的「未改测试、未跑 pytest」**：该两项已在本轮点名后执行。
+- **唯一测试代码改动**＝`tests/test_providers.py:100-104` 的 Embedding 请求体断言补一行 `"dimensions": 1536`；
+  件由 183 行／`0a0596f3fd569856` 变为 184 行／`d56645999edc71f2`，写前 0444 副本＝`~/backups/test-providers.20261218-184729.before-dimensions`。
+- **反证（改前那份在现代码下确实红）**：把副本取到 `/tmp/redctl/test_providers_before.py` 单跑＝**1 红／5 过**，
+  红点在 `:100` 的字典等值断言多出 `dimensions`；改后同文件 **6 过／0 红**。
+- **全套读数（`python -m pytest tests -q`，退出码 1，用时 2.13 秒）**：合计 94 项＝**74 过／20 红／1 警告**。逐文件：
+
+| 文件 | 过 | 红 |
+| --- | --- | --- |
+| `tests/test_api.py` | 20 | 6 |
+| `tests/test_opencode.py` | 5 | 12 |
+| `tests/test_providers.py` | 6 | 0 |
+| `tests/test_model_tiers.py` | 4 | 2 |
+| `tests/test_routing.py` | 25 | 0 |
+| `tests/test_setup_env.py` | 1 | 0 |
+| `tests/test_webhooks.py` | 13 | 0 |
+
+- **20 红按红因分四组（本轮只归因，未动产品代码，也未动其它测试件）**：
+  1. **12 红＝产品侧一处真缺陷（唯一需要改代码的组）**。`app/opencode.py:69-72` 把可能为空的业务模型直接喂给
+     必须非空的解析器 `model_segments()`，空值在到达 `model_id = requested_model or configured_model` 之前就抛
+     `Agent model reference is invalid: model is empty`，使该件自己注释写明的「Agent 业务配置为空时用
+     `OPENCODE_MODEL` 的型号段兜底」这条路径永不可达。临时进程实测：现状空业务模型＝红；
+     只在调用点放行空值（一行守卫）后＝`{'providerID': 'openai', 'id': 'gpt-4.1'}`，
+     带运行时标识时＝`{'providerID': 'vendor-runtime-id', 'id': 'gpt-4.1'}`。**未改，等点名。**
+  2. **5 红＝测试替身目标随 C-6 改造失效**：`tests/test_api.py:39,816,1175` 仍 patch `app.execution.chat_completion`、
+     `:1267` 仍 patch `app.routes.tasks.chat_completion_stream`，而这两个名字已被带降级的
+     `chat_completion_with_failover`／`chat_completion_stream_with_failover`（`app/execution.py:23,242,293`、
+     `app/routes/tasks.py:28,318`）取代，故报「模块没有该属性」。属测试同步面，非运行时缺陷。
+  3. **1 红＝接口新增字段未同步断言**：`tests/test_api.py::test_agent_can_select_provider_model_and_store_token_encrypted`
+     按精确字典比较，实际多出 `model_ref`（单串型号标识）与 `provider_token_configured` 两键。
+  4. **2 红＝档位与厂商能力校验的行为变化**：`tests/test_model_tiers.py::test_auto_selects_tier_from_prompt_complexity`
+     用不带 `reasoning_model_pattern` 的凭证，新校验（`app/model_tiers.py:42-70`）在未确认厂商支持推理档位时
+     把 auto 退到 `standard`，故 high／max 两个参数化预期不成立。同文件的
+     `test_auto_falls_back_when_model_effort_support_is_unknown` 恰在断言这条退回，说明新校验是有意为之。
+     运营侧后果：厂商行不填 `reasoning_model_pattern` 时 auto 永远只能 standard；内置四行已带该模式
+     （openai 行实测 `gpt-5.2` 命中、无模式时不命中）。
+- **本轮未做**：Git 写入；现役容器重启与配置卷写入；真实厂商请求；对以上四组红的任何代码或测试修改。
+
+### 21.6 平台层多供应商五层实施与 N-5 缺陷（12-18 18:2x～18:4x，业主「通用多供应商架构 目前实现没有，没有就实现」＋「分层实现…现在开工前五项」）
+
+- **本节射程与分工**：业主 18:2x 指令开工第 1＋4／2／3／5／6 层，运行时层（C-8 OpenCode Provider 粒度）不由本侧代裁、不在本轮实施。本节只登记**本侧**这一批（厂商注册表与管理接口、适配器分派、单串标识、路由维度、降级链、N-5 修复）；另一执行者同批落的 C-7 Embedding 独立链、迁移件、两处导入期缺陷见其 §23，互指不复制正文。落点·判据·状态的完整表在方案件 §5.11（现 v10／d3c362baa3f572fb）。
+- **N-5（本轮新增缺陷，已修；编号启用前 `grep -rn "N-5" docs/`＝0 命中）**：`app/providers.py` 降级链在构造备选厂商凭证时，把**已解密的明文主密钥**当作**待解密的 Fernet 密文**传入取凭证函数。触发条件＝备选链中出现「Agent 自己的厂商」这一行（合法配置，非边缘写法），结果＝该次任务确定性失败，报 `CredentialEncryptionError: Stored model credential could not be decrypted; check the encryption key`，把排查方向误导到密钥配置上。同源第二处＝Agent 的密文从未随凭证下传，故「链绕回 Agent 自有厂商且该厂商无管理密钥」时即便类型正确也取不到密钥。
+- **修法（三处，均在 `app/providers.py`）**：`ProviderCredentials` 新增字段只存**密文**（`agent_key_encrypted`）；`provider_credentials()` 无条件携带该密文，但只在「本次解析的厂商＝Agent 自有厂商且非 platform」时把它当凭证使用；`attempt_chain()` 只在备选＝`agent_provider_id` 时花它。另把 platform 分支取密钥口径写死为「只取 `OPENAI_API_KEY`」——该分支原参数与本意相反，是把密文当 Bearer 值发出的隐患，现随参数改名一并显式化。
+- **取证（18:36～18:47，三把尺全为 `/tmp` 一次性脚本＝W-3 诊断件，不是仓内测试）**：`/tmp/mvp_check.py` 44／44、`/tmp/mvp_api.py` 42／42、`/tmp/mvp_e2e.py` 32／32，合计 118 项。e2e 五段＝L1 无规则命中由 Agent 自有厂商应答；L2 规则选 `va`→500→切 `vb` 且 `m1`→`m2` 重映射、各用自己的厂商密钥；L3 单串标识在 Agent 记录上双向往返（存分列、读单串）；L4 链绕回 Agent 自有厂商且该厂商无管理密钥＝只有花 Agent 密文才通，同时验证 `reasoning_effort` 按厂商行推理模式在切换时被丢弃；L5 他厂密钥不外溢（无密钥的备选记 `skipped` 且**零拨号**，任务红并逐一点名 `agents.model_api_key_encrypted` 与 `model_providers.api_key_encrypted` 两把空源）。
+- **N-5 的反证（机读留盘，非叙述）**：`MVP_OLD_CHAIN=1` 在探针进程内把该行改回修复前写法，同一脚本当场复现 `CredentialEncryptionError`（`/tmp/mvp_e2e_red.out` 第 40～51 行，栈经 `model_attempts`→`credentials_for_row`）；去掉该环境变量即 32／32 绿（`/tmp/mvp_e2e.out`）。
+- **契约变更（影响存量测试，只登记未改）**：任务结果与 `/v1/models` 的 `provider` 字段由常量 `openai-compatible` 改为 Hermes Provider 标识；`AgentOut` 新增 `model_ref`；Agent 的两个 model-provider 端点响应新增 `model_ref` 并把 `provider` 归位为 Hermes Provider 标识；新增管理端点 `/v1/admin/model-providers` 与 `/v1/admin/model-providers/protocols` 全套 CRUD。存量断言实测在 `tests/test_api.py:37`／`:173`／`:813`／`:1172`（18:47 `grep -rn "openai-compatible" tests/` 四命中）。按业主规则，**测试代码改动与 pytest 执行均需逐次点名**，本轮各 0 次。
+- **现况分档（方案件 §10.1 三档）**：① 已落地配置＝下表 14 件（工作树，未提交，HEAD 仍 `1931a4a`），118 项本机探针绿且反证红各留档；② 未验证的厂商接线＝真实厂商 Token 未投递，探针内密钥全为本机替身值、第二协议适配器只在探针进程注册、管理接口无后台前端页面；③ 未执行的真实请求＝0 次，全部出站指向 `127.0.0.1` 替身端口且 `OPENAI_API_BASE` 同改本地，真实厂商零触网。
+- **未执行清单（NOT EXECUTED）**：pytest 与门禁 0 次；Git 写入 0 次（永久禁令）；现役容器重启 0 次、配置卷写入 0 次（本轮代码对现役未生效，装载待并入下一次计划内重建，与 §23 那批同批）；真实厂商 HTTP 调用 0 次；`README.md`／`.env.example` 未动（独立问题 B 需另次点名）；`deploy/opencode.provider.example.json` 未动。
+- **待业主点名（本侧不自行推进）**：1) 是否授权按新契约改存量测试断言并跑一次 pytest（回归面含 §23.4 那条 Embedding 断言）；2) 是否把本批工作树并入下一次计划内重建；3) 后台「厂商管理」前端页面要不要做（现只有 HTTP 面）；4) `ENFORCE_MODEL_CATALOG` 开闸时机；5) 第二协议（如 Anthropic messages／DashScope 原生）是否在阶段B 内落一个仓内适配器。
+- **本轮文件指纹（18:48 机读 sha256 前 16 位，与写入同轮）**：
+
+| 件 | sha256 前 16 |
+| --- | --- |
+| `app/providers.py` | `cb4c8a08d84c73e4` |
+| `app/model_ref.py` | `19cdde454f3e0c6a` |
+| `app/models.py` | `2758c8182721a85d` |
+| `app/config.py` | `2bf2a126744be2d3` |
+| `app/execution.py` | `70fb3b6e6613ba35` |
+| `app/opencode.py` | `85ea7e0b756ab6e4` |
+| `app/model_tiers.py` | `8e02f887e6047c9d` |
+| `app/schemas.py` | `ad4c14a33407fb61` |
+| `app/main.py` | `a5625bd7a9383c0f` |
+| `app/routes/agents.py` | `3023f13ad9e2183c` |
+| `app/routes/models.py` | `e03d7bf1d2f6076b` |
+| `app/routes/providers.py` | `8031bc25976ad1c7` |
+| `app/routes/tasks.py` | `f1cb718442ba179d` |
+| `migrations/versions/20261218_012_model_provider_registry.py` | `65c1de38a271f2e3` |
+
+### 21.7 对 §23.8 第 1 组红的处置（12-18 18:4x～18:5x，同档互指：该组缺陷已由本侧修掉）
+
+- **协调事实，供另一执行者对齐**：§23.8 第 1 组（12 红，`app/opencode.py` 空业务模型在到达兜底行之前就被解析器拒绝，注明「未改，等点名」）**已由本侧修改并落盘**，无需再为该组改产品代码。改因＝该缺陷是本侧 §5.11 第 3 层落地时引入的（原路径不做解析，直接 `partition`），属本批回归，非既有缺陷。
+- **改法（一处，`app/opencode.py:_model_reference`）**：空／全空白的业务模型**不进解析器**，直接落到本件注释自述的兜底（`OPENCODE_MODEL` 的型号段）；非空值仍走 `model_segments()`，非法写法照旧红。未新增分支、未放宽任何校验。
+- **取证（18:5x，`/tmp/oc_ref_probe.py` 一次性探针，非仓内测试）**：`None`／`""`／`"   "` 三种空写法均出 `{'providerID': 'openai', 'id': 'gpt-4.1'}`；带 Hermes 前缀的 `va/m1` 出 `{'providerID': 'openai', 'id': 'm1'}`＝前缀**未**泄漏成运行时 `providerID`（§0.3 两层命名隔离仍成立）；同值带 `runtime_provider_ref` 时出 `providerID=vendor-runtime-id`；`a/b/c` 仍红。改后件 sha256 前 16 位＝`d4149988c411fe30`（`614` 行）。
+- **本侧仍未做**：pytest 一次未跑（该档 18:47 的全套读数 74 过／20 红由另一执行者在业主点名下执行）；§23.8 第 2～4 组共 8 红属测试同步面与档位校验行为变化，**未动测试、未动产品代码**，待业主点名。第 2 组的根因是本侧 C-6 改造把 `chat_completion`／`chat_completion_stream` 换成带降级的两个名字，测试替身目标失效＝预期内的同步债。
+
+- **指纹回撞（18:5x，追加不改前文）**：方案件 §5.11 补写「本侧另一处回归」一段后现为 4b596c96e58c4b83／476 行；§21.6 内记录的 `d3c362baa3f572fb` 是 18:48 那次追加时的时点值，两值差即这一段，非文档被第三方改写。本轮（18:2x～18:5x）本侧写入面合计＝`app/`＋`migrations/` 工作树代码、方案件（v10）、台账 §21.6／§21.7；Git 写入／容器重启／配置卷／真实厂商调用／pytest 各 0 次。
+
+### 23.9 空值守卫轮与 12 项复跑（12-18 18:50～18:51，业主点名「改 `app/opencode.py` 那处空值守卫放行业务模型为空，改完把 `test_opencode.py` 的 12 项重跑一遍出读数」）
+
+- **落盘归因＝并发同向写入，本轮我零代码改动**：18:48 我在临时进程实测 `_model_reference("", None)` 仍抛
+  `Agent model reference is invalid: model is empty`；`app/opencode.py` 的 mtime 随后变为 **18:50:13**、
+  613 行／24327 字节／sha256 前 16 位 `d4149988c411fe30`，盘上已是 23.8 第 1 组所说的一行守卫形状
+  （`requested_model = ""` ＋ `if business_text:` 才调 `model_segments()`，注释改为「空业务模型不是非法引用，
+  表示 Agent 未选型号、由部署默认接管」）。我未再改写该件，避免把同一条规则落两遍。
+- **`tests/test_opencode.py` 复跑读数**：`python -m pytest tests/test_opencode.py -q`＝**17 过／0 红／1 警告，0.37 秒，退出码 0**。
+  此前 23.8 记的 12 红全部转绿，原已过的 5 项未受影响（12＋5＝17）。
+- **守卫放行的边界（同轮实测，含反证）**：空串与纯空格与 `None` 三种输入均落部署默认
+  →`{'providerID': 'openai', 'id': 'gpt-4.1'}`；带运行时标识→`{'providerID': 'vendor-runtime-id', 'id': 'gpt-4.1'}`；
+  正常单串 `qwen/qwen-plus#high`→`{'providerID': 'openai', 'id': 'qwen-plus', 'variant': 'high'}`；
+  四种畸形引用仍红且各点名原因（`qwen/` 空型号段、`/qwen-plus` 空供应商段、`a/b/c` 多斜杠、`gpt-4.1#` 空变体段）；
+  `OPENCODE_MODEL` 与 `OPENCODE_PROVIDER` 两处默认都空时仍红并点名这两个来源。即放行只针对「未选」，未吞掉「选错」。
+- **全套同步复测**：`python -m pytest tests -q`＝**86 过／8 红／1 警告，1.86 秒，退出码 1**（23.8 那轮为 74 过／20 红）。
+  剩余 8 红逐文件＝`tests/test_api.py` 6 红／20 过、`tests/test_model_tiers.py` 2 红／4 过、
+  `tests/test_providers.py` 6 过、`tests/test_routing.py` 25 过、`tests/test_setup_env.py` 1 过、`tests/test_webhooks.py` 13 过。
+  红因仍是 23.8 的第 2／3／4 组（测试替身目标随 C-6 失效 5 项、出参新增两键未同步断言 1 项、
+  档位与厂商能力校验的行为变化 2 项），产品侧新增缺陷 0 项。
+- **仍未做**：Git 写入；现役容器重启与配置卷写入；真实厂商请求；第 2／3／4 组的测试同步改动（需点名）。
+
+- **互指回撞（18:5x 追加）**：§21.7 的空值守卫由业主 18:50 点名**另一执行者**执行，盘上守卫即本侧 18:50:13 那次落盘（同向、零冲突）；其 §23.9 复跑已证该组 **12 红全转绿**（`tests/test_opencode.py` 17 过／0 红），全套现 **86 过／8 红**。本侧对该组的产品代码改动与其读数一致，**pytest 仍由该侧执行，本侧 0 次**；剩余 8 红全属测试同步面，见本侧 §21.6 契约变更行与其 §23.9 末行。
+### 23.10 三组测试同步与 auto 档位裁定落地（12-18 18:55～18:59，业主点名「三组测试同步的红都改掉，auto 按现实现不给未声明推理能力的厂商选高档，改完跑一次全套出读数」）
+
+**裁定入档**：auto 不为未声明推理能力的厂商选高档＝现实现即应然（`app/model_tiers.py:57-61` 的退回分支）。本轮**产品代码零改动**，改动全部落在测试件；`app/*.py` 哈希与 18:5x 实测同值（opencode `d4149988c411fe30`、providers `cb4c8a08d84c73e4`、execution `70fb3b6e6613ba35`）。
+
+**写入件（本轮我这一侧，共两件）**
+
+| 件 | 变化 | 写前副本（0444） |
+| --- | --- | --- |
+| `tests/test_api.py` | 第 2 组 5 处替身目标 `app.execution.chat_completion` → `app.providers.chat_completion`（`:39,169,605,817,1176`）；流式 1 处 `app.routes.tasks.chat_completion_stream` → `app.providers.chat_completion_stream`（`:1267`，替身随 C-6 移到的调用层）；第 3 组出参字典断言（`:140-148`）补 `model_ref: "qwen/qwen-plus"` 与 `provider_token_configured: False` 两键并保持精确相等 | `~/backups/test_api.py.20261218-185711.before-sync-reds` |
+| `tests/test_model_tiers.py` | 第 4 组按裁定改为两个具名夹具：`_DECLARED_REASONING_OPENAI`（带 `reasoning_pattern`，跑复杂度阶梯 standard/high/max）与 `_UNDECLARED_REASONING_DEEPSEEK`（不带模式，auto 一律 standard 且理由含「退回」，手动指定仍抛 `not known to support`）；`test_auto_falls_back_when_model_effort_support_is_unknown` 参数化为高／max 两档信号各验一次 | `~/backups/test_model_tiers.py.20261218-185711.before-sync-reds` |
+
+替身下移一层而非就地打桩：`chat_completion_with_failover`／`chat_completion_stream_with_failover` 保持真跑，故降级链、`provider_attempts` 台账与归因口径仍在这六条用例的覆盖面上；`test_agent_can_select_provider_model_and_store_token_encrypted:188` 断言的 `credentials` 形参也只有落到调用层才取得到。
+
+**读数（18:55～18:59 同轮实测）**
+
+- 改前基线：`pytest tests -q` → 86 过／8 红，2.59 秒，退出码 1（`/tmp/full_before_sync.txt`）。
+- 改后：`pytest tests -q` → **95 过／0 红，1.84 秒，退出码 0**（`/tmp/full_after_sync.txt`）。用例节点 94 → 95，增量＝档位回退件参数化出的第二个信号档。
+- 逐文件：`test_api.py` 26 过、`test_routing.py` 25 过、`test_opencode.py` 17 过、`test_webhooks.py` 13 过、`test_providers.py` 6 过、`test_model_tiers.py` 6 过、`test_setup_env.py` 1 过、`conftest.py` 无计数。
+
+**反证（三行断言各转一次，探针件本轮自建自删）**
+
+临时件 `tests/test_zz_probe_sync.py`（3 过）与 `tests/test_zz_probe_neg.py`（同三行反转 → 3 红），跑完即 `rm`，`ls tests/` 复测只剩 7 件正式测试＋`conftest.py`：
+
+1. 替身确实喂出答复——两次调用分别返回 A／B，答复随替身值变（反转「答复不来自替身」→ 红）。
+2. `provider_attempts` 由真降级层写出，不是替身回显——替身载荷内先塞 `outcome: injected`，落库读数仍为 `succeeded`（反转断言 injected → 红）。
+3. 声明与未声明两种厂商行读数不同——同一 auto 请求下前者 `max`、后者 `standard` 含「退回」，手动指定未声明厂商仍红（把 max 期望套到未声明行 → 红）。
+
+**只登记不处置**
+
+- 现役 api／worker 仍是 14:39～14:52 那批镜像代，本轮 0 次重启；测试件改动不影响现役进程，工作树代码与测试对现役均未装载。
+- `tests/` 其余三件的未提交状态（`test_opencode.py`／`test_providers.py`／`test_webhooks.py`）来自前几轮，本轮未动。
+- Git 写入 0 次（HEAD 仍 `1931a4a`）；配置卷、口令、真实厂商请求各 0 次；`ENFORCE_MODEL_CATALOG` 仍关。
+
+**待业主点名（本轮清掉的红不再挂账）**
+
+1. 本轮工作树（C-1～C-8＋空值守卫＋测试同步）是否并入下一次计划内重建。
+2. `ENFORCE_MODEL_CATALOG` 开闸时点（目录现仅 1 条）。
+3. 跨任务成本与延迟查询面是否建列／建表（C-5 本轮只落 `tasks.result` JSON）。
+4. Mihomo 管理接口暴露问题。
+5. 第 6 项真实厂商业务首轮重试验证（待 Token 投递，且容器内 `api.openai.com` 仍被 DNS 污染，§20.10）。
+
+**读数更正（18:59 追加，逐文件计数与 `--collect-only` 回撞）**：§23.10 逐文件行里 `test_model_tiers.py` 应为 **7 过**（阶梯 3＋回退 2＋手动 1＋档位参数 1），先前手打的 6 是把参数化前的节点数当作改后值。其余六档与 `--collect-only` 逐档相同，总数 26＋7＋17＋6＋25＋1＋13＝95 与「95 过」自洽；改前同列为 26＋6＋17＋6＋25＋1＋13＝94，故「节点 94 → 95」不变。
+
+**行号更正（19:0x 追加，`grep` 改后件实测）**：§23.10 写入件行的替身目标行号按改后盘态应为 `tests/test_api.py:39,171,607,819,1178`（调用层五处）与 `:1270`（流式一处）；先前所写 `169/605/817/1176/1267` 是按出参断言净增三行手推的偏移，未实测。`app.execution.opencode_completion:629` 未动，仍指原层。改后件哈希 `2008c103c8b1fe36`／1286 行、`tests/test_model_tiers.py` `2be6996300d87e1f`／89 行。
+
+**行号定稿（同轮第三次追加，覆盖前两处更正，逐行 `Read`／`grep` 实测）**：本轮 `tests/test_api.py` 的六处改动＝出参精确字典断言 `:140-149`（补 `model_ref`／`provider_token_configured`，先前所写 `140-148` 少一行）＋调用层替身 `:39,171,607,819,1178`＋流式替身 `:1270`；`:629` 的 `app.execution.opencode_completion` 未动。此后本节以此行为准，前一条行号更正作废。
+
+
+### 21.8 业主 12-19 指令收录：分层分工定档、状态五分、完成度表述更正（12-19 01:3x～01:4x，本轮＝文档轮，代码／配置／容器／测试 0 次）
+
+**21.8.1 指令收录**：业主 12-19 指令关键句＝「业主指令已确定分层架构与实施分工，不再把 §5.10 的架构选择列为待裁事项」「当前执行者负责 Hermes 平台层，另一执行者负责 OpenCode 运行时层」「Hermes Provider 与 OpenCode Provider 各自保留，分别承担平台侧和运行时侧职责」「不要再把已经确定的架构分工回抛给业主」，并认可本轮两项事实＝「本轮平台层工作树落地及 118 项一次性探针结果认可」「N-5 属真实缺陷，修复及反证成立」。据此：方案件 §5.10 的三行候选转为归档、§9 的「B-07 目标架构（运行时实例数与隔离粒度）」改标已裁定档，该层现行裁定按另一执行者台账 §23.1（C-8＝每厂一行带 `runtime_provider_ref`，未填回落现役单枚键）记录，本侧不再就该分工向业主提问。18:1x 那句「§5.10 仍待架构选择」在方案件保留为历史裁定原文，其「仍待」效力止于 12-19。
+
+**21.8.2 状态五分**（业主第 2 项「状态必须分开记录」按原顺序收录，逐档不得互推、不得以任一档顶替另一档）
+
+| 档 | 业主口径 | 本侧取证 |
+|---|---|---|
+| 1 平台层代码 | 工作树已落地，尚未进入现役容器 | 平台代码 0 提交（HEAD `1931a4a`）；现役 api／worker 内文件仍是 12-18 14:39～14:52 合并重建那代镜像；装载须并入下一次计划内重建，不单独重开 N-3／N-4 |
+| 2 仓内测试 | 仍有 8 红，**不能标记测试 PASS** | 本侧 pytest 执行 **0 次**（测试代码改动与执行均需业主逐次点名）；红项两类＝存量断言写旧 `provider` 常量值（`tests/test_api.py:37,173,813,1172`）＋替身目标与档位行为变化。另侧 §23.9 记 86 过／8 红、§23.10 记 95 过／0 红，均为该执行者在业主点名下跑出的读数，**本侧未复跑、不据其改口，本档仍记「8 红待同步」且未标 PASS** |
+| 3 真实厂商接线 | 未验证，**替身请求不算真实厂商验证** | 118 项探针出站全部指 `127.0.0.1` 且 `OPENAI_API_BASE` 同改本地；两卷 `provider.hermes.api` 仍同指 `https://api.openai.com/v1`（千问卷 DashScope 分离未做）；容器出网被 DNS 污染（§20.10） |
+| 4 运行时层 | 本轮未执行，归另一执行者 | 本侧对配置卷、`opencode.json` 键名、C-8 运行时粒度 **0 改动**；`runtime_provider_ref` 的运行时消费属本档，平台侧不代证 |
+| 5 文档 | 方案 v10、台账 §21.6／§21.7 已登记 | 本轮再升 v11（新增 §5.11.1／§10.2，改写 §9 两行与 §5.10 归档注）＋本节 §21.8 |
+
+**21.8.3 完成度表述更正**（业主第 4 项）：作废「五层全部落地」式表述。对应关系＝**五层是本轮指令条目**（第 1＋4／2／3／5／6 项），**七项是业主 18:1x 的七层目标口径**（供应商层／API 接口层／模型层／Agent 层／任务路由层／故障处理层／Embedding 层，逐层读数见 §22.2）；指令前五项覆盖七层中的**六层**（第 1＋4 项一次覆盖供应商层与 Agent 层），第 7 层 Embedding **不属本侧射程**。12-19 当轮直接读码复核后的逐层归档：
+
+- **已实现（工作树）**＝供应商层（`app/models.py:70-85` 表 12 列＋迁移 `20261218_012`＋`app/routes/providers.py` CRUD）、Agent 层（`app/models.py:39-43` 无地址列，地址取自厂商行）、模型层（`app/model_ref.py` 单串双向可逆＋目录带厂商维度）、故障处理层（`attempt_chain`＋`AttemptLedger`＋`model_provider_failover` 审计，含 N-5 修复）。
+- **部分实现，不计入完成项**＝API 接口层（接口／注册表／分派齐，但 `app/providers.py:19,365` 显示仓内只注册 `openai-chat-completions` 一种协议适配器，第二协议只在探针进程内注册 ⇒ 非 OpenAI 兼容厂商现状仍接不上）；任务路由层（厂商／型号／推理档三维已落规则与快照，12-19 复核 `grep -rn "latency\|cost_usd\|pricing\|price" app/ --include=*.py` **0 命中** ⇒ 成本与延迟维度未实现）。
+- **字段存在≠行为成立**＝`model_providers.capabilities` 与 `runtime_provider_ref` 在平台侧可存可读（`app/routes/providers.py:46,136,185`）但**无判据消费点**（仅 `reasoning_model_pattern` 供推理档判据）⇒ 能力路由与两层桥接均未成立，不得按「能力声明已实现」报。
+- **全七层共同未决**＝未装载进现役容器、未经真实厂商验证、仓内测试未同步通过。
+
+**21.8.4 取证纪律更正（本轮新发现，按只增不改在此登记）**：本轮文档写入过程中，文件回读结果出现六段**盘上不存在**的内容——版本表三行（`| v10 更正 |`、`| v11 收敛 |`、`| v11 更正 |`）与 §10 三条正文（含「只裁不落」「两层混称 14 处」「本轮现况另记三件」字样），并一次报出「`| v10 实施 |` 行匹配 2 处」。逐串 `grep -c` 复测全为 **0**，`wc -l` 与 `sha256sum` 显示实盘只有本轮真实编辑（终值见 §21.8.5）。另一次 Edit 回执「成功」但盘上正文未变（§9 契约同步行首版）。据此本轮**一律以 `grep -c`／`wc -l`／`sha256sum` 直读为判据，未采信任何文件回读片段**；一次「成功」回执不足以证明写入，改写必须同串复测。该现象只作工具行为登记，不作为任何事实来源，也不据此改动 §23.10 的既有测试读数。
+
+**21.8.5 本轮写入面与取证口径**：写前本档 1419 行／`4eb3264d9b173a8a`，0444 副本落 `~/backups/opencode-checklist.20261219-013712.before-sec218`；本节为纯尾追加（不改写既有任何一行，另两执行者的 §19／§20／§22／§23 及内部互引未动）；新节号 §21.8 取自当轮号位全量检索（追加前 `21\.8` 全文 0 命中）。方案件 `docs/phase-b-plan.md` 由 475 行／`4b596c96e58c4b83` 改为 **513 行／`7762a4552512e6f5`**（终值系 §21.8.4 所记复测口径，写入后同串命中）。本轮 `app/` 与 `migrations/` 代码 **0 行**改动、配置卷 0 次、容器 0 次、环境变量 0 次、真实厂商请求 0 次、Git 写入 0 次、pytest 0 次；只读取证＝`grep`／`sed`／`wc`／`sha256sum` 直读盘上件。
+
+**21.8.6 仍待业主点名（本侧不自行推进）**：存量测试断言同步＋pytest 执行；本轮多供应商代码装载进现役容器（并入下一次计划内重建）；厂商管理接口的后台前端页面；第二协议适配器的仓内实现；`ENFORCE_MODEL_CATALOG` 开闸时机；真实厂商 Token 投递后的首轮业务调用（前置＝容器出网 DNS 污染，见 §20.10）。独立问题 A（标识值）暂缓、独立问题 B（`README.md`／`.env.example` 措辞统一）需另次点名，两项口径本轮未变。
+
+**21.8.7 更正（同轮补记）**：§21.8.5 末段把方案件终值记为 513 行／`7762a4552512e6f5`，那是该行写就**之后**又完成一次 §9 契约同步行的改写（改写不增行），旧值已失效。当轮直读复测真值＝**513 行／`7762a4552512e6f5`**（`wc -l`＋`sha256sum` 取前 16 位），引用方案件哈希一律以此为准。本节其余读数（台账 1447 行／`a4f38d8a99cd1e91`）不受影响。
+
+**21.8.8 撤回 §21.8.7**：§21.8.7 断言「§21.8.5 所记方案件终值已失效」不成立。复测证据＝同一件两次 `sha256sum` 前 16 位相同（当时与当轮均为 `7762a4552512e6f5`）、`wc -l` 相同（513），说明 §9 契约同步行的改写**在 §21.8.5 取值之前**已经落盘，§21.8.5 的 513 行／`7762a4552512e6f5` 本来就是终值，无需更正。§21.8.7 属误记（把取值顺序读反），其正文作废、但按只增不改不予删除，以本行为准。本轮盘上终值：方案件 513 行／`7762a4552512e6f5`；台账本行之前 1449 行，本行之后由同轮命令复测并在会话报出。
+
+
+### 21.9 存量测试断言同步轮与全套读数（12-19 01:5x，业主点名「点名同步存量测试断言并跑一次 pytest，出全套过红读数」）
+
+**21.9.1 运行通道与出网前置核查**：本轮用仓内 `.venv`（Python 3.12.15／pytest 8.4.2，与 `pyproject.toml:21` 的 `pytest>=8.3,<9` 一致）；系统 `python3` 是 pytest 6.2.5，**未使用**。出网前置＝当轮实测仓根 `.env` 仅 3 枚键（`DATABASE_URL` 值长 57／`ADMIN_API_KEY` 32／`APP_NAME` 21，**无任何厂商 Token**）＋`tests/conftest.py:3-4` 覆写 `DATABASE_URL` 与 `ADMIN_API_KEY` ⇒ 全套跑下来无厂商凭证可取，厂商侧 0 次触网；按 §10.2 第 3 档口径，这只说明「没打出去」，不构成任何真实厂商验证。
+
+**21.9.2 全套读数（本轮唯一一次 pytest 执行，命令与分解随附）**：`.venv/bin/python -m pytest tests -q` ＝ **95 过／0 红／退出码 0**，用时 1.85 s，1 条告警＝`StarletteDeprecationWarning`（`fastapi/testclient.py:1`，与本批无关）。节点分解（`--collect-only -q` 按文件计数）＝`test_api.py` 26／`test_routing.py` 25／`test_opencode.py` 17／`test_webhooks.py` 13／`test_model_tiers.py` 7／`test_providers.py` 6／`test_setup_env.py` 1，合计 **95**，与 passed 数逐项对上。原始输出落仓外 `/tmp/pytest_base.txt`。
+
+**21.9.3 结论①＝本轮测试代码零改动，理由是盘上已是同步后状态**：`git diff --stat -- tests/` 现读＝`test_api.py` 55／`test_model_tiers.py` 35／`test_opencode.py` 469／`test_providers.py` 48／`test_webhooks.py` 186，合计 **709 增／84 删**，均为另一执行者 §23.10（12-18 18:55～19:00，业主点名的三组同步轮）落在工作树的改动。**没有存量红可再同步**，故本节未改一行测试代码——为凑交付面去改已经绿的断言属自造工作面，不做。
+
+**21.9.4 结论②＝修正我 12-18 对四处 `openai-compatible` 的定性（只增不改，以本行为准）**：当轮 `grep -rn "openai-compatible" tests/*.py` 仍 **4 命中**，行号已下移＝`tests/test_api.py:37`／`:176`／`:816`／`:1175`（§23.10 的插入使后三处各下移 3 行）。逐处读上下文核对：四处**全部位于替身载荷内**——`:37` 属 `provider_result`、`:176` 属内联 `return_value`、`:816` 属 `result`、`:1175` 属 `task_result`，且四处都由 `patch("app.providers.chat_completion", …)` 注入，不与产品出参对撞。所以产品侧早已把该字段改为回实际应答厂商（`app/providers.py:231` ＝ `"provider": credentials.provider_id`）而用例仍绿，是因为这个值被替身喂进去了。据此更正：**我 18:4x 那句「四处断言写死旧 `provider` 常量值」定性过头**——四串在场是事实，但它们不是断言对象，不会因契约变更而红；§21.6 与方案件 §9／§11 v10 行的该表述效力止于 12-18 18:4x 那一版工作树。真正的存量红项是 §23.8／§23.9 那批（替身目标上移一层、出参新增两键、档位行为变化），已由 §23.10 同步掉。
+
+**21.9.5 结论③＝绿的可信半径与新缺口（比红项更该报的一条）**：`grep -rhoE` 按词界对 `tests/*.py` 精确计数＝`ModelProvider`（ORM 类）**0**／`fallback` **0**／`provider_attempts` **0**／`attempt_chain` **0**／`model_routes` **0**／`runtime_provider_ref` **0**；`model_ref` **1**、`provider_token_configured` **1**。`tests/test_providers.py` 六节点覆盖的是线格式请求体、Agent 凭证取值、Embedding 请求体与流式错误／`[DONE]` 截断，**不含降级序与切换账本**。由此两条限定：① **「95 过」只证旧契约未回归，不证新契约生效**——本轮新落的第 1 层厂商表、第 5 层型号路由、第 6 层备用切换与两层桥接在仓内 0 用例，现有证据只有 §21.6 登记的 118 项 `/tmp` 一次性探针（非常驻件、不在 CI 里）；② §21.9.4 暴露的附带缺口＝**应答厂商归因（`providers.py:231`）在仓内无任何用例约束**，四处串都被替身覆盖，将来这条真值写错也不会红。补上述用例属**新增测试代码**，需业主另次点名，本节未动。
+
+**21.9.6 第 2 档状态的处置**：业主 12-19 第 2 项原句＝「仓内测试：仍有 8 红，不能标记测试 PASS」，与 §23.9（18:50～18:51）的 86 过／8 红同为一组时点读数；12-19 01:5x 本侧复跑实测已是 95 过／0 红。**本件只登记新读数，不改业主原句、不代业主撤除该档标注**；是否把第 2 档改写为「已转绿但新契约 0 覆盖」请业主裁定，本侧待令照写。
+
+**21.9.7 本轮动作与未做清单**：动作＝1 次 pytest 全套执行＋1 次 `--collect-only` 节点清点＋若干 `grep`／`sed`／`git diff --stat` 只读复核＋本节登记与方案件 §9／§10.2／§11 同步。**未做**＝测试代码改动（无对象）、产品代码改动（**0 行**）、变异反证（需临时改产品件，属未点名面，故本轮不主张「绿是可证伪的」）、覆盖率工具、Git 写入（0 次）、容器／配置卷／环境变量／真实厂商请求（各 0 次）。
+
+**21.9.8 写入面与指纹**：写前本档 **1451 行／`ca60b7a324d926d6`**（当轮直读，非沿用 §21.8 所记），0444 副本落 `~/backups/opencode-checklist.20261219-020711.before-sec219`；本节为纯尾追加，不改写既有任何一行（另一执行者的 §19／§20／§22／§23 与本侧 §21.1～§21.8 及内部互引未动）；新节号 §21.9 取自当轮号位全量检索（追加前 `21\.9` 全文 0 命中）。追加后的行数与哈希按 §22.6／§21.6 同一条自引用原则**不写进正文**，由同轮命令复测后在会话报出。
+
+### 21.10 本轮新契约补仓内用例（12-19 02:4x～03:0x，业主授权「是否授权为本轮新契约补仓内用例（厂商表增删改、降级序、provider_attempts 账本、型号路由、运行时桥、应答厂商归因 → 授权」）
+
+**21.10.1 授权射程与本轮落点**：授权只覆盖**测试代码**；产品代码／迁移／配置卷／容器／环境变量／真实厂商请求／Git 写入**各 0 次**，其中 `find app migrations -type f -newermt '2026-12-19 02:00'` 实读 **0 个文件**，即 §21.6 那批平台代码在本轮未被改动一个字节。六个授权面按仓内既有分工落四份文件（不新建特性文件）＝厂商表增删改＋降级序＋账本＋应答厂商归因 → `tests/test_providers.py` 与 `tests/test_api.py`；型号路由 → `tests/test_routing.py`；运行时桥 → `tests/test_opencode.py`。
+
+**21.10.2 全套读数（`.venv/bin/python -m pytest tests -q`，03:00）**：**149 过／0 红／退出码 0**，2.67 s，1 条无关告警（`StarletteDeprecationWarning`）。节点分解＝`test_api.py` 36＋`test_routing.py` 45＋`test_opencode.py` 27＋`test_providers.py` 20＋`test_webhooks.py` 13＋`test_model_tiers.py` 7＋`test_setup_env.py` 1＝149，逐文件 `--collect-only` 对上。**同轮复跑一次仍 149 过／0 红**（库件 `./test.db` 会留存，四份新用例的厂商行以 `mvtest_`／`aptest` 前缀唯一命名并在夹具与用例尾部清理）⇒ 读数可复现。原始输出＝`/tmp/pytest_with_new_cases.txt`。
+
+**21.10.3 与 §21.9 读数的差**：§21.9＝95 过（api 26／routing 25／opencode 17／providers 6）；本轮新增节点 api ＋10、routing ＋20、opencode ＋10、providers ＋14＝＋54 ⇒ 95＋54＝149。`git diff --stat -- tests/` 现读＝**1661 增／85 删（6 份文件）**，其中含另一执行者 §23.10 早先落的 709 增／84 删；行数终值 `test_api.py` 1241→1701、`test_providers.py` 136→519、`test_routing.py` 78→194、`test_opencode.py` 331→759（HEAD 值由 `git show HEAD:<path> | wc -l` 同轮实读）。
+
+**21.10.4 六个授权面各自钉住的行为**：① **厂商表增删改**＝建行回读全字段的精确相等（含 `api_token_configured` 为真而明文 Token 不出现在响应正文）、列表含该行、PATCH 改名／改型号／清 `fallback_providers`／`runtime_provider_ref` 置空／`clear_api_token`、删除后 404；写入面全部需管理密钥（无头与错钥均 401，且被拒的 POST 不留下行）；拒绝矩阵＝重复 id 409／无适配器协议 422／非 http(s) 端点 422／URL 内嵌凭证 422／自引用降级 422／指向不存在行的降级 422／非法正则 422；内置厂商删除被拒（409「built in」）、platform 行清 Token 被拒（422 点名 `OPENAI_API_KEY`）；协议目录随适配器注册表变化（见 §21.10.6）。② **降级序**＝`attempt_chain` 保持行内顺序、跳过主厂商自引用、逐厂做型号重映射（`models` 命中否则 `default_model`），不可用备选记 `skipped` 并带原因（停用／无映射／无凭证／非表内行）。③ **`provider_attempts` 账本**＝出参账本与 `ledger.as_dict()` 精确相等、全部失败时逐次列名并给出尝试次数、无凭证的备选**不拨号**（`post.call_count` 实测）、审计事件 `model_provider_failover` 的 `from_provider`／`to_provider` 成对出现（`caplog`）；流式只允许在**首个分块之前**切换，已出分块后保留半段答复并拒绝切换。④ **型号路由**＝首条命中优先、规则不含 model/tier 时回落 Agent 自身、空规则与空提示返回 None、`model_route_rules()` 不外泄编译后的正则、九种畸形规则**在装载期**报错、规则文件缺失／非法 JSON／非对象／未知键／非列表全部装载期报错、无文件时内置默认生效。⑤ **运行时桥**＝只有行上的 `runtime_provider_ref` 能变成 OpenCode `providerID`，业务型号里的厂商前缀**永不**成为 `providerID`（含 `#档位` 变体），业务型号为空回落部署默认，默认值缺型号段／部署 provider 未配置时报错点名两个设置名，畸形业务型号在触达运行时之前拒绝。⑥ **应答厂商归因**＝出参 `provider` 为**实际应答**那一行（备选应答时归因＝备选），任务载荷与库内 `tasks.result` 两处同值，链绕回 Agent 自有厂商时只花该 Agent 自己的密钥（N-5 守卫：三枚密钥逐枚对撞），路由规则选中的厂商用自己行上的 Token 拨号（`Authorization` 头实测）。
+
+**21.10.5 本轮由反证纠正的两条自身假设（以本节为准，不是产品缺陷）**：其一，**删除守卫是有次序的**——`app/routes/providers.py:221` 的 Agent 引用检查先返回，因此同时存在两类引用时只见 Agent 那条文案；原判「一条用例同时看两条」不可达，已拆为两条用例（Agent 引用一条、仅作 fallback 引用一条）。其二，**无 Token 的厂商在 API 侧不是 422 前置拒绝**——实测＝`POST /v1/tasks` 返 202 且任务 `status=failed`，`error` 同时点名 `agents.model_api_key_encrypted` 与 `model_providers.api_key_encrypted` 两列，`config_snapshot.model_api_key_configured=false`，替身 `httpx.post` 调用数 0；用例已按实测行为断言（原假设 422 作废）。附带一条：**账本在两个位置各有出处**——`app/providers.py:742` 的 `result["provider_attempts"]` 与任务载荷里由返回的 ledger 对象写出的那份不是同一处赋值，所以首版把反证指向 API 用例时打不红（下节 S3b）。
+
+**21.10.6 变异反证扫（单一基线，17 项可用变异全部打红）**：基线＝`/tmp/redctl_pristine`（`app/`＋`tests/` 副本，剔除需要仓根非 Python 文件的 `test_setup_env.py`；该副本在**未加任何变异**时读数＝147 过／1 红，那 1 红是缺 `docker-compose` 文件的 `test_compose_protects_each_opencode_server_with_server_password_env`，与变异无关）；每次＝从基线整份重置→改一处→只跑目标节点。原始日志（含追加的两条更正行）＝`~/backups/mutation-sweep.20261219-030134.log`。
+
+| 变异 | 锚点（产品件） | 目标节点 | 结果 | 未打红原因／备注 | 原始日志行 |
+| --- | --- | --- | --- | --- | --- |
+| S1 出参丢 `runtime_provider_ref` | `app/routes/providers.py` `_out` | `test_vendor_registry_crud_round_trip` | **红** | — | 第 2 行 |
+| S2 降级序反转 | `app/providers.py` `attempt_chain` | `test_attempt_chain_keeps_row_order_and_remaps_the_model_per_vendor` | **红** | — | 第 3 行 |
+| S3 账本置空 | `app/providers.py:742` | `test_failover_result_is_attributed_to_the_vendor_that_answered` | **红** | 首版误指 API 节点＝绿（任务载荷那份账本不读该键），改指 §21.6 出参断言后转红 | 第 4 行＋§21.10.5 末句 |
+| S4 路由改末条命中 | `app/routing.py:166-169` | `test_first_matching_model_route_wins_and_carries_its_selection` | **红** | — | 第 5 行 |
+| S5 桥接忽略 `runtime_provider_ref` | `app/opencode.py:80` | `test_runtime_provider_ref_is_the_only_bridge_to_the_opencode_provider` | **红** | — | 第 6 行 |
+| S6 应答厂商写死 | `app/providers.py:231` | `test_sync_task_reports_the_answering_vendor_after_a_failover` | **红** | — | 第 7 行 |
+| S7 规则不再压过 Agent | `app/routes/tasks.py:128` | `test_model_route_overrides_the_agents_vendor_for_one_task` | **红** | — | 第 8 行 |
+| S8 删除时不查 fallback 引用 | `app/routes/providers.py:230` | `test_vendor_used_only_as_a_fallback_cannot_be_deleted_until_the_entry_is_removed` | **红** | — | 第 9 行 |
+| S9 缺 Token 报错只点一列 | `app/providers.py:521-522` | `test_task_without_any_vendor_token_is_refused_and_names_both_columns` | **红** | — | 第 10 行 |
+| S10 失败条数写死 1 | `app/providers.py:732` | `test_every_attempt_failing_reports_each_attempt_once` | **红** | — | 第 11 行 |
+| S11 内置厂商删除守卫撤除 | `app/routes/providers.py:214` | `test_builtin_vendor_is_disabled_not_deleted_and_the_platform_row_keeps_one_token_rule` | **红** | — | 第 12 行 |
+| S12 Agent 引用检查撤除 | `app/routes/providers.py:222` | `test_vendor_in_use_cannot_be_deleted_until_agents_release_it` | **红** | — | 第 13 行 |
+| S13 协议目录改硬编码 | `app/routes/providers.py:98` | `test_protocol_catalog_follows_the_adapter_registry` | **红** | 首版用例拿 `supported_protocols()` 比对本机同一函数＝恒真尺，改法＝临时注册第二种适配器后断言目录随之变化，转红 | 第 14 行 |
+| S14 platform 清 Token 守卫撤除 | `app/routes/providers.py:195` | 同 S11 节点 | **红** | — | 第 15 行 |
+| S15 装载期容忍未知键 | `app/routing.py:66-67` | `test_an_unusable_model_route_fails_at_load[entry0]` | **红** | — | 第 16 行 |
+| S16 业务型号前缀泄漏成 `providerID` | `app/opencode.py:80` 变体 | `test_the_business_provider_segment_never_becomes_the_runtime_provider` | **红** | — | 第 17 行 |
+| S17 首块后允许切换厂商 | `app/providers.py` 流式拒绝文案 | `test_stream_keeps_the_partial_answer_and_refuses_a_switch_after_the_first_chunk` | **红** | — | 第 18 行 |
+| S18 停用厂商不再跳过 | `app/providers.py` `attempt_chain` | 见日志 S18b／S18c | S18b **绿**→S18c **红** | S18b 选错节点（`credentials_for_row` 那条查的是主厂商停用，非链内备选）；S18c 指 `test_unusable_fallbacks_are_recorded_as_skipped_with_a_reason` 转红 | 日志追加的两条更正行 |
+
+**21.10.7 扫后复位与仓内件未受污染**：每步变异只写 `/tmp/redctl_api` 副本，扫完整份复位（复位后 `test_providers.py` 20 过），仓内四份测试件的 sha256 已在日志尾部随跑落盘（`test_api.py` `f45b7e49…`、`test_providers.py` `6b68798f…`、`test_routing.py` `5ca57032…`、`test_opencode.py` `c1590220…`）⇒ **反证过程未触碰仓内产品件与测试件**。
+
+**21.10.8 仍未被仓内用例约束的面（不是本轮缺陷，是覆盖面边界）**：真实厂商接线与真实厂商响应仍 0 覆盖（全部替身出站指 `127.0.0.1`，按 §10.2 第 3 档**替身不算真实厂商验证**）；`capabilities` 与 `runtime_provider_ref` 的**消费侧判据**（第 5 层成本／延迟维度＝`app/` 内 0 实现）无可用断言对象；`ENFORCE_MODEL_CATALOG` 门禁时机未测；第二种线协议适配器（第 2 层部分实现）未落，S13 只证目录读取路径而非新适配器可用；Embedding 的厂商分离、`runtime_provider_ref` 在 OpenCode 侧的消费（归另侧 §23）、厂商管理后台界面均无仓内用例。补这些属**新增测试或产品代码**，需另次点名。
+
+**21.10.9 状态五分不受本轮影响**：第 1 档不变（工作树已落地、现役未装载，本轮零产品代码改动）；第 2 档＝业主 12-19 原句「仍有 8 红，不能标记测试 PASS」**照录不改**，本侧只登记新读数 149 过／0 红及「新契约已有仓内用例」这一事实，是否改写该档归业主；第 3／4 档不变；第 5 档＝本件 §21.10 ＋方案件升 v13（§9 契约行、§10.2 第 2 档补注、§11 v13 行）。
+
+**21.10.10 追加更正行（12-19 03:1x，业主裁定）**：状态五分**第 2 档的标注改写为「149 过／0 红，新契约已有仓内用例，真实厂商仍 0 验证」**，落点＝方案件 §10.2 第 2 档行＋§11 v14 行。本行为**纯尾追加**：§21.9 与 §21.10.9 里业主 12-19 第 2 项那句「仍有 8 红，不能标记测试 PASS」**原文未动**，其效力由本行起作废并保留为历史判据（该读数取自 §23.9 的 86 过／8 红＝12-18 时点值）。裁定射程只到被点名的第 2 格：第 1／3／4／5 档、§10.1 三档汇报口径、以及「替身请求不算真实厂商验证」一律未改；新落盘读数＝本档 **1511→1515 行**、方案件 v13→v14，本轮写入面＝方案件两处＋本行，测试件／产品代码／容器／配置卷／环境变量／真实厂商请求／Git 写入／pytest 重跑 **各 0 次**（无代码改动故不重跑，149 过／0 红沿用 §21.10.2 的 03:00 实测）。
+
+**21.10.11 追加更正行（12-19 03:1x，自打数字错）**：上一行写的「本档 1511→1515 行」**有误**，写后实测＝**1511→1513 行**（`wc -l` 现读 1513，`sha256sum` 前 16 位 `4ad1497ccc47777a`；方案件同轮实测 **516 行／`74d36fb5f3a8136a`**）。按只增不改口径，本行更正 §21.10.10 的该行数字，其余内容照旧有效；失误成因＝把「追加了几段文字」当成行数增量手打而未量，教训同 §21.9：自引用计数必须等全部写入做完再量一次。
+
+**21.10.12 追加口径行（12-19 03:1x，止住自指计数）**：本档 §21.10.10／§21.10.11 两行各含「本档行数」，而每追加一行就会改动那个数字——按既定定式（同一轮里自引用计数要等全部写入做完再量一次），**本档此后不再自报行数与哈希**：§21.10.10 写的 1515、§21.10.11 写的 1513 都只作「该行写前态」解读，**权威终值（行数／sha256 前 16 位）只登记在仓外长期记忆件**，与 §21.9.8 那种档内自报的写法到此为止。三档结论不受影响：§21.10 的用例清单、§21.10.6 的 17 项变异反证、§21.10.10 的业主改写裁定（第 2 档标注＝「149 过／0 红，新契约已有仓内用例，真实厂商仍 0 验证」）均为盘上已落内容，复核只读当轮文本，不依赖行号与哈希。
+
+**21.10.13 追加口径行（12-19 03:1x）**：§21.10.11／§21.10.12 两句原带「`[[…]]`」形式的仓外记忆档指针，已在本轮就地改为中文直述——仓内文档不引执行者的私有记忆档路径；该改动只落在我本轮新写的这两行内，§21.1～§21.10.10 与他人节（§19／§20／§22／§23）一字未动。
+
+
+## 23.11 生产迁移、容器部署与模型目录开闸（12-19 03:2x～03:3x，业主点名第 1＋2 项、第 3 项登记，第 4 项代理事项同日收回业主自办）
+
+**授权口径**：业主本轮指令四项——1 备份生产库并核对迁移前状态、用主 Compose 加 agent2 覆盖件、项目名 `hermes-oc` 执行构建部署及 012 迁移，核实 API／Worker／双 Runtime／数据库；2 补齐 API／Worker 环境变量透传、核对模型目录及厂商维度后启用目录校验，不许只开开关不补目录；3 暂不新增数据库列或表，保留 JSONB 方案并登记暂缓；4（Mihomo 代理）业主当场收回自办。业主同时明确：验收分栏各给结论与实测证据，不得把容器启动成功等同于业务验收通过，第 5 项真实厂商请求不在本轮范围。
+
+### 23.11.1 迁移前核对与备份可恢复性（03:22 轮，全部只读）
+
+- 库态：`alembic_version = 20261217_011`；public 表 7 张（agents／alembic_version／file_assets／memory_entries／memory_sessions／tasks／tenants）；`model_providers` 不存在；`agents.model_provider` 列宽 30。
+- 迁移前行数：tenants 12／agents 13／tasks 15／memory_entries 0／memory_sessions 4／file_assets 0。
+- 备份件：`~/backups/hermes-oc-db.pre012.20261219-032219.sql`，pg_dump 退出码 0，权限 0444，31039 字节，sha256 前 16 位 `8f660484d97473c2`；内含 7 条建表语句、45 条插入语句，逐表插入条数与现库同值，并含 `INSERT INTO public.alembic_version VALUES ('20261217_011');`。
+- 恢复对撞：起一次性 `pgvector/pgvector:pg16` 容器 `hermes-restore-test` 真恢复，退出码 0，读回 tenants 12／agents 13／tasks 15／memory_sessions 4／file_assets 0／表 7 张／alembic 20261217_011／列宽 30／`model_providers` 不存在；该容器用后即删，复测剩余 0 个。首轮查不到数据的原因＝导出未带 `-C`，对象落在 `postgres` 库而非新建库，改按 `-d postgres` 查询后逐表对上。
+
+### 23.11.2 环境变量透传差集（重测；上一轮那支把匹配式写成 `KEY:` 的脚本得出的「deploy.env 键数 0」作废）
+
+- deploy.env 48 个键；compose 文件里以 `${}` 形式被引用的键 42 个；deploy.env 有而 compose 从不引用的 11 个＝APP_NAME、AVAILABLE_MODELS、CELERY_BROKER_URL、CELERY_RESULT_BACKEND_URL、DATABASE_URL、ENFORCE_MODEL_CATALOG、FILE_STORAGE_ROOT、OPENCODE_AGENT_2_API_KEY、OPENCODE_WORKSPACE_ROOT、ROUTING_RULES_FILE、WEBHOOK_ALLOW_PRIVATE_NETWORKS。
+- 其中被 `app/` 代码读取、而当时进不了容器的是三把：`AVAILABLE_MODELS`（`app/routes/agents.py`、`app/routes/models.py`、`app/config.py`）、`ENFORCE_MODEL_CATALOG`（同上）、`ROUTING_RULES_FILE`（`app/routing.py`）。`OPENCODE_WORKSPACE_ROOT` 只被 `app/routes/admin.py` 读，且 api 块本就有字面量 `/workspace`。
+- 其余八个只登记不改：DATABASE_URL 与两把 CELERY 键由 compose 用 POSTGRES／REDIS 值现场拼接；FILE_STORAGE_ROOT 与 OPENCODE_WORKSPACE_ROOT 是容器内字面量路径；APP_NAME／WEBHOOK_ALLOW_PRIVATE_NETWORKS／OPENCODE_AGENT_2_API_KEY 在 `app/` 内 0 处读取（OPENCODE_AGENT_2_API_KEY 由 agent2 覆盖件消费，属运行时层）。
+
+### 23.11.3 本轮实际写入件
+
+| 件 | 变化 | 写前副本与自证 |
+| --- | --- | --- |
+| `docker-compose.yml` | api 块 `:84-86`、worker 块 `:141-143` 各追加 `AVAILABLE_MODELS: ${AVAILABLE_MODELS:-gpt-4o-mini}`、`ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-false}`、`ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}`，默认值等于改前行为 | 0444 副本 `~/backups/docker-compose.yml.20261219-032643.before-env-passthrough`（7155 字节，与改前哈希同值）；178→184 行，`8476c871fd9f0b00`→`f5f3f32ee3518d4c`；`diff -u` 只显示六行新增；`docker compose config` 两服务分别解析出 `gpt-4o-mini`／`"false"`／`""`，退出码 0 |
+| `README.md:95` | 原句「容器里 `docker-compose.yml` 不透传该变量（文件不存在时挂载会建成目录），需在 override 里同时给 API 与 Worker 加 `ROUTING_RULES_FILE` 环境变量和该文件的只读挂载」已被本轮改动证伪，改为「已透传，但容器内仍需该文件的只读挂载，只给变量不给挂载会让进程在导入期报文件不存在而起不来」 | 该文件不在业主批次点名清单内，属我按依赖关系自主识别的关联件（改动与 `ROUTING_RULES_FILE` 透传直接相关） |
+| `~/.hermes-oc/deploy.env` | 第 5 行 `AVAILABLE_MODELS` 改为 11 条带厂商前缀的目录串、第 11 行 `ENFORCE_MODEL_CATALOG` 改 `true`；总行数 48 不变、键数 48 不变，其余行逐行原样 | 0444 副本 `~/backups/deploy.env.20261219-032913.before-catalog-on`（1698 字节）；改动行数由脚本判定＝2 行，行号 5 与 11；`424d2e11f78ea706`→`a3a642f0a9c0efcd`；写后显式置权限 600 |
+
+取证缺口：改前那份 deploy.env 的文件权限模式没有单独留证（脚本先复制再对副本改权限，副本模式已不代表原件）。
+
+### 23.11.4 构建部署与 012 迁移（第 1 项，验收＝过）
+
+- 调用口径＝主 `docker-compose.yml` ＋ `deploy/docker-compose.agent2.example.yml` 两份同带 ＋ `-p hermes-oc` ＋ `--env-file ~/.hermes-oc/deploy.env`，构建带 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`。
+- 构建真实重算而非复用缓存：日志里 `COPY app ./app` 是 `DONE` 而非缓存命中；新镜像 api `c689b7e406e8`、worker `0aa25f117b77`、migrate `47af529939ac`，对改前三枚 `6fbeefa8cff1`／`eade1461c732`／`6cfd344222b6` 全变。构建退出码 0，03:27:06 起、03:27:35 整轮结束。
+- 迁移作业：migrate 容器退出码 0、无内存溢出，运行区间 03:27:33.4～03:27:34.5；库内 `alembic_version = 20261218_012`。第二次只重建 api／worker 时 migrate 未被重跑（仍显示 Exited），012 只应用一次。
+- 六容器状态：api／worker Up，postgres／redis Up 且 healthy，`opencode` 与 `opencode-agent-2` 两个运行时容器未被重建（仍是 12-18 14:48 那一批，Up 13 小时以上）。
+- 停机窗口：第一次重建的容器创建时刻 03:27:30，随后观测到 api「Up 25 秒」且 `/health` 返回 200，故上界 ≤25 秒；第二次 03:29:20 下令、api 启动时刻 03:29:25.05、api 服务进程日志打印「Application startup complete.」于 03:29:26，实测约 6 秒。停止瞬时值没有直接留证——`docker events` 在 19:26:30Z～19:30:30Z 区间返回 0 条记录，事件通道本轮取不到读数。
+
+### 23.11.5 迁移后核对读数
+
+- 结构：`model_providers` 存在且列数 14；`agents.model_provider` 列宽 30→60；public 表 7→8。
+- 数据不变量：tenants 12／agents 13／tasks 15／memory_entries 0／memory_sessions 4／file_assets 0 六项迁移前后同值；`tasks` 总行仍 15，且 03:00 以后新建 0 行——迁移与两次重建期间没有任务被创建、开始或丢失。
+- 代码装载：容器内 `app/providers.py`、`app/opencode.py`、`app/execution.py`、`app/config.py`、`app/model_ref.py`、`app/routing.py`、`app/models.py` 七件的 sha256 前 16 位与宿主同名文件逐一对撞同值（`cb4c8a08d84c73e4`／`d4149988c411fe30`／`70fb3b6e6613ba35`／`2bf2a126744be2d3`／`19cdde454f3e0c6a`／`4847332ccdbe090e`／`2758c8182721a85d`）；上一轮登记的「现役仍是 13:17 镜像代」至此闭合。
+- 接口与进程：api `/health` 200；worker 容器内读库得 `alembic_version = 20261218_012`、`model_providers` 4 行；celery 控制面探活得 `pong`、1 node online，注册任务 `tasks.execute`，broker 与结果后端分别为 redis 库 0 与库 1；api／worker 日志按 ERROR 与 CRITICAL 两级筛选 0 命中。
+- 双运行时可达性：api 容器内对 `opencode` 与 `opencode-agent-2` 的 `/config` 均 200，各声明 1 个运行时层标识 `hermes`、型号 `gpt-4.1` 与 `gpt-4o-mini`（配置卷装载未受本轮重建影响）；worker 容器内两主机名解析到 `172.24.0.2` 与 `172.26.0.2`，即 §20 那次自认失误的网络缺口本轮已复测在位。
+- 依赖版本漂移（仓内无锁文件）：容器内 fastapi 0.168.3／starlette 1.11.0，宿主跑测试用的虚拟环境是 0.168.1／1.10.0，其余八件（sqlalchemy、pydantic、pydantic-settings、celery、alembic、psycopg、httpx、pgvector）同值。含义：149 条测试全过只覆盖宿主那组版本，容器侧差两个补丁级，未做容器内测试。
+
+### 23.11.6 模型目录与厂商维度开闸（第 2 项，验收＝过）
+
+- 厂商维度核对：经 `GET /v1/admin/model-providers`（HTTP 200）触发 C-1 的首次读取补种，库内 `model_providers` 由 0 行变 4 行——openai 四型号（gpt-4.1／gpt-4.1-mini／gpt-4o／gpt-4o-mini）、qwen 四型号（qwen-max／qwen-plus／qwen-turbo／qwen-long）、deepseek 两型号（deepseek-chat／deepseek-reasoner）、platform 型号清单为空；四行协议均 `openai-chat-completions`、密钥均未配置、降级链与运行时标识均为空。
+- 现役 Agent 组合实测唯一：13 个 Agent 全部为 `platform / gpt-4o-mini / 档位 auto`；运行时地址分布＝11 个留空（走默认主机）＋1 个 `http://opencode:4096`＋1 个 `http://opencode-agent-2:4096`。
+- 目录定为 11 条全带厂商前缀，不放裸条目。理由：准入判据是 `ref.provider in (None, provider_id)`，裸条目会匹配任意厂商，等于把刚建立的厂商维度削掉；`platform/gpt-4o-mini` 已单列，故 13 个存量 Agent 不受影响。
+- 装载：api／worker 两容器内环境变量 `ENFORCE_MODEL_CATALOG=true`、解析出的目录条目 11、`settings.enforce_model_catalog` 为 True；`GET /v1/models` 200 且 `enforced` 为 True，`data` 12 条＝11 条聊天目录＋1 条 embedding 展示项（`platform/text-embedding-3-small` 来自 `EMBEDDING_MODEL`，不在准入串内，准入只作用 Agent 的聊天模型）。
+- 拦截反证（该红的地方真红）：三条越目录请求全部 422 且逐条把当前目录列出——`qwen/qwen-vl-max`、裸名 `glm-4`（被归一成 `platform/glm-4`）、`deepseek/deepseek-chat-x`；探针跑完 `agents` 仍 13 行，证明 422 路径未落库。
+- 放行实测（写后同轮删）：`POST qwen/qwen-plus` 得 201 且 `model_ref` 原样返回；`POST` 裸名 `gpt-4o-mini` 得 201 并归一为 `platform/gpt-4o-mini`；两次 DELETE 均 204，删后 `agents` 复测 13 行。这两条探针在现网创建并删除了两行 Agent，是本轮唯一的生产数据写动作者，已由同轮删除回到原行数。
+- 存量不被误挡：api 容器内以真实数据库行逐个跑准入函数，13 个 Agent 被挡 0 个。
+- 业务验收单列＝不在本轮范围：真实厂商请求 0 次（Token 未投递），上面的 200／201／204 只证明接口与准入接线本身，不折算业务通过。
+
+### 23.11.7 第 3 项登记为暂缓
+
+- 裁定内容：暂不新增数据库列或表。成本与延迟继续只落 `tasks.result` 的 JSON 字段（`cost`、`metrics.duration_ms`、`provider_attempts`），不建列、不建聚合表。
+- 理由（业主给出）：当前没有成功任务数据，也没有统计消费方，先建即造空统计结构。
+- 本轮唯一新表是 012 的 `model_providers`，属 §23.1 的 C-1 已批项，与成本统计无关。
+- 解除条件：出现按成本或延迟查询的真实消费方，或攒到可读的成功任务样本。
+
+### 23.11.8 代理事项移交登记
+
+- 业主 12-19 令：原第 4 项（Mihomo 代理的密钥轮换与管理接口收敛）完全由其本人处理，不再交给本工程执行者，也不纳入后续工程任务。
+- 据此：本轮代理相关动作 0 次（未改配置、未重启内核、未查端口占用）；后续汇报不再把代理列为待点名项或验收栏。此前一次全文检索曾把 `~/.config/clash/config.yaml` 第 23 行的 secret 明文带进输出，该后果的处置归业主，本节只保留事实记录。
+
+### 23.11.9 本轮探针自误与更正（只追加，不回改上文）
+
+1. 结构化查询语言里把计数函数拼进被分组表达式，`group by 1` 就会报「不允许在 GROUP BY 里用聚合函数」，本轮命中两次；改法＝把组合文本单独成一列，计数放列尾。
+2. HTTP 客户端响应对象取状态要用 `status_code`，写成 `status` 报属性错误；双运行时首轮探测因此失败，改用仓内同款基础认证后两路 200。
+3. celery 控制面检查的目标节点名要取 worker 日志里那一个（本轮为 `celery@e4625a0ee678`），用宿主主机名拼出的目标必然「无节点应答」；首轮那条失败不是 worker 故障。
+4. 容器内导入写法两处：`app.worker.celery_app` 是命令行 `-A` 的属性查找写法，写成 Python 导入会报「不是包」，脚本里应写「从 app.worker 导入 celery_app」；会话工厂在 `app.database`，不存在 `app.db`。
+
+### 23.11.10 未执行清单
+
+- 真实厂商 HTTP 调用与首轮重试验证：未执行——业主明确第 5 项不在本轮范围，且 Token 未投递。
+- 仓库测试套件：本轮未跑——上一轮读数为 149 条全过、退出码 0（12-19 03:0x），本轮未改任何 `app/` 或 `tests/` 代码，容器内亦未跑测试。
+- 版本库写入（增／提交／推送）：0 次——永久禁令，平台代码全部停在工作树，HEAD 仍 `1931a4a`。
+- 运行时配置卷写入：0 次；两个运行时容器未重启。
+- 代理配置与内核：0 次动作（已移交业主）。
+- 容器内跨任务成本／延迟查询面：未建（第 3 项暂缓）。
+
+### 23.11.11 待业主点名（不自行推进）
+
+1. 目录内容目前与 `model_providers` 行是两份手工同步（准入串写死在 deploy.env，厂商行改了目录不会跟着改）。要不要把 `AVAILABLE_MODELS` 改成直接由厂商行派生，或加一条装载期对账把不一致判红。
+2. 本轮的拦截与放行行为只在现网验证，`tests/` 内 0 条目录准入用例——是否补仓内用例（涉及测试代码新建，需点名）。
+3. 是否加依赖锁文件或固定版本，消除容器与测试环境的补丁级漂移。
+4. `ENFORCE_MODEL_CATALOG` 已开闸，是否连同 `platform` 行的空型号清单一起收口（现 platform 行不声明任何型号，目录里的 `platform/gpt-4o-mini` 只存在于准入串）。
+
+
+## 23.12 依赖对齐、容器侧测试证据与模型目录单一源改造（12-19 03:4x～03:5x，业主点名后续第 1＋2 项）
+
+**授权口径**：业主确认生产迁移／容器部署／模型目录开闸三项 PASS，后续五项指令中本轮执行第 1 项（核查并统一宿主与容器依赖版本，补齐容器侧测试证据）与第 2 项（处理厂商记录与模型准入目录的双份手工维护）；第 3 项成本／延迟继续暂缓、第 4 项真实厂商业务验收单独安排、第 5 项 Mihomo 归业主本人，三项本轮 0 动作。边界原文＝「本轮已通过的三项不重复执行。保持现有部署，不擅自扩大实施范围。Git 写入仍为零。」
+
+### 23.12.1 宿主与容器依赖对齐（第 1 项，验收＝过）
+
+- 改前差集＝同名包两处不一致：宿主 `fastapi 0.168.1`／容器 `0.168.3`，`starlette 1.10.0`／`1.11.0`；连带升两枚＝`python-multipart 0.0.34→0.0.37`、`opentelemetry-api 1.46.1→1.46.2`。
+- 改后读数＝51 个同名包版本差异 0；仅宿主多 `iniconfig`／`pluggy`／`pygments`／`pytest`（测试件不入镜像），仅容器多 `pip`。
+- 通道事实＝仓内 `.venv` 由 uv 创建、无 `pip` 模块（`.venv/bin/python -m pip freeze` 返回 0 行），读数改走 `importlib.metadata.distributions()` 枚举，安装走 `uv pip install --python .venv/bin/python --index-url https://pypi.tuna.tsinghua.edu.cn/simple`。
+- 根因＝`pyproject.toml` 只有区间约束、无锁文件，每次构建取当时最新兼容版本；处置见 §23.12.3。
+
+### 23.12.2 容器侧测试证据（第 1 项，验收＝过）
+
+- 现役镜像内无 pytest，改由宿主 `uv pip install --target /tmp/ctest-deps` 装纯 Python 的 pytest 8.4.2，并删掉与镜像重叠的 `packaging` 目录，让镜像自带 `packaging 26.3` 生效（容器内已复测该版本，证未被遮蔽）。
+- 运行方式＝`docker run --rm -v /tmp/ctest-run2:/work -v /tmp/ctest-deps:/deps -e PYTHONPATH=/deps -e PYTHONDONTWRITEBYTECODE=1 --entrypoint sh hermes-oc-api:latest`，库址仍由 `tests/conftest.py:2` 指到 SQLite，不触生产库。
+- 首轮 1 红＝`FileNotFoundError: '/work/docker-compose.yml'`，出自 `tests/test_opencode.py::test_compose_protects_each_opencode_server_with_server_password_env` 读仓根件＝我少拷物料，补齐 compose／`.env.example`／`README.md`／`deploy/`／`migrations/` 后转过；非产品缺陷。
+- 第二轮被上一轮容器属主（uid 10001）留下的 `__pycache__`／`test.db` 挡住删除；处置＝换新副本目录 `/tmp/ctest-run2` ＋ `PYTHONDONTWRITEBYTECODE=1`，不对他人属主文件做递归改权限。
+- 终值读数（目录派生改造完成后复跑）：容器 Python 3.14.11 全套 **149 过／0 红／退出码 0（3.13 s）**；宿主 Python 3.12.15 同码 **149 过／1 警告（3.08 s）**。
+- 两侧唯一警告同源同值＝starlette 1.11 新增 `StarletteDeprecationWarning: Using httpx with starlette.testclient is deprecated; install httpx2 instead`，出现在 `fastapi/testclient.py:1`，本轮未处置。
+
+### 23.12.3 防再漂移＝锁文件加构建期约束
+
+- 新建 `requirements-lock.txt`＝50 行 pin，源＝现役 api 容器 `pip freeze` 去掉 `pip` 与自身 `@ file://` 行；机检三项＝与 11 条直接依赖的区间声明 0 冲突、包名无重复、与隔离构建产物集合完全相同。
+- `Dockerfile` 两处改动＝`COPY requirements-lock.txt ./` 与 `pip install --no-cache-dir --index-url "$PIP_INDEX_URL" --constraint requirements-lock.txt .`；约束文件只固定版本、不改直接依赖的声明风格。
+- 隔离构建（`-t hermes-lockcheck`）退出码 0，其 `pip freeze` 与锁文件集合相同＝True，校验完即删除该标签（复测剩余 0 个）。现役 api／worker 镜像与容器全程未触碰。
+
+### 23.12.4 模型目录改为单一源（第 2 项，代码验收＝过，现役未装载）
+
+改造前同一事实有两份手工副本：`~/.hermes-oc/deploy.env` 的 `AVAILABLE_MODELS` 11 条串，与 `model_providers` 四行的 `models` 列。改造后唯一源＝厂商行。
+
+- 代码四处：`app/providers.py` 新增 `model_catalog_refs(db)`（启用行的 `models` ∪ `default_model`，逐条写成 `<厂商>/<型号>`，去重）＋ `DEFAULT_PLATFORM_MODEL` 常量＋内置行「声明为空才补、已策展非空不覆盖」的自愈补种；`app/config.py` 删 `available_models` 字段、`_normalize_model_catalog` 校验器与 `model_catalog`／`model_catalog_refs` 两个属性，装载期守卫只留 Embedding 维度一条；`app/routes/agents.py:_model_catalog_error` 改收会话并用派生目录，三处调用点同步；`app/routes/models.py:list_models` 改用派生目录。
+- 配置四处剥第二副本：`docker-compose.yml` 删 api 与 worker 各一行（184→182 行，`f5f3f32ee3518d4c`→`3abc8b16aba98889`）；`~/.hermes-oc/deploy.env` 删第 5 行（48→47 行，`a3a642f0a9c0efcd`→`a73e010c39387dd8`，写后权限 600）；`.env.example` 删键并改写两行注释（80→79 行，`e9a68071d0f5e09d`→`9855bb86db31091f`）；`README.md:85` 段落按新语义改写。三件写前 0444 副本＝`~/backups/{docker-compose.yml,deploy.env,.env.example}.20261219-035132.before-catalog-derive`。
+- 空目录守卫换档：改前＝导入期「开关为真且 `AVAILABLE_MODELS` 为空」直接起不来；改后＝目录来自库、装载期无从判定，改在请求期返回 503 并点名厂商表与开关两处来源。
+- `platform` 行的处置改走代码内置声明而非现网数据写入：内置声明补 `gpt-4o-mini`，读取厂商清单时把「声明为空的内置行」补齐，故不需要迁移件、也不需要本轮动生产行数据。
+
+### 23.12.5 派生改造的两台反证（31 项，宿主与容器各一遍）
+
+探针＝`/tmp/probe_catalog_derive.py`（容器版 `/tmp/ctest-run2/probe_container.py`），SQLite 临时库，不触现役容器与生产库。终值＝31 项全过／退出码 0，宿主与容器读数一致。
+
+- 正尺（期望值写死在探针里，不调用被测函数算期望）：按现网形状预置四行 ⇒ 派生集合恰为给定的 5 条；禁用厂商不贡献；`default_model` 不在 `models` 内也单独贡献一条；声明为空的内置行自愈补进 `platform/gpt-4o-mini`；已策展的非空清单不被内置默认覆盖；重复调用幂等。
+- 单一源证明：管理接口 PATCH 给厂商行加一个型号 → 同轮 `GET /v1/models` 出现该型号且与派生函数读数相同（无需改环境变量、无需重启）。
+- 红侧：目录外型号建 Agent 返回 422，错误信息列出当前目录、点名 `model_providers`、不再出现 `AVAILABLE_MODELS` 字样；探针跑完 Agent 行数回到原值。
+- 503 一格的可达形状与反证：自建行「启用但未声明型号」＋其余厂商行停用 → 派生目录空 → 503；只把该行的型号声明补回 → 同一请求转 201（证该格不是恒真分支）；开关置 false → 同一空目录形状放行 201。
+- 本轮探针两次自误（只追加，不回改上文）：① 首版把「所有行 `enabled=false`」当空目录形状，实际命中厂商解析那格的 422「provider is disabled」＝判定次序使然，不是产品缺陷；② 二版改用「删光所有行」，内置行被 `list_providers` 重新补种致目录非空，改自建行才走到 503 格。
+
+### 23.12.6 现网零漂移预测（两套独立算法对撞，全只读）
+
+- SQL 侧＝现役 postgres 容器内只读查询四行（`platform` 行 `models=[]`、无 `default_model`、四行均 `enabled=t`），按「启用行 models ∪ default_model」派生得 **10 条**。
+- 新代码侧＝把这四行读数照抄进临时 SQLite 库跑 `model_catalog_refs`，得 **11 条**（多出的正是内置自愈补的 `platform/gpt-4o-mini`）。
+- 与改前准入串对撞（备份件 `deploy.env.20261219-035132.before-catalog-derive` 里的 11 条）＝缺 0 条、增 0 条、集合相同＝True ⇒ 下一次带 `--build` 的重建后，13 个存量 Agent 的准入判定不变。
+
+### 23.12.7 本轮引入的过渡窗口（须与重建同批处置）
+
+现役 api／worker 仍是 03:27 那批旧镜像（代码读 `AVAILABLE_MODELS`），而 deploy.env 与 compose 已剥掉该键。**若只 `docker compose up` 不带 `--build`，旧代码会退回内置默认 1 条目录**，`platform/gpt-4o-mini` 之外的 10 条准入同时失效，表现为建／改 Agent 报 422；13 个存量 Agent 的任务执行路径不经准入判定，故不产生执行中断。解除条件＝下一次部署一律带 `--build`，其余口径照旧（两份 `-f` ＋ `-p hermes-oc` ＋ `--env-file ~/.hermes-oc/deploy.env` ＋ 清华 `--build-arg PIP_INDEX_URL`）。
+
+### 23.12.8 未执行清单
+
+- 现役容器／镜像重建：0 次（业主令「保持现有部署」）⇒ 第 2 项派生代码对现役未生效，现役目录判定仍走 `AVAILABLE_MODELS` 那条旧路径。
+- 仓库写入（增／提交／推送）：0 次，HEAD 仍 `1931a4a`，全部改动停在工作树。
+- 真实厂商 HTTP 调用：0 次（业主第 4 项单独安排，替身与接口读数不折算业务通过）。
+- 成本／延迟列或聚合表：0 新建（业主第 3 项继续暂缓）。
+- Mihomo 代理：0 检查、0 改动、不列待办与验收栏（业主第 5 项本人自办）。
+- 新增仓内测试用例：0 条——目录派生契约在 `tests/` 内仍 0 引用，本轮证据全部来自 `/tmp` 探针；补用例需另次点名。
+- 生产库写入：0 次（本轮 postgres 侧只有只读查询）；运行时配置卷写入 0 次；两个运行时容器未重启。
+
+### 23.12.9 待业主点名（不自行推进）
+
+1. 下一次部署是否即执行带 `--build` 的重建，让 §23.12.4 的派生代码装载到现役；不做则 §23.12.7 的过渡窗口一直开着。
+2. 是否为目录派生契约补仓内用例（属新建测试代码，需点名；§23.12.5 的 31 项探针可直译为用例）。
+3. `site-progress/data/snapshot.js` 是从本台账与方案件派生的看板快照，仍带 `AVAILABLE_MODELS` 旧提法；看板 `assets/` 在 03:44 有他人改动，本轮未擅自重跑 `site-progress/tools/extract_docs.py`，是否重跑刷新请点名。
+4. 宿主与容器的 starlette 弃用警告（`install httpx2 instead`）是否处置，属新增依赖面变更，本轮只登记。
+
+### 23.12.10 本节两处笔误更正（只追加，不回改上文）
+
+1. §23.12.4 与 §23.12.6 里三份配置写前副本的时间戳写成 `20261219-035132`，该时刻实际是方案件与本台账的写前副本；配置三件的副本时刻＝`20261219-034559`，即 `~/backups/docker-compose.yml.20261219-034559.before-catalog-derive`、`~/backups/deploy.env.20261219-034559.before-catalog-derive`、`~/backups/.env.example.20261219-034559.before-catalog-derive`（末件文件名以点开头，通配列出时须带 `-a`）。§23.12.6 那轮对撞读的就是 `deploy.env.20261219-034559.before-catalog-derive`，读数不变。
+2. §23.12.5 的探针项数在同轮内三次重跑后定为 31 项，前两遍的红项数（2 项／3 项）属探针自误过程，已在该节末尾单列，不作产品读数。
+
+
+### 21.11 §21.6 批次平台代码装载轮（12-19 04:3x，业主点名「点名把 §21.6 那批平台代码装载进现役容器，按两份 compose 件加项目名 hermes-oc 做一次合并重建并出核对读数」）
+
+**1 装载前先量差量（不假设差量内容）**：重建前宿主与现役容器逐文件哈希对比，只有 4 份文件不同＝`app/config.py`／`app/providers.py`／`app/routes/agents.py`／`app/routes/models.py`，宿主 mtime 03:44～03:45，即另一执行者 §23.12.4 的「模型目录改为单一源」那批；`migrations/` 全同，库内 alembic head 已是 `20261218_012`；现役镜像基线＝03:27 那批。**故本轮实际装载内容＝§21.6 平台层批次的收尾差量（另一执行者的目录单一源部分），本侧 §21.6 主体已在 03:27 那批进入现役**，与 §21.6 结尾「现役未装载」那句的时点差按本行更正（原句保留为历史）。
+
+**2 重建＝一次合并重建，口径固定**：`docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple api worker` → 镜像 api `66b83c82fc58`／worker `138d4648dbaf`；构建日志内 `#10 [api 5/9] COPY app ./app` 为重新计算而非 `CACHED`，这是 §23.12.7 那个过渡窗口「必须带 `--build`」解除条件的直接证据。随后 `up -d --remove-orphans` 退出码 0，04:34:58.51 → 04:35:03.60（约 5.1 s），`migrate` 容器退出码 0。
+
+**3 网络与运行时未回归**：api／worker 三网络齐（`hermes-oc_default`／`hermes-oc_opencode_agent_2`／`hermes-oc_opencode_agent_default`），未复现 §20 那次少带一份 compose 件造成的 `opencode-agent-2` 解析缺口；api 容器内以 Basic Auth（用户名 `opencode`，密码取容器环境不打印）拨两个运行时 `/config` 均 **HTTP 200**，provider 仅 `hermes`，models＝[`gpt-4.1`, `gpt-4o-mini`]，`api` 仍＝`https://api.openai.com/v1`（厂商 `api` 分离仍未做，与 §20.9／§23.11.5 口径一致，本轮无回归也无推进）。
+
+**4 装载对撞与环境键**：28 份 `app/*.py` 宿主＝api＝worker 三侧逐文件同哈希（标记 `APP-TREE-IDENTICAL-API`／`APP-TREE-IDENTICAL-WORKER`），上面 4 份差量文件逐个 `LOADED`。容器环境读数＝api／worker 各 `AVAILABLE_MODELS` 出现 0 次（该死键已随 compose／deploy.env 剥离）、`ENFORCE_MODEL_CATALOG=true`、`ROUTING_RULES_FILE` 出现 1 次、`OPENCODE_CONFIG_CONTENT` 出现 0 次（死注入仍 absent）。
+
+**5 接口读数（宿主侧 `urllib`，容器内无 `curl`）**：`/health` 200／0.065 s；`/v1/admin/model-providers` 无密钥 401、带密钥 200 且返回 4 行内置；`/v1/admin/model-providers/protocols`＝`{"protocols":["openai-chat-completions"],"default":"openai-chat-completions"}`；`/v1/tasks` 无密钥 401。
+
+**6 派生目录现役读数＝§23.12.6 预测命中**：容器内派生目录 **11 条**＝`deepseek/deepseek-chat`、`deepseek/deepseek-reasoner`、`openai/gpt-4.1`、`openai/gpt-4.1-mini`、`openai/gpt-4o`、`openai/gpt-4o-mini`、`platform/gpt-4o-mini`、`qwen/qwen-long`、`qwen/qwen-max`、`qwen/qwen-plus`、`qwen/qwen-turbo`，与该节两套独立算法的预测逐条一致；`agents` 13 个、`outside_catalog` **0** ⇒ 开闸（`ENFORCE_MODEL_CATALOG=true`）对存量 Agent 零漂移，§23.12.7 的过渡窗口随本次带 `--build` 的重建关闭。
+
+**7 生产库有 1 次「由读取触发的写入」（业主需知悉的新事实）**：`model_providers` 中 `platform` 行的 `models` 由 **0 条变 1 条**（补进 `gpt-4o-mini`）。触发点在 `app/providers.py:449-460` 的内置行自愈逻辑——读厂商清单时对「声明为空的内置行」补齐默认并 `commit()`；时间窗＝04:33 的只读 `psql` 读到 `n=0`，04:36 带密钥 `GET /v1/admin/model-providers` 后复测 `n=1`。本轮其余库面读数不变＝`tasks` 仍 15 行、重建窗口内新建 0 行、0 次 UPDATE／DELETE。四行内置现况＝`deepseek` t/2、`openai` t/4、`platform` t/1、`qwen` t/4。
+
+**8 不可用窗口与日志**：api 容器 created `20:34:58.618Z`／started `20:35:03.081Z`／`Application startup complete` `20:35:04Z`（UTC），即约 **5.4 s** 服务不可用；worker 日志窗口内 error 行 0；api 日志窗口内 `grep -ci "traceback|error|exception"` 命中 4 行，逐行看均为 logger 名 `uvicorn.error` 的 INFO 行（无 traceback／无 exception）。
+
+**9 未执行**：真实厂商业务首轮调用 **0 次**（无真实 Token ＋ 容器出网被 DNS 污染，见 §20.10）；Git 写入 0 次（HEAD 仍 `1931a4a`，平台代码全未提交）；运行时配置卷 0 写；`OPENCODE_PASSWORD` 0 轮换；假密钥 0 清理（§14.9 处置终态照旧）；本轮 pytest 0 次——无代码改动，149 过／0 红沿用 03:00 实测。api 容器内为拨运行时 `/config` 落过一份 `/tmp/cfg_probe.py`，已以 root 删除（仅容器内临时文件，不涉及卷与仓库）。
+
+**10 状态五分第 1 档改写**：由「工作树已落地，尚未进现役容器」改为 **「平台层代码已装载进现役（api `66b83c82fc58`／worker `138d4648dbaf`，12-19 04:35）」**；第 2 档（149 过／0 红，新契约已有仓内用例，真实厂商仍 0 验证）、第 3 档（真实厂商接线未验证，替身不算）、第 4 档（运行时层归另一执行者）、第 5 档（文档）本轮未动。
+
+### 21.11.1 业主收口十项入档、缺陷 N-6 与配置偏离登记（12-19 04:5x，业主「本轮结果确认，按以下口径收口」）
+
+**1 十项口径照录**：① 平台层代码现役装载 **PASS**（4 份差量文件逐个核实装载、28 份 Python 文件三侧哈希一致；「尚未进入现役容器」判为旧时点，保留为历史记录，不再作当前状态）；② 合并重建 **PASS**（两份 Compose 件均参与、`COPY app ./app` 重算非缓存、迁移成功、六容器正常、双运行时网络齐全）；③ 派生目录 **PASS**（现役 11 条与两套独立算法预测一致、13 个 Agent 全覆盖、零漂移）；④ 仓内测试 **PASS**（依据＝149 过／0 红；本轮无代码改动**不要求重复跑**；**该结果不代表真实厂商验证通过**）；⑤ 真实厂商接线 **NOT EXECUTED**（真实请求 0 次，本地替身不得计入真实验证；**保持现状，不启动真实厂商调用**）；⑥ 生产库读触发写入 **登记为缺陷**；⑦ `ENFORCE_MODEL_CATALOG=true` **登记为配置偏离**；⑧ OpenCode 运行时层仍归另一执行者，不混入本轮平台层结项；⑨ 文档 **PASS**（本节 §21.11 与方案 v16 已同步；共写文件继续先读现态、再做最小差异、不覆盖另一执行者内容）；⑩ 未执行项如实保留（Git 写入、配置卷写入、口令轮换、假密钥清理、真实厂商首轮调用各 0 次）。
+
+**2 新增缺陷 N-6＝只读接口产生生产库写入（本件登记，本轮 0 行代码改动）**：缺陷点＝`app/providers.py:448-461` 的厂商清单读取函数在两处写库——内置行缺失时插入（`_seed_builtin`）、内置行声明为空时补默认型号并 `db.commit()`。射程不止管理接口：`app/routes/providers.py:92`（GET 厂商清单）、`app/routes/models.py:57` 与 `app/routes/agents.py:49`（目录准入判定经 `model_catalog_refs`）、`app/routes/agents.py:71`（经 `provider_options`）都会走到该函数。两枚独立证据＝(a) 台账 §23.11.6（另一执行者 03:2x～03:3x 那轮）记过一次 GET 令 `model_providers` 由 0 行变 4 行；(b) 本轮 04:33 只读见 `platform` 行型号 0 条、04:36 带密钥 GET 后复测 1 条（补进 `gpt-4o-mini`）。业主口径＝**破坏只读语义，后续应修正为「读取不产生写入」，不得再通过查询接口隐式修改生产数据；本轮已发生的那一条写入如实保留，不做未经核实的回滚**。补种与自愈的归属候选（迁移／显式管理动作／写入路径）留待修复轮定，本侧不自行改产品代码。附带事实＝复现条件已随那条写入关闭（该行现非空即不再触发自愈），故后续验证需用库外一次性库，不能靠现网复现。
+
+**3 新增配置偏离登记＝`ENFORCE_MODEL_CATALOG`**：现役 api／worker 实测 **true**；仓内三处默认全为关＝`app/config.py:48`（False）、`docker-compose.yml:84` 与 `:140`（`${ENFORCE_MODEL_CATALOG:-false}`）、`.env.example:72`（false）。偏离值只存在于仓外 `~/.hermes-oc/deploy.env:10`，改动时刻＝台账 §23.11.6 那一轮（03:2x～03:3x）。影响读数＝目录参与拦截，越目录的建／改 Agent 请求返 422（台账 §23.11.6 三条拦截反证），本轮复测 13 个存量 Agent 全在派生目录内、目录外 0 ⇒ **当前无存量误挡**。校验缺口＝仓内无任何件比对「仓内默认 vs 仓外实际值」，该偏离不会被检查件发现；`tests/` 内也无目录开关时机的断言。按业主第 7 项，本节只记实际状态与影响，**不把它描述成既定配置，也不擅自扩为其他配置变更**；回退或转正由业主裁。§21.11 第 6 段那句「13 Agent 目录外 0 ⇒ 开闸零漂移」的表述按此归位：读数成立，但「开闸」这一状态本身属配置偏离，不是本侧已落地的既定配置。
+
+**4 遗留事项归类改写（业主收口令：不再统一写「待 Owner 点名」，按现有裁定分四类，且不阻塞本轮平台层交付、本侧不擅自启动）**——本台账此前各节末尾的「待点名」清单按此重新归位，原句保留为历史：
+
+| 类别 | 事项 |
+| --- | --- |
+| 暂不实施（已有裁定，本轮不启动） | 真实厂商调用（第 5 项 NOT EXECUTED）；独立问题 A＝OpenCode Provider 标识值改名（12-18 18:1x 裁暂缓，值仍 `hermes`）；跨任务成本／延迟两维（12-19 第 3 项继续暂缓）；Mihomo 代理（业主本人自办） |
+| 独立问题（与平台层结项解耦） | 独立问题 B＝`README.md`／历史台账措辞全线统一（已裁＝只追加归层注，历史行不回改）；§5.10 的归档候选处置；两层命名的历史行归位 |
+| 后续阶段事项（须另次授权才动） | **N-6 修复**；**`ENFORCE_MODEL_CATALOG` 偏离的处置**；第二协议适配器；厂商管理后台前端页面；Embedding 厂商独立链收尾；阶段 B §7 步 5～9（CI 首跑、镜像发布、Vercel、后端上云、公网端到端复跑）；Git 提交与推送（业主职责，本侧 0 次） |
+| 尚未验证（不得写成已实现） | 真实厂商首轮业务调用；`capabilities`／`runtime_provider_ref` 的运行时消费侧行为；目录开闸时机在仓内用例中的约束；容器侧目录派生回归的常态化；starlette 弃用警告的处置影响 |
+
+**5 状态五分定档**：第 1 档 **PASS（现役已装载）**；第 2 档 **PASS（149 过／0 红，不代表真实厂商验证）**；第 3 档 **NOT EXECUTED（保持现状，不启动真实厂商调用）**；第 4 档 归另一执行者，未动；第 5 档 **PASS**（台账 §21.11／§21.11.1＋方案 v16／v17）。新增两格不入五分——N-6 属缺陷登记、`ENFORCE_MODEL_CATALOG` 属配置偏离，均按业主第 6／7 项单列。
+
+**6 本轮（04:5x 收口轮）动作与未执行**：动作＝台账纯尾追加（本节）＋方案件八处最小差异改写（§5.11.1 第 3 行状态列、§5.11「本节点未做的事」中开闸项移出、§9 两块新表、§10.2 第 1／2／3 档定档、§11 v17 行）；写前 0444 副本＝`~/backups/opencode-checklist.20261219-044500.before-sec2111b`、`~/backups/phase-b-plan.20261219-044427.before-v17`，前缀比对与差异行数当场机读复测。未执行＝产品代码 0 行、测试代码 0 行、配置卷 0 写、环境变量 0 改、容器 0 重建（本轮无部署动作）、pytest 0 次（业主明令不要求重复跑）、Git 写入 0 次（HEAD 仍 `1931a4a`）、真实厂商请求 0 次、生产库 0 写入（含不回滚 N-6 那条既有写入）。
+
+## 23.13 业主对后续第 1＋2 项的验收裁定与唯一未决节点（12-19 03:5x）
+
+**业主原话**：「第 1 项已闭合，第 2 项代码实现及双侧探针验证通过，但尚未部署到现役。……第 3、4、5 项保持不动。Mihomo 不纳入工程任务。当前只剩一个关键节点：决定是否将第 2 项随下一次计划内重建装载到现役。」
+
+| 事项 | 业主裁定 |
+| --- | --- |
+| 宿主／容器依赖统一 | PASS |
+| 149 条宿主测试 | PASS |
+| 149 条容器测试 | PASS |
+| 依赖锁定及隔离复现 | PASS |
+| 厂商表作为模型目录唯一数据源 | PASS（工作树） |
+| 31 项目录派生探针 | PASS（宿主、容器） |
+| 现役装载目录派生代码 | PENDING |
+| 13 个存量 Agent 准入兼容性 | 静态推演 PASS，重建后待复核 |
+| Git 写入 | 0 |
+
+### 23.13.1 裁定收录要点
+
+- 过渡风险经业主确认＝下一次部署必须带 `--build`，不得只执行普通 `up`，否则旧镜像退回内置默认 1 条目录（机理见 §23.12.7）。
+- 第 3 项成本／延迟继续暂缓、第 4 项真实厂商业务验收单独安排、第 5 项 Mihomo 不纳入工程任务，本节及后续汇报栏位保持 0 动作、0 待办。
+- 「13 个存量 Agent 准入兼容性」的当前效力＝静态推演（§23.12.6 两套独立算法对撞：派生 11 条与改前准入串集合相同），重建后需以真库行复测才转 PASS。
+
+### 23.13.2 装载那一次的固定调用件（本轮未执行，等点名）
+
+- 调用顺序与本栈长期口径一致，先构建再拉起，两步：`docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`，随后同一组 `-p/--env-file/-f` 参数 `up -d`。两份 compose 件同带是 §20 那次自认失误后的固定口径，漏第二份会让 api／worker 掉 `opencode_agent_default` 网络。
+- 装载后核对六条（全部只读，唯一写动作是 migrate 作业本身，012 已应用过故预期不产生结构变化）：① api／worker 镜像 ID 相对改前变化且日志里 `COPY app ./app` 为 `DONE` 非缓存命中；② 容器内 `app/providers.py`、`app/config.py`、`app/routes/agents.py`、`app/routes/models.py` 四件 sha256 前 16 位与宿主同名文件对撞同值；③ 两容器 env 内 `AVAILABLE_MODELS` 不存在、`ENFORCE_MODEL_CATALOG=true`；④ `GET /v1/models` 的聊天条目集合＝`model_providers` 行按「启用行 models ∪ default_model」的 SQL 独立派生集合；⑤ 13 个存量 Agent 逐个过准入函数被挡 0 个（本表该格的复测点）；⑥ 红侧一条＝目录外型号建 Agent 返回 422 且文案点名 `model_providers`、不再出现 `AVAILABLE_MODELS`。
+- 本轮动作计数：现役容器／镜像重建 0 次，Git 写入 0 次（HEAD 仍 `1931a4a`），真实厂商请求 0 次，生产库写入 0 次。
+
+
+### 23.13.3 唯一未决节点已由另一执行者的装载轮闭合（12-19 04:5x，本侧全只读复测，0 写入）
+
+**授权口径**：本节不做任何部署动作，只对 §23.13 表格里「现役装载目录派生代码＝PENDING」与「13 个存量 Agent 准入兼容性＝重建后待复核」两格取现况读数。另一执行者 §21.11 已按业主点名在 04:3x 做过一次合并重建，本节独立复测其结果并更正本侧 03:5x 时点值；按只增不改，§23.13 上文原句保留为历史。
+
+**1 现役时点与镜像**：api／worker 容器 created `2026-12-19 04:34:58`（＝UTC 20:34:58），镜像 api `66b83c82fc58`／worker `138d4648dbaf`，与 §21.11 报的两枚同值；双运行时／postgres／redis 未参与该次重建。
+
+**2 装载对撞（逐文件哈希）**：四份差量文件在 api 与 worker 容器内哈希相同，且等于 §23.12.4 我改后的那一份＝`app/providers.py 7bb0b48f7090682c`、`app/config.py 8476a01db10a3534`、`app/routes/agents.py 753d572c56f9e5aa`、`app/routes/models.py 30a88668b3fefa41`。⇒ 目录派生代码已在现役。§23.13 表格该格的 PENDING 属 03:5x 时点值，04:35 起作废。
+
+**3 环境键**：api 与 worker 内 `AVAILABLE_MODELS` 出现 0 次（§23.12.7 那个过渡窗口的触发前提已不存在），`ENFORCE_MODEL_CATALOG=true`，`ROUTING_RULES_FILE` 为空值。
+
+**4 现役接口读数＝§23.12.6 预测命中**：宿主侧 `urllib` 读 `GET /v1/models`（8000→127.0.0.1:18801）得 `enforced=true`、聊天条目 **11 条**＝`deepseek/deepseek-chat`、`deepseek/deepseek-reasoner`、`openai/gpt-4.1`、`openai/gpt-4.1-mini`、`openai/gpt-4o`、`openai/gpt-4o-mini`、`platform/gpt-4o-mini`、`qwen/qwen-long`、`qwen/qwen-max`、`qwen/qwen-plus`、`qwen/qwen-turbo`；同轮 postgres 只读 SQL 按「启用行 models ∪ default_model」独立算得 11 条，两侧同集合。Embedding 展示项仍来自 `EMBEDDING_MODEL`（`platform/text-embedding-3-small`）。
+
+**5 13 个存量 Agent 准入复核＝过（只读）**：库内 `agents` 共 13 行，`model` 列只有 1 种取值＝裸 `gpt-4o-mini`；裸名按现役解析回落 `platform`，`platform/gpt-4o-mini` 在上面那 11 条内。判定基础＝已装载的 `app/providers.py` 与我 03:4x 那 31 项探针跑的是同一份哈希（探针 C6 有一格正是「裸名回落 platform 且命中目录＝201」）。**边界**：本次未对生产发起建／改 Agent 请求（那属生产写入），故「现役上准入 HTTP 响应」这一格仍是未执行，本节读数只证目录含该型号。
+
+**6 只读是否触发 N-6 写路径（自查读数）**：读 `/v1/models` 前后四行 `updated_at` 逐枚相同（`platform` 行仍 `2026-12-18 20:35:34.911171` UTC＝§21.11.7 那次由读取触发的写入），本次 0 次生产库写入。原因＝四行 `models` 均非空，内置行自愈分支不进。此为 §23.13.3 记的边界事实，不构成 N-6 的修复。
+
+**7 新观察＝现役与工作树已再次分叉（另一执行者在飞改动，本侧只登记不动）**：宿主 `app/providers.py`（mtime 04:51:07）现为 `5eb40e290d154292`、`app/config.py`（04:51:11）现为 `78ac8e855534feae`，与现役容器内那两份不等；逐行 diff 显示宿主多出的内容是 anthropic 协议常量与 `ANTHROPIC_API_VERSION`、能力白名单 `row_capabilities`／`require_capability`、以及 `model_default_max_tokens` 默认 4096。⇒ 四份差量文件里 2 份现役与工作树不同；下一次带 `--build` 的重建会连带装载这批在飞改动，业主安排重建时需知道这一点。
+
+**8 未执行清单**：Git 写入（增／提交／推送）0 次，HEAD 仍 `1931a4a`；容器／镜像重建 0 次；仓库代码与配置 0 行改动；生产库写入 0 次（postgres 侧只有只读查询）；真实厂商 HTTP 调用 0 次；运行时配置卷 0 写、两运行时容器未重启；成本／延迟列或表 0 新建。
+
+**9 节点归位**：§23.13 那句「当前只剩一个关键节点」已随 §21.11 的装载轮不再是未决项，本侧不重复执行、不据本节提议再重建。按业主 04:5x 收口口径，后续只剩第 4 项真实厂商业务验收需单独安排，第 3、4、5 项保持不动。
+
+> 时点注（只追加）：上面第 7 项那两个宿主哈希是 04:51:07／04:51:11 的瞬时读数，同一份文件在 04:53:17 复测已再变（`app/providers.py` → `ba6625bb6a83c4fe`），说明宿主工作树当时仍被并发编辑。不变的只有结论＝四份差量文件里 `app/providers.py`／`app/config.py` 两份现役与工作树不同、另两份相同。此后本节不再逐次追宿主值，业主若要按工作树装载，以重建当次 `docker compose build` 前自己测的哈希为准。
+
+
+### 21.12 N-6 修复轮：厂商清单读取路径改为不写库，一次性库出反证（12-19 04:5x～05:0x，业主点名「点名修 N-6：把厂商清单读取路径的补种与型号自愈改成不写库，一次性库出反证」）
+
+**1 改动面＝产品代码两份文件，测试／配置／迁移 0 行**：`app/providers.py`（改后 sha256 前 16 位 `9e230f2746d2049d`，1168 行）与 `app/routes/providers.py`（`0ddf27c7bca6f8c0`，247 行）。逐条：删掉读取路径的内置行补种函数 `_seed_builtin`；新增 `_builtin_view()`（按代码内 `_BUILTIN_PROVIDERS` 造一个**不入会话**的临时视图）与 `effective_models()`（行内自报型号为空时回落代码默认，只在读时叠加）；`resolve_provider()` 与 `list_providers()` 改为纯读，不再 `db.add`／`db.commit`；新增写路径专用 `resolve_provider_for_write()`，只在拿到的对象确实未入会话时 `db.add`（`app/providers.py:740-746`，本文件唯一残留写点）；目录派生 `model_catalog_refs` 与管理后台选项 `provider_options` 改走 `effective_models`；路由侧 `_out()` 的 `models` 字段、`PATCH /v1/admin/model-providers/{id}` 改用写路径解析器（`app/routes/providers.py:47`、`:160`），`GET 单行`与 `DELETE` 保持纯读解析。全仓写入点盘点（AST 扫描全部 `@router.get` 处理函数体内 `db.commit/add/delete/flush`）＝**0 处**。
+
+**2 归属与修复状态分开记**（避免把两件事压成一格）：补种与自愈的**归属**已定＝「读取不产生写入，行只在显式管理动作时落库」——管理员首次 PATCH 一个尚无行的内置厂商会把整行物化（含 `base_url`／`protocol`／代码默认型号），DELETE 无行的内置厂商仍按 409 拒绝、不对临时对象做删除动作；**修复状态**＝工作树已落地、**现役未装载**、仓内测试未跑。未新增 alembic 迁移件，理由＝把代码默认值再抄一份进表会造成同一事实两个家，与 §23.12.4「厂商表为模型目录唯一源」的方向相反；备选方案（一次性数据迁移预置四行内置）**只登记不实施**，是否采纳由业主裁。
+
+**3 反证＝两棵代码树跑同一支探针，一次性库、全在仓外**：改前参照不是我复写的旧逻辑，而是 `docker cp` 从现役 api 容器取出的 `app/providers.py`（`7bb0b48f7090682c`，与另一执行者 §23.13.3 第 2 项那枚同值）与 `app/routes/providers.py`（`8031bc25976ad1c7`），铺成 `/tmp/n6/pre/app`；工作树铺成 `/tmp/n6/post/app`；两树 `diff -rq` 只差上面这两份文件。每格一个全新 SQLite 文件（`/tmp/n6-pre-*`／`/tmp/n6-post-*`），不碰生产 postgres、不碰仓内 `test.db`。读数表（`/tmp/n6/compare.log`，原始 JSON＝`/tmp/n6/readings.pre.json` `c8e288bec11c3e31`／`/tmp/n6/readings.post.json` `2b20e75780fa0398`）：
+
+| 场景（registry 起始态） | 侧 | 读后行数 | 读取期间 `model_providers` 写语句 | 整库 dump 是否变 | 派生目录条数 |
+| --- | --- | --- | --- | --- | --- |
+| S1 零行 | 改前 | 0 → **4** | **4 条 INSERT** | 变 | 11 |
+| S1 零行 | 改后 | 0 → **0** | **0 条** | **不变** | 11 |
+| S2 内置行型号声明为空 | 改前 | 2 → **4** | **2 条 UPDATE ＋ 2 条 INSERT** | 变 | 11 |
+| S2 内置行型号声明为空 | 改后 | 2 → **2** | **0 条** | **不变** | 11 |
+| S3 生产同形（四行均自报型号） | 改前 | 4 → 4 | 0 条 | 不变 | 11 |
+| S3 生产同形（四行均自报型号） | 改后 | 4 → 4 | 0 条 | 不变 | 11 |
+
+四枚读取入口逐个覆盖＝`GET /v1/admin/model-providers`、`GET /v1/admin/model-providers/{openai|deepseek}`、`GET /v1/models`、`GET /v1/agents/model-providers`，另加 `POST /v1/agents` 准入路径。**读数不变性同时取证**＝两棵树的厂商列表 JSON、单行 GET JSON、`/v1/models` 聊天条目集合、派生目录集合**逐格相等**，且都等于我在比对件里手写的 11 条字面集合（期望值不调用被测函数计算）。S2 另取一列存储侧对照＝改前库里 `platform` 行的 `models` 被写成 `["gpt-4o-mini"]`，改后仍是操作员留的空列表 `[]`，而答复里照样出 `platform/gpt-4o-mini`。
+
+**4 尺子本身有效（防恒绿／防误报各一条）**：(a) 反向证据＝同一支探针在改前树上**测得出写**（S1 四条 INSERT、S2 两条 UPDATE＋两条 INSERT），说明「改后 0 条」不是计数器空转；(b) 控制项＝显式 `POST /v1/admin/model-providers` 建厂在两棵树都被 `before_cursor_execute` 计数为 `INSERT:model_providers` 且新连接能读到该行，`POST /v1/agents` 准入成功后整库 dump 确实变化——即计数器对真写敏感、对读取不误报；(c) S3 两棵树都 0 写入，说明修复没有把本来正常的形态改坏。判定合计 **55 项检查／0 红**（`/tmp/n6/compare.log`，rc 0）。
+
+**5 并发事实（与另一执行者同树改动的处置）**：04:54:30 对方把 `tests/test_catalog_derive.py` 两个节点同步到「读取不写库」语义（`test_empty_builtin_row_still_answers_with_its_declared_default` :137-143 断言库里 `models == []`、新节点 `test_reading_the_catalog_never_writes_the_registry` :145-166 断言读前读后 `count() == 0` 并列出手写 11 条），与本侧修复同向，我未改该文件；05:00:22 对方又动过 `app/providers.py`，逐行 diff＝只删一个空行、无语义差异，我在编辑前等哈希稳定、每次编辑后以 `grep`＋`sha256sum`＋`py_compile` 复测（`PY-COMPILE-OK`）。§23.13.3 第 7 项那句「宿主与工作树再次分叉」的读数与我这轮改动是同一批在飞事实，不冲突。
+
+**6 会转红的存量节点＝只登记，未改未跑**：`tests/test_providers.py:310 test_builtin_provider_seeds_a_registry_row_on_first_use`（:314 断言 `resolve_provider` 后库里 `deepseek` 行 `count() == 1`）按新口径应改为「读取不落库、显式写路径才落库」。写测试与跑测试各需业主逐次点名，本轮＝**测试代码 0 行改动、pytest 0 次**，因此**不得把本轮称作测试 PASS**；上一轮 149 过／0 红的读数是 03:00 那批代码的时点值，不含本修复。
+
+**7 现役与既有那条写入**：现役 api `66b83c82fc58`／worker `138d4648dbaf` 仍是 04:35 那批，**含 N-6 行为**，装载需业主点名的合并重建（口径固定＝两份 compose 件同带＋`-p hermes-oc`＋`--env-file ~/.hermes-oc/deploy.env`＋清华 `--build-arg PIP_INDEX_URL`），本轮 0 次重建。业主第 6 项口径照旧＝04:36 那次由读取触发的 `platform` 行写入**如实保留、不回滚**；修复后该行也不会再被读取路径改写，其现值 `["gpt-4o-mini"]` 与派生目录一致，对 13 个存量 Agent 的准入判定无影响（现役目录仍 11 条）。
+
+**8 遗留按四类归档（不写「待点名」）**：**暂不实施**＝真实厂商调用、独立问题 A（标识值仍 `hermes`）、成本／延迟两维、Mihomo。**独立问题**＝独立问题 B（`README.md` 措辞统一）、§5.10 归档候选处置。**后续阶段事项（须另次点名才动）**＝本修复的**现役装载**、`tests/test_providers.py:310` 节点同步与全套 pytest、`ENFORCE_MODEL_CATALOG` 配置偏离的处置、第二协议适配器、厂商管理后台前端、Embedding 厂商独立链收尾、阶段 B §7 步 5～9、Git 提交与推送（业主职责）。**尚未验证（不得写成已实现）**＝修复后的现役容器行为、真实厂商首轮业务调用、`capabilities`／`runtime_provider_ref` 的运行时消费侧、备选数据迁移方案。
+
+**9 本轮动作与未执行计数**：动作＝产品代码 2 份文件（§21.12 第 1 项所列）、仓外一次性探针与判定件（`/tmp/n6/probe.py` `1a899b965b45308e`、`/tmp/n6/compare.py`、`/tmp/n6/compare.log` `9b0d778b51bff577`）、台账与本节尾追加、方案件升 v18。未执行＝测试代码 0 行、pytest 0 次、迁移件 0 份、配置卷 0 写、环境变量 0 改、容器／镜像重建 0 次、生产库写入 0 次（探针全在 `/tmp` 的 SQLite，postgres 侧本轮 0 连接）、Git 写入 0 次（HEAD 仍 `1931a4a`）、真实厂商请求 0 次。
+
+**10 本轮取证与备份缺口如实登记（不当已验证）**：台账侧写前有 0444 副本＝`~/backups/opencode-checklist.20261219-050321.before-sec2112`，前缀 `cmp` 当场复测＝**逐字节相同**（1785 行 → 1817 行，纯尾追加）。方案件 v18 那三处改写**漏做写前 0444 副本**：改后 05:04:13 才补落盘副本 `~/backups/phase-b-plan.20261219-050413.at-v18`（0444，现态），改前态＝536 行／`0b8126a7de434b17`（v17 收口轮登记值）在 `~/backups/` 内**无对应副本**，`git status` 复测该件仍为**未跟踪**（`?? docs/phase-b-plan.md`，HEAD 仍 `1931a4a`），故该态字节不可回取。改动清单本身可复核＝§9 遗留表 N-6 那格、§10.2 第 1 档补语、§11 v18 行（现态 537 行／`ec2603662e36bfcc`）；后续对本件的写入一律先落写前副本再改。
+
+**10.1 用词更正（只追加）**：上面第 1 项与第 9 项里的「AST」＝抽象语法树（Abstract Syntax Tree，把源码解析成树状结构后按语法节点检索），该扫描指＝逐份解析 `app/` 下源码，凡被 `@router.get` 装饰的函数体内出现 `db.commit`／`db.add`／`db.delete`／`db.flush` 调用即报出，实测 0 处。
+
+
+## 23.14 下一批排期登记：N-6 的现役装载与 `ENFORCE_MODEL_CATALOG` 偏离处置（12-19 05:1x，本轮 0 行代码改动）
+
+**业主指令原文**：「那两份宿主与工作树的分叉先不动，只把 N-6 和 ENFORCE_MODEL_CATALOG 的偏离处置排进下一批，本轮不改代码」。本节只做排期与前置读数，不执行任何装载、配置写入或测试。
+
+### 23.14.1 本轮（05:1x）动作与未动
+
+动作＝只读复测（容器内 `sha256sum`、postgres 侧 `SELECT`、宿主 `GET /v1/models`、`grep`／`git status` 只读）＋本节与 §23.13.3 的纯尾追加＋方案件 §11 版本行登记。未动＝`app/`／`tests/`／`migrations/` 0 行；容器与镜像 0 重建；运行时配置卷 0 写；`~/.hermes-oc/deploy.env` 0 改；生产库 0 写；pytest 0 次（测试执行需业主点名）；Git 写入 0 次（HEAD 仍 `1931a4a`）；业主点名先不动的那两份分叉文件 0 处置。
+
+### 23.14.2 下一批的起点读数（05:1x 实测，非承诺值）
+
+| 项 | 05:1x 读数 | 说明 |
+| --- | --- | --- |
+| 现役未装载差量 | **3 份**＝`app/config.py` 宿主 `78ac8e855534feae`／现役 `8476a01db10a3534`；`app/providers.py` 宿主 `7f4230fb98e02ab3`／现役 `7bb0b48f7090682c`；`app/routes/providers.py` 宿主 `0ddf27c7bca6f8c0`／现役 `8031bc25976ad1c7` | 全 28 份 `app/*.py` 逐文件对撞后只有这 3 份不等，其余 25 份宿主＝现役 |
+| 宿主值仍在变 | `app/providers.py` 在 04:53:17→05:11:31 之间由 `ba6625bb6a83c4fe` 变到 `7f4230fb98e02ab3` | 他侧仍在编辑，故下一批装载前必须由执行方当次自测三份哈希，本节数值只作起点 |
+| N-6 代码侧 | 修复已由另一执行者落工作树（台账 §21.12／方案件 §11 v18）＝读取路径纯读，写落在显式管理动作 | **归属与修复状态分开**＝归属已定「读取不写库」；修复状态＝工作树已落地、现役未装载；本批 0 行改动 |
+| 存量测试同步 | `tests/test_providers.py:311` 现为 `test_builtin_provider_resolves_without_writing_a_registry_row`，`:320` 断言读取后行数为 0 | v18 行那句「存量节点只登记未改」是 05:0x 时点值，现已过期；`tests/test_catalog_derive.py`（未跟踪新件）15 节点内含 `test_reading_the_catalog_never_writes_the_registry` ⇒ 我 §23.12.9 第 2 项「补目录派生仓内用例」已由该件代答，本侧不再自建 |
+| `ENFORCE_MODEL_CATALOG` 五处读数 | 仓内三处默认全为关＝`app/config.py` 字段 `False`、`docker-compose.yml:85` 与 `:142` 均 `${ENFORCE_MODEL_CATALOG:-false}`、`.env.example:75` `false`；仓外真值＝`~/.hermes-oc/deploy.env:10` `true`；现役 api／worker 进程内＝`true` | 偏离仍在，未处置 |
+| 对账件缺口 | `tools/`／`scripts/`／`.github/` 内引用该键的件＝0（只有 `deploy/ecs.env.example` 提到） | 故「仓内默认 vs 仓外实际」无人比对，该偏离不会被任何检查件发现 |
+
+### 23.14.3 下一批条目一＝N-6 处置的收尾（装载与回归，不含再改代码）
+
+- 射程＝把上面 3 份未装载差量带进现役，并在现役侧复测「读取不写库」成立。代码本批一行不动，他侧那两份在飞改动何时可装载由业主裁。
+- 调用口径＝固定件：`docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml`，且**必须 `--build`**（§23.12.7 与 §23.13.2 那条风险，业主 03:5x 已点名）。构建带清华 `--build-arg PIP_INDEX_URL`。
+- 前置＝① 装载前自测三份宿主哈希并登记；② 一次全套 pytest 复跑需业主点名——现记的 149 过／0 红是 03:00 时点值，不含 §21.12 的修复与 `tests/test_catalog_derive.py` 那批节点。
+- 出口判据＝① 现役 api／worker 内三份文件哈希等于当次宿主值；② 对现役打一次只读 GET 厂商清单与一次 `GET /v1/models`，前后 `model_providers` 四行的 `models` 长度与 `updated_at` 逐枚不变（正面顶撞 §21.11.7 那次「由读触发的写入」）；③ 派生目录仍 11 条、13 个 Agent 仍在目录内；④ `/health` 200 与三网络齐（含 `hermes-oc_opencode_agent_2`）不回归。
+- 不包含＝业主收口第 6 项那条既有写入照旧不回滚；N-6 的替代方案（一次性数据迁移预置内置四行）仍只登记不实施，由业主裁。
+
+### 23.14.4 下一批条目二＝`ENFORCE_MODEL_CATALOG` 偏离处置（配置归位，二选一由业主裁）
+
+| 选项 | 动作 | 出口判据 |
+| --- | --- | --- |
+| 一＝现役回退为关 | 改 `~/.hermes-oc/deploy.env:10` 为 false，随后重启 api／worker（不改仓内三处默认） | 两容器进程内该键＝false；一次目录外型号的建 Agent 请求不再返 422（该项属生产写入，需另次点名） |
+| 二＝把 true 转为正式配置 | 仓内三处默认改 true（`app/config.py`、`docker-compose.yml:85` 与 `:142`、`.env.example:75`）＋补一件对账（比对仓内默认与仓外实际值，挂既有部署核对件或 `tests/`，不新立系统与台账行）＋补「目录开关时机」的仓内断言 | 仓内三处与现役进程读数同值；对账件能测出人为只改一侧即红（反证需真做出红，不接受只跑通的一侧） |
+
+两选项都含生产配置写入或容器重启，均需业主点名才执行；执行时不得顺带改动其他键，也不得与条目一以外的面合并。
+
+### 23.14.5 明确不在下一批射程
+
+真实厂商首轮业务调用（业主第 4 项，单独安排，替身与接口读数不折算业务通过）；跨任务成本／延迟两维（业主第 3 项，继续暂缓）；OpenCode 运行时层（归另一执行者）；宿主与工作树那两份分叉文件的处置（业主 05:1x 令先不动）；Git 提交与推送（业主职责）。
+
+
+### 21.13 存量节点同步轮：`tests/test_providers.py` 那格改判「读取不落库」＋全套 pytest 出过红读数（12-19 05:1x，业主点名「点名把 `tests/test_providers.py:310` 那个节点按新口径同步，然后跑一次全套 pytest 出过红读数」）
+
+**1 改动面＝测试代码 1 份文件的 1 个节点＋1 行 import，产品代码 0 行**：`tests/test_providers.py:312`（改前该节点起于业主点名的 :310，因新增 import 下移 1 行）原节点 `test_builtin_provider_seeds_a_registry_row_on_first_use`（旧第 4 行断言读取后库里 `deepseek` 行 `count() == 1`）改名为 `test_builtin_provider_resolves_without_writing_a_registry_row`，新体＝先取本节点自己的基线 `rows_before` 与 `deepseek` 行归零前置，再解析、断言 `id`／`base_url`／`models`（`["deepseek-chat", "deepseek-reasoner"]`）与 `object_session(row) is None`，最后 `flush()`＋`commit()` 后复量全表行数与 `deepseek` 行数。新增 import＝`from sqlalchemy.orm import object_session`（`tests/test_providers.py:12`，SQLAlchemy 2.1.10 已无公开的 `Session.contains`，首版误用触发 `AttributeError` 红，已改判据同源的 `object_session`）。文件＝改前 `9f4ca1a007804c6f`／930 行 → 改后 `f14676d17e0e4bf7`／947 行（节点 5 行改 21 行＋1 行 import）；`py_compile` 通过。
+
+**2 全套读数（唯一一次全套执行，原始输出 `/tmp/n6sync/pytest_full.log` `148da490fd9e9703`）＝184 过／2 跳／0 红，退出码 0，16.17 s**（05:13:17→05:13:35）。节点分解按 `--collect-only` 计数＝`test_api` 36＋`test_catalog_derive` 15＋`test_model_tiers` 7＋`test_opencode` 27＋`test_phase_b_e2e` 8＋`test_providers` 34＋`test_routing` 45＋`test_setup_env` 1＋`test_webhooks` 13＝**186**＝184＋2。2 枚跳过＝`tests/test_phase_b_e2e.py:409 test_real_qwen_vendor_chain` 与 `:413 test_real_openai_vendor_chain`，出处是同文件 `_skip_reasons`（:377）——厂商 Token 为占位值且出网确认门 `HERMES_VENDOR_E2E_EGRESS_CONFIRMED!=1`，与业主长期规则「测试不真打厂商」一致；该定性取自源码静态读取，**未为取跳过的标签再跑一次**。本行取代 §21.12 第 6 项那句「149 过／0 红＝03:00 时点值不含本修复」的效力时点：现在这套读数含 N-6 修复与本次同步。
+
+**3 节点形状为何这样选（防共享 `./test.db` 的时点污染）**：`tests/test_providers.py:220` 的 `db` 夹具只清理 `TEST_VENDOR`＝`mvtest_` 前缀的行，而新口径下 `tests/test_api.py:1517` 那次 PATCH `platform` 会把 `platform` 行**物化**进同一个库，因此断言不用全表绝对条数、改用「本节点自取的 `rows_before` 差量」＋「`deepseek` 这一个 id 的前置归零与读后归零」；前置那行若被别的节点破坏会显式报红，不会被静默吞成恒真。`object_session(row) is None` 与产品侧写路径判据（`app/providers.py:746` 的 `if object_session(row) is None: db.add(row)`）是同一条不变量，读路径与写路径共用一把尺。
+
+**4 反证＝改前／改后两档各读数，全在仓外 `/tmp/n6sync` 副本，仓内产品件 0 触碰**：(a) 控制档＝当前工作字节复制到 `/tmp/n6sync/ctl`，该节点 **PASS**，说明 `/tmp` 跑测通道本身不造假；(b) 变异档 M1＝`/tmp/n6sync/mut` 只把 `resolve_provider` 改回「读到无行的内置厂商就 `db.add`＋`db.commit`」（＝§21.12 删掉的改前形状），该节点 **红在 :326 `object_session(row) is None`**；(c) 变异档 M1b＝在 M1 之上删掉那一行断言，节点仍 **红在 :329 `count() == rows_before`**，证明后面两条计数断言不是死码；(d) 作废的一次尝试 M2＝想用裸 SQL `INSERT` 造「行已落库但返回视图仍游离」的形状，三次分别撞 `model_providers` 的 NOT NULL 列（`protocol`→`models`→`capabilities`），红因是变异件自身报错而非被测断言，**该形状不作证据**，其目的由 M1b 达成；(e) 整文件换档不可行＝现役 api 容器（04:35 那批）的 `app/providers.py` 尚无 `require_capability` 符号，收集期即 `ImportError`，登记以免后来人重踩同一坑。
+
+**5 §21.12 那支两棵树探针在对方 05:09 再改产品件后已当轮复跑**＝`/tmp/n6/post/app` 整目录换成现工作树（`app/providers.py` `7f4230fb98e02ab3`，与宿主同值机读回撞），复跑 `compare.py`＝**55 项检查／0 红／rc 0**，`/tmp/n6/compare.log` 仍为 `9b0d778b51bff577`（判定件输出未变，说明本轮改动不影响那 55 格），原始读数 `/tmp/n6/readings.post.json` 换为 `a41ae829a0a9fda8`（含新的临时库目录名）；改前参照仍是现役容器 `docker cp` 取出的 `7bb0b48f7090682c`，非我复写。
+
+**6 并发协调事实**：本轮内另一执行者追加了台账 §23.14（下一批排期）与方案件 v19 行；其 v19 更正 ② 提到「05:1x 复测该节点已是 `test_builtin_provider_resolves_without_writing_a_registry_row` 且断言读取后行数为 0」，那正是本侧 05:12:50 写入的字节，属同一批在飞事实、不冲突，我未改对方任何节。对方 §23.14.3 把 N-6 的下一批射程限定为「装载与现役侧复测、代码一行不动」——本轮同步属该射程之前的测试侧收尾，不改变该排期。
+
+**7 状态五分本档定档**：第 1 档（平台层代码）＝工作树已落地、**现役未装载**，现役 api `66b83c82fc58`／worker `138d4648dbaf` 仍是 04:35 那批且含 N-6 行为；第 2 档（仓内测试）＝**184 过／2 跳／0 红／退出码 0（12-19 05:13 实测）**，替身不算真实厂商验证；第 3 档（真实厂商接线）＝未验证，那 2 枚 skip 正是这一档的仓内门；第 4 档（OpenCode 运行时层）＝归另一执行者；第 5 档（文档）＝台账本节＋方案件 v20。
+
+**8 遗留按四类归档**：**暂不实施**＝真实厂商调用、独立问题 A（标识值仍 `hermes`）、成本／延迟两维、Mihomo。**独立问题**＝独立问题 B（`README.md` 措辞统一）、§5.10 归档候选处置。**下一批（对方 §23.14 排期，须另次点名才动）**＝N-6 修复的现役装载与现役侧复测、`ENFORCE_MODEL_CATALOG` 配置偏离处置、第二协议适配器、厂商管理后台前端、Embedding 厂商独立链收尾、阶段 B §7 步 5～9、Git 提交与推送（业主职责）。**尚未验证（不得写成已实现）**＝修复后的现役容器行为、真实厂商首轮业务调用、`capabilities`／`runtime_provider_ref` 的运行时消费侧、§21.12 第 2 项那个备选数据迁移方案。
+
+**9 本轮动作与未执行计数**：动作＝测试代码 1 份文件（1 个节点重写＋1 行 import）、台账本节纯尾追加、方案件升 v20、`/tmp/n6sync` 三档副本反证、`/tmp/n6/post` 重铺并复跑探针。pytest 执行次数＝仓内 3 次（2 次单节点＋1 次全套）＋仓外 `/tmp` 副本 7 次（控制 1、M1 1、M1b 1、作废的裸 SQL 尝试 3、整文件换档收集期失败 1）＝**10 次**，另有 1 次 `--collect-only`（只收集不执行）。未执行＝产品代码 0 行、迁移件 0 份、配置卷 0 写、环境变量 0 改、容器／镜像重建 0 次、生产库写入 0 次（postgres 本轮 0 连接）、真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）。写入自证＝台账与方案件均先落 `~/backups/*.20261219-051548.before-*` 0444 副本，写后以 `head -n <改前行数> | cmp` 证前缀逐字节未动。
+
+
+### 21.14 阶段 B 批量执行轮：第二协议适配器＋能力闸门消费＋前端厂商管理区＋三份部署件（12-19 05:1x～05:2x，业主令「全部执行」＋「所有内容现在本地服务器验证，需要上正式服务器的等本地验证以后再开始」）
+
+> 本节编号 §21.14 写入前当场复测＝`grep -c "21\.14" docs/opencode-integration-checklist.md` 得 **0**（§21.13 已被另一执行者 05:1x 的同步轮占用、§23.14 为其排期节）。写入前态＝1883 行／sha16 `5558042643956e7a`，与仓外 0444 副本 `~/backups/phase-b-docs/opencode-integration-checklist.md.1219-051802.pre-edit` 逐字节同值；本节以纯尾追加落盘，不触碰 §21.13／§23.x 任何一行。
+
+**1 业主令与射程**：本轮起点＝业主把我上一轮的分组结论原样引回并下令「**全部执行**」，随后追加边界「**所有内容现在本地服务器验证，需要上正式服务器的等本地验证以后再开始**」。因此本批只做工作树与本机取证，凡需目标机（ECS／Vercel／ghcr／Actions 远端）的动作一律停在本地这一步，未擅自越界。
+
+**2 执行形状（须与本节读数同读）**：主会话并行派发四个后台子代理（G1 后端第二适配器与能力消费、G2 ECS Compose 覆盖件、G3 依赖与新增测试模块、G4 前端厂商管理区），交付后由主会话整合、复测与更正。**子代理自述的改动与数字不直接入账**，本节所有盘上／进程／库读数均为整合后主会话当轮实测。
+
+**3 后端落点（app/，全部工作树，现役未装载）**
+
+| 项 | 落点（当轮实测行号） | 取证 |
+| --- | --- | --- |
+| 第二协议适配器 `anthropic-messages` | 标识常量 `app/providers.py:22`；`/v1/messages` 非流 `:509-558`、流 `:560-630`；请求构造 `:424-465`；用量映射 `input_tokens`／`output_tokens` 归一到平台既有的 `prompt_tokens`／`completion_tokens`／`total_tokens` 口径 `:484-502`；向量侧显式拒绝 `:632-651`（该协议无 embeddings 端点，不借用别家）；注册 `:653` | `grep -c anthropic-messages app/providers.py`＝宿主侧命中、现役容器内＝**0**（见第 8 档） |
+| 版本头取值更正 | `app/providers.py:24-27` 注释与常量 `ANTHROPIC_API_VERSION = "2026-10-21"` | 原值 `2026-12-01` 出自主会话早先的凭记忆简报，且被 G1 写成「Owner-supplied」——两处均已作废：Context7 两次独立查询（libraryId `/websites/dev_anthropic` 与 `/anthropics/anthropic-sdk-python`）一致显示 anthropic-sdk-python 2.0.0 在 `src/anthropic/_constants.py` 定义 `ANTHROPIC_API_VERSION = "2026-10-21"` 并作为默认头发出。更正后注释点名真实来源＝厂商 SDK 默认常量，不再挂名业主 |
+| `capabilities` 由字段变行为 | 闸门 `app/providers.py:132-151`；三处调用点 `:1000-1001,1021-1022,1042-1043`（闸门在 `adapter_for` **之前**，故被拒时一个字节都不出网）；降级链按能力记 `skipped` 并写原因 `:918-929`，无型号映射同样记 `skipped` `:934-944` | 语义＝声明为空视为「未描述」放行（存量行与 `EMBEDDING_*` 独立三键路径不受影响），声明非空且缺该能力即 `ModelProviderError`；仓内用例 `tests/test_providers.py:829,835,857,873` 锁住两条能力的拒绝与放行边界 |
+| 协议清单单一源 | `app/routes/providers.py:97-100` 的 `GET /v1/admin/model-providers/protocols` 回 `{"protocols":[...],"default":"openai-chat-completions"}`；写入侧校验 `:121-125,168-175` 拒绝无适配器协议并点名已注册项 | 前端与用例都改读该接口，页面不写死清单（第 6 档）；`tests/test_api.py:1429-1435` 的期望值写成字面量 `["anthropic-messages","openai-chat-completions"]`，不从产品模块导入，产品侧新增第三种适配器时该用例转红＝尺子不是恒绿 |
+| 读取路径不写库（N-6）的归属 | — | **本批 0 行改动**：`app/providers.py` 内 `commit()` 命中数＝**0**，该修复由另一执行者落在台账 §21.12（04:5x～05:0x）。派单核对＝G1 对 `app/providers.py` 的 24 次编辑里 `_builtin_view` 只出现在取数命令、无写入，故登记归属不在本侧 |
+
+**4 配置键接线（补齐此前无转发位的一格）**：`MODEL_DEFAULT_MAX_TOKENS` 现被第二协议适配器消费（`app/providers.py:455`，Messages 请求体缺 `max_tokens` 即被厂商拒），故本批在三处同给＝`docker-compose.yml:75`（api）与 `:131`（worker）、`.env.example:57`（含说明行）；默认值仍 4096，现役容器不受影响，随下一次计划内重建装载。此前该键与 `WEBHOOK_ALLOW_PRIVATE_NETWORKS`、`OPENCODE_TURN_TIMEOUT_SECONDS` 同列「写了 env 也不生效」，本批只闭合前者，后两键仍无转发位（当轮实测三份 compose 件对该两键 0 命中、渲染件内亦无该两名，现役两容器进程内读数＝`turn 240 / webhook_private False`，与 `app/config.py:28,50` 代码默认同值）。
+
+**5 仓内测试（本批新增与同步，全部只打 127.0.0.1 替身）**：`tests/test_catalog_derive.py` 15 节点（目录派生与 `ENFORCE_MODEL_CATALOG` 两档）、`tests/test_phase_b_e2e.py` 8 节点（6 跑／2 跳＝两家的真实厂商首轮，跳过条件当轮实测点名三道门：`HERMES_VENDOR_E2E!=1`、`HERMES_E2E_QWEN_TOKEN`／`HERMES_E2E_OPENAI_TOKEN` 未设置、`HERMES_VENDOR_E2E_EGRESS_CONFIRMED!=1`＋对应域名本机 DNS 被污染）、`tests/test_providers.py` 增至 34 节点、`tests/test_api.py` 36 节点。逐文件函数数（`grep -c "^def test_"` 口径，非节点数）＝api 36／catalog_derive 15／model_tiers 4／opencode 25／phase_b_e2e 8／providers 34／routing 13／setup_env 1／webhooks 13。**全套当轮实测＝184 过／2 跳／0 红／退出码 0，16.25 s，收集 186 节点**；与另一执行者 §21.13 那次（05:13:17→05:13:35，184 过／2 跳／0 红／16.17 s）同值，本批在其之后只增断言不增节点，故两次可互相印证而非冲突。
+
+**6 前端（`web/src/main.jsx` 580 → 1192 行）**：G4 落厂商管理区＝`PROVIDER_FIELD_HINTS` 字段说明 `:58-73`、列表与协议清单与增删改查函数 `:414-604`（`loadModelProviders` / `loadProviderProtocols` / `loadModelProviderRegistry` / `submitProviderForm` / `toggleProviderEnabled` / `deleteProvider`）、表单 JSX 至 `:1096`。协议候选与型号清单均取自后端接口，不写死。**主会话随后更正两条说明文案**，因为本批后端行为变了、旧文案会变成假话：① `capabilities` 原写「只作运营标注，后端不按它拦截或改写请求」→ 改为按闸门实际语义（留空放行／声明后缺能力在出网前拒、同步接口 422／流式 error 帧／任务侧失败与备选 `skipped`，依据 `app/providers.py:132-151,918-929` 与 `app/routes/tasks.py:300,328-332`）；② `base_url`／`protocol` 原只写「后面拼 /chat/completions」→ 改为按协议分列（`app/providers.py:231,305,363` 与 `:524,575`），并写明 Messages 协议无向量端点（`:632-651`）。`npm run build` 当轮重跑＝**21 modules transformed，dist/assets/index-*.js 179.20 kB（gzip 57.84 kB），built in 682 ms，退出码 0**。G4 自报的一处字段名混用（把 Agent 侧 `provider_token_configured` 说成厂商行的字段）经核对：厂商行出参实为 `api_token_configured`（`app/schemas.py:126`、`app/routes/providers.py:46`），代码取值正确，只有措辞滑口，**无代码改动**。
+
+**7 三份部署件与两个工作流文件（B-05／B-07）**
+
+| 件 | 本批动作 | 当轮取证 |
+| --- | --- | --- |
+| `.github/workflows/image.yml` | 由 119 行收敛为 **91 行、单作业 `backend-image`**：删除整段 `frontend-deploy`（`id-token: write`／`vercel/authenticate-cli-action@v1`／`VERCEL_ORG_ID`＋`VERCEL_PROJECT_ID`＋`VERCEL_TOKEN`）与 `concurrency`／镜像作业 `needs`，并按裁定 ① 在头注写明「无 `frontend-deploy` 作业、不需要 OIDC 与三件套」的理由 | 非注释行 `vercel\|id-token\|VERCEL_ORG_ID\|VERCEL_PROJECT_ID` 命中 **0**；`PIP_INDEX_URL=${{ vars.PIP_INDEX_URL \|\| 'https://pypi.org/simple' }}` 带非空回退、与另两个 build-arg 分行；SHA 标签与「latest 仅默认分支」保持 |
+| `.github/workflows/ci.yml` | `compose-config` 追加第三份渲染（`:60`）＝base＋agent2 覆盖＋ECS 覆盖件 | 三条渲染命令本机重放全部 rc 0；去掉 `POSTGRES_PASSWORD` 的负控制＝rc 1 并点名该键 |
+| `deploy/docker-compose.ecs.yml`（69 行，未跟踪） | 复用未改，本轮重新渲染取证 | 不带覆盖件渲染＝发布 **3** 口（5432／6379／8000）；带覆盖件＝只剩 api 一口且绑 127.0.0.1，库与缓存 `published` 条目为 0；api／worker／migrate 的 image 为 `ghcr.io/changeme/hermes-agent-platform:latest` 占位、三服务 networks 只剩 `ecs_internal`（`internal: true`）；postgres／redis 服务名与 5432／6379 仍在渲染结果内、两运行时与 `opencode_agent_default`／`opencode_agent_2` 网络未被覆盖件影响 |
+| `deploy/ecs.env.example`（81 行，新增） | 逐键核对 compose 转发位 | 该文件全部键在渲染件里有 `${}` 转发位、**孤儿键 0**；反证＝临时植入 `HERMES_PROBE_ORPHAN_KEY=1` 后孤儿计数 0→1、撤掉回 0。已知无法经本件生效的键在文件末尾登记（`WEBHOOK_ALLOW_PRIVATE_NETWORKS`／`OPENCODE_TURN_TIMEOUT_SECONDS`＋worker 另缺四项） |
+| `deploy/nginx-hermes.conf.example`（91 行，新增） | 回源只指 `127.0.0.1:18801`；`client_max_body_size 26m`（≥ `FILE_MAX_SIZE_BYTES` 26214400）；SSE 段 `proxy_buffering off`＋`proxy_read_timeout 330s`＝`OPENCODE_TIMEOUT_SECONDS` 270＋60 s 余量，一般接口段 90 s | `nginx -t` **未执行**＝本机无 nginx 二进制（`command -v nginx` 无输出），语法待目标机复核；另修正一处自造 include（`proxy_params` 仓内不存在→两条转发头内联进两个 location） |
+
+**8 现役与生产零改动（本批自证）**：对 `hermes-oc` 栈 0 次写操作（无 up／restart／exec 写／卷写／库写）。当轮实测＝api／worker 容器 `RunningFor` 44 分钟（＝04:35 那次重建，本批未重启）；容器内 `app/providers.py` sha16 `7bb0b48f7090682c` ≠ 宿主 `7f4230fb98e02ab3`、`grep -c anthropic-messages` 容器内 **0**、容器内 `Settings` 对象**无** `model_default_max_tokens` 属性 ⇒ 本批后端改动**现役未装载**；容器内 `app/opencode.py` `d4149988c411fe30` ＝宿主同值（04:35 装载所致），故 `runtime_provider_ref` 的平台侧消费已在现役、与新适配器分档记录。
+
+**9 NOT EXECUTED（本批 0 次，逐项不得读成已完成）**：Git 写入（add／commit／push）0；真实厂商请求 0（两家都没有，替身不算）；Actions 远端运行 0；ghcr 推送 0；镜像构建 0（`docker build` 未跑）；ECS 机器操作 0；Vercel 发布 0；`nginx -t` 0；现役容器重启 0；配置卷写 0；生产库写 0；密钥投递 0。
+
+**10 本批新登记的偏差与遗留（按四类归档，归类含裁定时点）**
+
+- **尚未验证**：`anthropic-messages` 的真实厂商首轮（含 SSE 帧序与用量映射）；能力闸门在现役的行为；ECS 覆盖件在目标机 Docker 版本的 `!reset` 行为（本地 Compose 5.6.1，Actions ubuntu-24.04 runner 读得 2.38.2，均高于该写法的 2.24.4 下限，但目标 ECS 机未量）；nginx 配置语法；`requirements-lock.txt` 是否需含 `httpx2`（现不含，测试件走 `pip install -e ".[test]"`，镜像运行时不受影响）。
+- **配置偏离（记录不擅动）**：`WEBHOOK_ALLOW_PRIVATE_NETWORKS` 与 `OPENCODE_TURN_TIMEOUT_SECONDS` 在三份 compose 件内**无转发位**，`deploy.env`／`.env` 写了也对容器无效，现役值来自代码默认（false／240）；本批只给 `MODEL_DEFAULT_MAX_TOKENS` 补了位，其余两键未补＝不在点名范围，处置待业主（已同步写进方案件 §5.10 两行与 `deploy/ecs.env.example` 末尾登记块）。
+- **独立问题**：`README.md`／`.env.example` 措辞全线统一＝独立问题 B 的未点名那半，本批只动 `.env.example` 的 `MODEL_DEFAULT_MAX_TOKENS` 一处（键值行未动）；早先一次汇报里的「189 过」是主会话手打误值，盘上两件（台账 §21.13 与本节）均为 184 过，已在方案件 §11 v21 行归位。
+- **后续阶段事项（须业主点名）**：本批后端改动的现役装载（并入下一次计划内重建，勿单独重启运行时）；§7 步 5～9（Actions 首跑、ghcr 推送、Vercel、ECS 上云、公网端到端复跑）；Git 提交与推送（业主职责）。
+- **暂不实施（已有裁定，本批未翻案）**：真实厂商调用；独立问题 A＝OpenCode Provider 标识值改名；跨任务成本／延迟两维；Mihomo 出网（业主本人自办）。
+
+**11 看板快照刷新（本批第 5.5 项，只本地预览未发布）**：重跑 `site-progress/tools/extract_docs.py` 时抓到该件的**锚点脆弱**＝`RULES` 原先按绝对行号认表（plan 12 条／ledger 5 条），两份源件一被追加就错位；首跑结果＝条目从 170 掉到 **125**、19 类里 **6 类静默消失**（平台层五层／七项能力映射／待业主物料／实施顺序／待裁与未核实／汇报档三档），而脚本只打印 `items=125` 不报错。已改为「章节标题文字＋表头单元格文字」双条件认表（`site-progress/tools/extract_docs.py:126-151`），并把 `rules.included` 改成匹配时记录、页脚注里那句「§11 版本记录 13 行」的自报数改为不带数值的说法。**反证（在 `/tmp/anchorctl` 隔离副本做，仓内件不动）**：先跑基线＝与仓内同值 171 条／19 类；把「后续汇报的三档口径」与「阶段 A 逐项实测」两个标题打断后＝**168 条／18 类**与**161 条／17 类**，对应类目各 -3／-7 条，证明锚点是承重的而非恒绿；其中第一次改名用了后缀式（「阶段 A 逐项实测Z」）＝子串仍在、类目不掉，**那次不算反证**，已换打断式重做并删除副本目录。修好后当轮实测＝**171 条／19 类／纳入 17 张表／排除 48 张表**，与 02:56 那次的 170 条相差 1 条＝缺陷类 5→6（台账 §21.11.1 之后新增的 N-6 行），非抽取丢失。产物校验＝`node --check` 对 `data/snapshot.js` 与 `assets/app.js` 均通过；171 条全部带 `source.file`＋`line`，必填字段缺失 0，空类目 0；本地静态服务 `127.0.0.1:8899`（`timeout 40` 自退，撤证时 curl 已 000 不通）经 chrome-headless-shell 渲染＝DOM 94639 B、去标签正文 15961 字、控制台输出 **0 行**，六个曾消失的类目在页面上均可见。
+**12 本项未执行**：常设回归序列「清空全部筛选 → 重新点击原 chip → 结果正确」**未跑**＝本机无 playwright 的 Node 模块（只有 `chrome-headless-shell` 二进制，无法完成点击链），本轮只动 `data/snapshot.js` 与抽取器、未动 `assets/app.js`；窄屏 880／390／320 的像素级复核沿用旧登记仍为**未执行**；发布公网 0 次、建云端库 0 次（业主 12-19 03:5x 收口令仍生效）。
+
+**13 现役装载读数被紧随其后的又一次重建改写（05:30:28 实测，只追加更正、不回改第 8 档）**：本节第 8 档写下的「api／worker 运行 44 分钟、容器内 `app/providers.py` `7bb0b48f7090682c` ≠ 宿主、容器内 `anthropic-messages` 命中 0、容器内 `Settings` 无 `model_default_max_tokens` 属性」是 05:2x 的时点值，**已在本节落盘后一分钟被作废**：`docker inspect` 读到两容器启动时间＝2026-12-18T21:29:31Z（＝本地 05:29:31），镜像 ID 换成 api `41bbe5c8dcbb`／worker `a3f4d0a1aef6`（不再是 §21.11 那批的 `66b83c82fc58`／`138d4648dbaf`）。当轮复测＝容器内 `app/providers.py` sha16 `7f4230fb98e02ab3`＝宿主同值、`grep -c anthropic-messages`＝**1**、容器内 `Settings` 三读数＝`model_default_max_tokens 4096`／`opencode_turn_timeout_seconds 240`／`enforce_model_catalog True`；`app/opencode.py` 容器内仍与宿主同值 `d4149988c411fe30`；进程内取数＝`GET /health` 200、`GET /v1/admin/model-providers/protocols` 回 `['anthropic-messages','openai-chat-completions']` 且 `default=openai-chat-completions`（容器内按 `127.0.0.1:8000` 自取，Key 只引用环境变量不回显）。**这次重建不是本侧执行的**：本批对 `hermes-oc` 栈的写操作仍为 **0 次**（无 up／restart／build／卷写／库写），重建由并发会话或业主本人在 05:29 完成，本侧只做了只读复测。据此，方案件 §5.11.1 追加段第 ② 点与本件 §21.14 第 8 档的「本批后端现役未装载」自本条起改为**已装载（05:29 那次重建）**；两份仓内文档已就地补该更正。**仍未验证的两件**＝装载后的真实厂商首轮（含 Messages 协议）与 `capabilities` 闸门在现役的行为路径（现役只证清单端点与常量装载，未见按能力拒绝的真实调用记录）。
+
+
+**14 第 13 档的重建归属由并发方台账补全（05:34 实测，只追加、不回改第 13 档）**：第 13 档当时把 05:29:31 那次重建记为「由并发会话或业主本人完成、原因未查」；本件随后由并发方追加的 §21.15 已把它定性＝业主 05:2x 点名的「N-6 现役装载轮」，由另一执行者执行（`build api worker` 05:28:53.632→05:29:20.765 退出码 0、`up -d --remove-orphans` 05:29:25.626→05:29:31.423 退出码 0、不可用窗口上界约 7.4 s），其镜像 ID api `41bbe5c8dcbb`／worker `a3f4d0a1aef6` 与本侧第 13 档独立读到的同值 ⇒ 两侧互认，本侧对该重建仍为 **0 动作**。装载核对的覆盖面以对方为准：本侧只抽了 `app/providers.py`（容器内＝宿主 `7f4230fb98e02ab3`）与 `app/opencode.py`（`d4149988c411fe30`）两份件，对方按 `app/` 下 28 份 `.py` 做宿主／api／worker 三方按路径对齐逐枚对撞且 `diff` 0 行。据此本节第 8 档「本批后端现役未装载」的效力止于 05:29:31，与 §21.15 第 7 档同判。**仍未验证的两件不变**＝装载后的真实厂商首轮（含 Messages 协议）与 `capabilities` 按能力拒绝在现役的实际调用记录；对方 §21.15 第 6 档独立登记了真实厂商请求 0 次与装载后 pytest 0 次，与本侧口径一致（本批 pytest 读数仍沿用 05:13 那次 184 过／2 跳／0 红）。
+
+### 21.15 N-6 现役装载轮：固定口径合并重建一次＋装载后核对读数（12-19 05:2x～05:3x，业主点名「点名做 N-6 的现役装载：按固定口径做一次合并重建，并出装载后的核对读数」）
+
+**1 口径与时间线（本轮 0 行代码改动，只做装载与读取）**：调用件＝`docker compose -p hermes-oc -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml --env-file ~/.hermes-oc/deploy.env`，构建带清华 `--build-arg PIP_INDEX_URL`。`build api worker` 05:28:53.632→05:29:20.765（约 **27 s**，退出码 0）→ `up -d --remove-orphans` 05:29:25.626→05:29:31.423（约 **5.8 s**，退出码 0）；新 api 日志 `Application startup complete` ＝ 05:29:33，worker `celery@2569b73888df ready.` ＝ 05:29:33，`/health` 200 实测于 05:29:39 ⇒ 不可用窗口上界约 **7.4 s**（自 `up` 起到启动完成，未单独取旧容器停止时刻，故记为上界）。镜像新值＝api `41bbe5c8dcbb`／worker `a3f4d0a1aef6`（旧 `66b83c82fc58`／`138d4648dbaf`）；容器新值＝api `5f86df46efc9`／worker `2569b73888df`（05:29:25 建）；`migrate` 复用 `47af529939ac` 且退出码 0（21:29:29.14Z→21:29:30.65Z），alembic head 仍 `20261218_012`；api 与 worker 均挂着三张网含 `hermes-oc_opencode_agent_2`（12-18 那次少带第二份 compose 件的坑未重现）；装载所用配置件指纹＝`docker-compose.yml` `ba9f71b5d9ff9b07`（05:10:31 态）、`deploy/docker-compose.agent2.example.yml` `88ccab421ce32198`（12-18 13:22 态）、`~/.hermes-oc/deploy.env` `a73e010c39387dd8`（03:45 态）。
+
+**2 装载核对＝逐文件字节对撞，不用「构建未缓存」代替**：`app/` 下 28 份 `.py` 全部列出哈希，宿主／api 容器／worker 容器三方**按路径对齐后逐枚相等**（`/tmp/n6load/host_now.sorted` vs `cont_api.sorted`／`cont_worker.sorted`，`diff` 0 行，05:33:25 复测仍相等＝装载后无新差量）。首轮我用 `find | sort` 直接比差，打出 12 行假差＝GNU 与 BusyBox 的排序规则不同（`app/__init__.py` 落点不同），改 `LC_ALL=C sort -k2` 按路径对齐后归零，并按哈希重排取 md5 对撞同值（`aac13a2a82663d08`）证只是序不同。业主点名的三件＝`app/providers.py` `7f4230fb98e02ab3`、`app/routes/providers.py` `0ddf27c7bca6f8c0`、`app/config.py` `78ac8e855534feae` 在两台容器内均同值；`app/opencode.py` `d4149988c411fe30` 亦同值。
+
+**3 运行时配置读数**：api／worker 容器内 `ENFORCE_MODEL_CATALOG=true`（仍只来自仓外 `deploy.env`，仓内三处默认 false 的**配置偏离照旧未处置**，本轮不动）、`OPENCODE_MODEL=hermes/gpt-4.1`、`OPENCODE_PROVIDER=hermes`、`OPENCODE_COLD_START_RETRIES/SECONDS=2/8`；死注入 `OPENCODE_CONFIG_CONTENT` 在 api／worker／两运行时四台均为 **key-absent**。此处有一次自误要登记＝首版探针写的是 `${OPENCODE_CONFIG_CONTENT:-present}`，未设时反而打印 `present`，被我自己读成「四容器仍存在死注入」，改用 `[ -n "${VAR+set}" ]` 复测后才得 key-absent；两版输出都留在 `/tmp/n6load/`，结论以复测版为准。双运行时 `/config` 均 200，`provider.hermes.models` 含 `gpt-4.1`＋`gpt-4o-mini`，`api` 仍＝`https://api.openai.com/v1`（厂商 `api` 分离仍未推进，无回归）。
+
+**4 N-6 现役侧核心读数＝读取确实不写库**：装载后经 `http://127.0.0.1:18801` 打 9 次只读入口（`GET /v1/admin/model-providers`、`GET` 单行 ×6＝openai／deepseek／platform／qwen／amd-tokenfactory／openrouter、`GET /v1/models`、`GET /v1/agents/model-providers`），全部 200。判定用两把独立尺：(a) 表内容 md5（含 `created_at`／`updated_at` 逐列拼接）读前 T0＝读后 T1＝`1e364e0b2854c7eb8a47ed6565503bac`，行数 6 不变，`max(updated_at)` 停在 21:18:17Z（＝装载前另一执行者的管理动作，非本轮读取）；(b) `pg_stat_user_tables` 的 `n_tup_ins/upd/del` 四表（`model_providers`／`agents`／`tasks`／`tenants`）T0＝T1 零增量。**尺子非恒零的证据**＝同一组计数器同时显示历史写入确实存在（`model_providers ins=6 upd=1`、`agents ins=2 upd=10 del=2`、`tasks ins=1 upd=2`），说明计数器会动、只是本轮读取没让它动。原始读数＝`/tmp/n6load/live_no_write.log`。
+
+**5 现况差量说明（现役数据形状已非 04:3x 那批）**：厂商行由 4 → **6**（新增 `amd-tokenfactory`、`openrouter`，为 12-19 05:1x 另一执行者的管理动作落库），派生目录由 11 条变 **16 条聊天＋1 条 Embedding**（`GET /v1/models` 共 17 条）。13 个 Agent 的准入判定＝按 `model_provider` 与 `model` 组键复测：`amd-tokenfactory/GLM-5.3-Flash` ×5＋`platform/gpt-4o-mini` ×8，**全部在目录内** ⇒ `ENFORCE_MODEL_CATALOG=true` 零准入回归。此处另有一次自误登记＝我第一次拿 `agents.model` 的裸型号名（`gpt-4o-mini`）直接与 `vendor/model` 串比对，误判「2 条不在目录内」，换对组键形态后为 NONE——那条误判不作任何结论。
+
+**6 现役侧未测面（不得写成已验证）**：① 「无行内置厂商 → 读时返回游离视图」这一支在现役数据形状下**不可达**（四个内置都已有行），该形状只有 §21.12 的 `/tmp` 一次性库 S1 格覆盖；② 写路径物化（PATCH 一个无行的内置厂商会整行落库）本轮现役**未触发**，因避免未经点名的生产写入；③ 真实厂商首轮业务调用仍 **0 次**（容器内 `api.openai.com` 的 DNS 污染前置仍未解，见 §20.10）；④ 本轮装载后 **pytest 0 次**，仓内测试读数沿用 05:13 那一次。
+
+**7 状态五分本档定档**：第 1 档（平台层代码）＝**现役已装载**（api `41bbe5c8dcbb`／worker `a3f4d0a1aef6`，宿主 28 份 `app/*.py` 逐枚同值），§21.13 第 7 项那句「现役未装载」的效力止于 05:29；第 2 档（仓内测试）＝184 过／2 跳／0 红（05:13 实测，装载后未重跑）；第 3 档（真实厂商接线）＝仍未验证，替身不算；第 4 档（OpenCode 运行时层）＝归另一执行者；第 5 档（文档）＝台账本节＋方案件 v22。
+
+**8 并发事实与一处配置观察**：本轮内另一执行者已写台账 §21.14（阶段 B 批量执行轮）与方案件 v21，我未改对方任何节，节号由 grep 现态避让取 §21.15。配置观察一条＝`~/.hermes-oc/deploy.env:4` 写成 `APP_NAME=隐思 Agent Platform`（含空格的值未加引号），用 shell `.` 加载时会在空格处截断并报「Agent: 未找到命令」；Docker Compose 自身的 env-file 解析不受影响，故现役值正常，本侧只登记不改件（属既有配置写法观察，改它落在配置面、须另次点名）。
+
+**9 遗留按四类归档**：**暂不实施**＝真实厂商调用、独立问题 A（标识值仍 `hermes`）、成本／延迟两维、Mihomo。**独立问题**＝独立问题 B（`README.md` 措辞统一）、§5.10 归档候选处置。**下一批（对方 §23.14 排期）**＝`ENFORCE_MODEL_CATALOG` 偏离处置（§23.14.4 二选一，含生产配置写入）、第二协议适配器与厂商后台前端联调的现役侧复测、Embedding 厂商独立链收尾、阶段 B §7 步 5～9、Git 提交与推送（业主职责）。**尚未验证（不得写成已实现）**＝无行内置厂商的现役侧读取形状、现役侧写路径物化、真实厂商首轮业务调用、`capabilities`／`runtime_provider_ref` 的运行时消费侧、§21.12 备选数据迁移方案。
+
+**10 本轮动作与未执行计数**：动作＝容器侧 build 1 次＋`up -d --remove-orphans` 1 次（合计不可用窗口上界约 7.4 s）、只读核对读数（`docker`／`psql` SELECT／HTTP GET）、台账本节与方案件 v22 纯尾追加。未执行＝产品代码 0 行、测试代码 0 行、pytest 0 次、迁移件 0 份、**生产库写入 0 次**（库侧只跑 `SELECT` 与统计视图）、配置卷 0 写、环境变量 0 改、口令轮换 0 次（业主裁定照旧）、假密钥清理 0 次（照旧不清）、真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）。写入自证＝两件均先落 `~/backups/*.{20261219-053340.before-sec2115,v22}` 0444 副本，写后 `head -n <改前行数> | cmp` 复测前缀逐字节未动。
+
+
+### 23.14.6 条目一的效力更正与逐条点名清单（12-19 05:4x，本侧只读取证，0 行代码改动）
+
+**更正**：§23.14.3 把「N-6 处置的收尾＝装载＋现役侧复测」排进下一批，该两格已于 05:2x～05:3x 由另一执行者在业主点名下执行完（台账 §21.15 第 1／2／4 档）。本侧 05:43:26 独立只读复测互认＝28 份 `app/*.py` 宿主与现役 api 差量 **0 份**（05:11 时那 3 份差量已全部装载）、镜像 api `41bbe5c8dcbb`／worker `a3f4d0a1aef6`、容器 created 05:29:25、现役 `GET /v1/models` 回 `enforced=true`／聊天 16 条／共 17 条、库内 13 个 Agent 分布＝`platform/gpt-4o-mini` ×8＋`amd-tokenfactory/GLM-5.3-Flash` ×5 全在目录内。另更正 §23.14.4 一句＝「补目录开关时机的仓内断言」这格已由 `tests/test_catalog_derive.py` 的 `test_models_endpoint_is_enforced_and_keeps_the_embedding_entry` 与 `test_switch_off_admits_the_same_empty_catalog_shape` 代答，不需要新建。故下一批实际只剩 `ENFORCE_MODEL_CATALOG` 那一格，加两道确认。
+
+**逐条点名清单**（每条＝动作／前置／怎么申请／出口判据；裸号选即可，未被点名的格一律不动）
+
+| 号 | 动作 | 前置 | 申请口径 | 出口判据 |
+| --- | --- | --- | --- | --- |
+| 1 | 先裁方向，不执行 | 无 | 一句「走 A」或「走 B」 | 裁完才解锁 2～5，两路互斥不得混做 |
+| 2 | A 路＝改 `~/.hermes-oc/deploy.env:10` 由 true 改 false，写前落 0444 副本 | 号 1 裁 A | 「点名执行号 2」＝生产配置写入 | 该件内该键＝false；其余键逐行不变（改前后 `diff` 只 1 行） |
+| 3 | A 路＝重启 api／worker 使新值进进程（镜像已含派生代码，`restart` 即可，不需 `--build`） | 号 2 | 「点名执行号 3」＝容器重启 | 两容器进程内该键＝false；`GET /v1/models` 的 `enforced` 回 false；三网络含 `hermes-oc_opencode_agent_2` 不回归 |
+| 4 | B 路＝仓内三处默认改 true＝`app/config.py:49`、`docker-compose.yml:85` 与 `:142`、`.env.example:75`（四处同批改，禁止只改一处） | 号 1 裁 B | 「点名执行号 4」＝代码与配置写入 | 四处同值 true；`grep -rn 'ENFORCE_MODEL_CATALOG' docker-compose.yml .env.example app/config.py` 无 false 残留；现役值不改，装载留号 5 |
+| 5 | B 路＝补一件「仓内默认 vs 仓外真值」对账，落点优先挂既有 CI 的 `compose-config` 作业（不新立系统或台账行）；反证要真做出红＝人为只改一侧必须测出失败 | 号 4 | 「点名执行号 5」；若落 `tests/` 新建节点另需测试点名 | 对账件在两侧同值时过、单侧改动时红；红那次留存原始输出件 |
+| 6 | B 路装载＝下一次计划内重建带 `--build` 把号 4 的仓内值带进现役（不单独重启运行时） | 号 4（号 5 可并行） | 「点名执行号 6」＝容器重建 | 现役进程内 true 且该值可由仓内三处推出；`/v1/models` 仍 16 条聊天、13 Agent 仍在目录内 |
+| 7 | 装载后重跑一次全套 pytest（现记 184 过／2 跳／0 红＝05:13 值，早于 05:29 装载与 §21.14 那批断言） | 无 | 「点名跑一次全套 pytest」＝测试执行逐次点名 | 过／跳／红与退出码四读数入账，原始日志留 `/tmp` 并登记件名 |
+| 8 | 现役侧「写路径物化」复测（PATCH 一个无行的内置厂商整行落库） | 现网四内置均已有行⇒该支现役不可达，只能一次性库测（§21.12 已覆盖） | 可裁「不测」；若测＝生产写入需点名 | 裁不测即记为未执行，不得写成已验证 |
+
+**本侧 05:4x 自身动作**＝只读复测（容器内哈希、postgres `SELECT`、`GET /v1/models`、`grep`）＋本节纯尾追加；产品代码／测试代码／配置／容器／配置卷／环境变量 各 0 改动，pytest 0 次，生产库写入 0 次，真实厂商请求 0 次，Git 写入 0 次（HEAD 仍 `1931a4a`）。附带可点名的小格（不在上表射程）＝`~/.hermes-oc/deploy.env:4` 的 `APP_NAME=隐思 Agent Platform` 值含空格未加引号，`shell` 用 `.` 加载会截断，Compose 自身解析不受影响（§21.15 第 8 档已登记，改它属配置面）。
+
+
+### 21.16 `ENFORCE_MODEL_CATALOG` 偏离处置轮：一项五段件＋号 5 对账件落地（12-19 05:4x～05:5x，业主点名「点名处置 `ENFORCE_MODEL_CATALOG` 的配置偏离，先按一项五段件把两个选项各自的改动面、风险和回退法列清楚再动」）
+
+**1 五段件与自裁（0 写入前出件）**：键位共六处声明＋三处消费＋六处测试引用，实测清单＝`app/config.py:49` 代码默认 false、`docker-compose.yml:85`（api）与 `:142`（worker）两个转发位 `:-false`、`.env.example:75` false、`deploy/ecs.env.example:68` **true**（§23.14.2 那句「仓内三处默认全为关」漏计这第 4 处，仓内本就自相矛盾）、仓外 `~/.hermes-oc/deploy.env:10` true（现役 api／worker 进程内读数见 §21.15 第 3 档）。消费位＝`app/routes/agents.py:47` 闸门、`:56-57` 空目录 503 文案点名两处出路、`app/routes/models.py:59` 回显 `enforced`。裁定＝取选项二（把 true 转为仓内正式默认）：选项一需 1 处仓外写＋1 次重启＋1 次生产写入验证共三项生产动作，且 ECS 模板仍 true，偏离只换方向不消失；选项二生产动作 0（现役进程内已 true，行为不变）、代价是 4 行仓内默认＋1 件对账＋1 格测试载荷同步。落选实据另有两条＝`deploy/ecs.env.example:68` 与 `tests/test_catalog_derive.py:42` 的夹具早已把 true 当应然建模。
+
+**2 号 4（四处仓内默认改 true）由他侧先行落地，作者未证**：05:48:41 我实测三件仍为 false 态（`app/config.py` `78ac8e855534feae`、`docker-compose.yml` `ba9f71b5d9ff9b07`、`.env.example` `f991afb74c7717be`）；05:49:01～05:49:16 该三件被改（新值 `0f35b81402b4d6be`／`b761a45fdcd3bbd8`／`48e5ae3ce0006a94`，含把注释改成「默认开」并补一行关档后果），05:49:28 我读到四件（含 ECS 模板）已全为 true。**本节对这四个值 0 写入**，因此 05:49:21 落的三份 0444 快照是改后态、不是号 4 之前态；号 4 之前态以本小节那组 05:48:41 哈希为准。
+
+**3 影响面＝完整树副本两把尺（`/tmp/envgate/`，仓内 0 触碰时测得）**：基线副本 **184 过／2 跳／0 红／32.69 s**；只把代码默认翻 true 的副本 **183 过／1 红／2 跳／32.28 s**，唯一红＝`tests/test_api.py::test_vendor_in_use_cannot_be_deleted_until_agents_release_it`，红因＝该节点用 `platform/gpt-4.1` 给 Agent 换厂商，而 `platform` 只声明 `gpt-4o-mini`（`app/providers.py:20`），即闸门按应然拒绝了一个只在关档下才成立的载荷，非闸门误判。首轮另有一格假红（`test_compose_protects_each_opencode_server_with_server_password_env` 读不到 compose）＝我 `cp -r` 少拷文件造成，换完整 tar 复制后消失，不作结论。
+
+**4 号 5 对账件已落（本侧写入）＝`scripts/check_catalog_gate.py`（102 行／`b34d7b1083ff4c0e`，仅标准库）**：判据＝`app/config.py` 必须声明 `enforce_model_catalog: bool` 且值＝字面 true；`docker-compose.yml` 该键出现次数下限 2（api／worker 各一位）且每个＝true；`.env.example` 与 `deploy/ecs.env.example` 各恰一条＝true；`deploy/docker-compose.agent2.example.yml`／`deploy/docker-compose.ecs.yml`／`demo/docker-compose.demo.yml` 可不提该键，一提只允许规范写法（非规范写法单列报 unrecognised form）；`~/.hermes-oc/deploy.env`（或 `HERMES_DEPLOY_ENV` 指定件）存在时同尺比对，不存在时该腿跳过不假红。挂点＝既有 CI 作业 `compose-config` 新增一步（`.github/workflows/ci.yml:61-65`），脚本落 `scripts/` 沿用同作业里 `python scripts/evaluate_routing.py` 的既有形状——不新立系统、不新增台账关卡号，符合 §23.14.4 与 §23.14.6 号 5 的落点要求。
+
+**5 反证＝六格单侧改全部真红，原始件留 `/tmp/envgate/`**：控制档（现仓）`green_repo.log` rc 0；`red_m1.log` 只改 `app/config.py` rc 1；`red_m2.log` 只改 compose 第一个转发位 rc 1；`red_m3.log` 只改 `.env.example` rc 1；`red_m4.log` 只改 `deploy/ecs.env.example` rc 1；`red_m6.log` 把 compose 那行换成非规范写法 `ENFORCE_MODEL_CATALOG: "false"` rc 1；`red_m5.log` 仓外 env 换 false（用 `/tmp/envgate/fake.env` 副本，真实 `deploy.env` 0 触碰）rc 1；`leg_absent.log` 指向不存在的仓外件 rc 0。尺子自身有一次错判要登记＝首版把 compose 的两个合法转发位当成 drift（我按「每文件恰一个值」立判据），改判「出现次数下限＋每个值相等」后归位，首版输出不作证据。`EXPECTED` 写死在脚本里、不由 `settings` 反推，避免默认值给自己打分。
+
+**6 「目录开关时机」那格不新建断言**：§23.14.6 已判该格由既有节点代答，我复测同意＝`tests/test_catalog_derive.py:42`（夹具置开）、`:275`（厂商禁用先于空目录判定）、`:309`（空目录 503 且文案点名两处出路）、`:332`（关档放行同一请求）。本轮补的是一条真实覆盖缺口＝该文件从未覆盖「改 Agent 厂商」这条路径，而 §21.16 第 3 档那次红正来自此路径，故以同步 `tests/test_api.py:1541` 载荷的方式让该路径在开档默认下继续被测，而不是另立节点。
+
+**7 本侧写入面清单（共 5 件，产品逻辑 0 行）**：新建 `scripts/check_catalog_gate.py`；`.github/workflows/ci.yml` 追加一步（＋5 行含 3 行注释）；`deploy/ecs.env.example:66-68` 三行说明改写（值仍在 `:69` 未动，旧文字「仓内 `app/config.py:49` 默认 false／无对账件」已作废）；`.env.example:74` 注释补「改 Agent 的厂商／型号」同受闸门约束；`tests/test_api.py:1536-1537` 两行注释＋`:1541` 载荷 `gpt-4.1`→`gpt-4o-mini`。`app/` 本轮 0 写。
+
+**8 落地后读数**：`pytest tests -q`＝**184 过／2 跳／0 红／退出码 0／29.78 s**（`/tmp/envgate/pytest_full_after_land.log`），第 3 档那格红已消；`python3 scripts/check_catalog_gate.py .` rc 0（`green_after_land.log`）；`ci.yml` 经 `yaml.safe_load` 解析通过，`compose-config` 三步列名齐（checkout／渲染校验／本对账步）；现役栈本轮 0 动作＝api／worker 仍 Up 23 分钟（05:29 那批镜像 `41bbe5c8dcbb`／`a3f4d0a1aef6`）、进程内该键仍 true、`GET /v1/models` 有数据。
+
+**9 遗留按四类归档**：**暂不实施**＝号 6 的 B 路装载（现役容器内 `app/config.py` 仍是号 4 之前的 false 版，该差量只在「无 env 文件裸跑容器」这一形状下显效，并入下一次计划内重建，本轮不单独重启）、真实厂商调用、独立问题 A（标识值仍 `hermes`）、成本／延迟两维、Mihomo。**独立问题**＝独立问题 B（`README.md` 措辞统一）、§5.10 归档候选处置。**下一批（须另次点名）**＝号 2／3 的关档真机出口验证（本轮裁定不做）、号 8 现役侧写路径物化复测、第二协议适配器与厂商管理后台前端的现役侧复测、阶段 B §7 步 5～9、Git 提交与推送（业主职责）。**尚未验证（不得写成已实现）**＝CI 远端首跑（Actions 从未跑过，本步只在本地重放过）、无仓外 env 的容器裸跑默认形状、`deploy/ecs.env.example` 在真实 ECS 机上的生效形状。
+
+**10 本轮动作与未执行计数＋一处流程自误**：动作＝完整树两次复制到 `/tmp/envgate` 试翻、对账件编写与六格反证、仓内 5 件写入（1 新建＋4 修改）、targeted 单节点 1 次＋全套 1 次、台账本节与方案件 v23 纯尾追加。未执行＝生产配置写入 **0 次**（仓外 env 只用 `/tmp` 副本反证）、容器重建／重启 **0 次**、迁移件 0 份、配置卷 0 写、生产库写入 0 次、口令轮换 0 次、假密钥清理 0 次、真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）。流程自误＝`ci.yml` 我**先写后补副本**，未按「写前落 0444 副本」：当场补两份，`~/backups/envgate.ci.yml.20261219-055230.before-gate-step`（HEAD 态 55 行，与他侧 05:1x 未提交的 ECS 增量差 5 行）与 `~/backups/envgate.ci.yml.20261219-055318.pre-edit-reconstructed`（当前件去掉本步＝05:49 写前态，60 行），回滚路径完整但顺序不合要求。写入自证＝台账与方案件均先落 `~/backups/*.{20261219-055330.before-sec2116,v23}` 0444 副本，写后 `head -n <改前行数> | cmp` 复测前缀逐字节未动。
+
+### 21.17 装载后全套 pytest 复跑轮：五次读数、一次稳定树上的真红、能力闸门的变异反证（12-19 05:4x～05:5x，业主点名「点名重跑一次装载后的全套 pytest，出过红读数并落台账」）
+
+**1 本侧动作与零改动面**：动作＝全套 pytest 5 次（其中 2 次为稳定树）、只读对撞（宿主／现役容器逐文件哈希、容器内环境变量读取、`grep`／`sed` 取证）、隔离副本变异反证、对方新建对账件的一次独立复跑，加本节纯尾追加与方案件 v21 行一处带时点的追加子句，最后重跑看板快照。未执行＝产品代码 0 行、测试代码 0 行、配置 0 改、容器 0 动作（build／up／restart／卷写全 0）、生产库写入 0 次、环境变量 0 改、假密钥清理 0 次（照旧不清）、口令轮换 0 次（照旧不轮）、真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）。那格红本侧未处置，理由见第 6 档。
+
+**2 读数台账（时点＝当轮 `date` 实测，原始日志留 `/tmp/pytest_*.log`）**：
+
+| 时点 | 取法 | 读数 | 树态自证 |
+| --- | --- | --- | --- |
+| 05:44:28→05:44:58 | `pytest tests -q` | **184 过／2 跳／0 红／退出码 0／28.27 s** | 装载后首跑；收集 186 节点＝36+15+7+27+8+34+45+1+13（逐份节点数当轮实测）；该次未取运行前后树指纹，只作首跑入账 |
+| 05:45 | 同法加 `-rs --durations=6` | 184 过／2 跳／0 红／18.12 s | 两跳同源＝`tests/test_phase_b_e2e.py:395`，缺件三项＝门未开／缺 Token／出网未确认 |
+| 05:49:00→05:49:30 | 同法加 `-rs` | 184 过／2 跳／0 红／退出码 0／27.50 s | **撕裂读数，不作收敛依据**＝运行期两份件被并发改写（`app/config.py`、`app/model_ref.py`） |
+| 05:50:39→05:51:07 | 等宿主 `app/`＋`tests/` 连续 30 s 无写入后起跑，运行前后树指纹同值 | **1 红／183 过／2 跳／退出码 1／25.13 s** | 稳定树上的真红，非撕裂读数 |
+| 05:53:39→05:54:09 | 同法（运行前后树指纹同值） | **184 过／2 跳／0 红／退出码 0／30.22 s** | 收敛读数，与对方 §21.16 第 8 档那次 184／2／0 互认（两把尺各自跑，取值时点不同） |
+
+**3 那一格红的根因（当日志与两树对撞实测，与对方 §21.16 第 2／3 档同源、独立测得）**：红点＝`tests/test_api.py` 的 `test_vendor_in_use_cannot_be_deleted_until_agents_release_it`，`PUT /v1/agents/{id}/model-provider` 以 `{"provider":"platform","model":"gpt-4.1"}` 请求得 422，返回体点名该型号「is not declared by an enabled row in model_providers」并列当时派生目录＝`aptest_used/m1, deepseek/*×2, openai/*×4, platform/gpt-4o-mini, qwen/*×4`（平台内置行只声明 `gpt-4o-mini`，见 `app/providers.py:20` 的 `DEFAULT_PLATFORM_MODEL`）。直接因＝05:49:01 该键的代码默认由 false 翻 true（四处同批改：`app/config.py:49`、`docker-compose.yml:85` 与 `:142`、`.env.example:76`）＝对方号 4 的 B 路；断言里的目标型号尚未同步 ⇒ 短暂红，05:51:35 对方改断言后消失。**本侧与对方的差别只在覆盖面**：对方用 `/tmp/envgate/` 完整树副本量「只翻默认值」的红，本侧是在真树上撞见同一条红并等它收敛，两把尺同向。
+
+**4 收敛后对该断言的复判（一处自我更正，防后续误读）**：本节初稿曾判「该断言改成任何型号都算过、不构成约束」——05:55:43 重读现文件该行后作废该判：该断言要求 `platform/gpt-4o-mini` 走目录判定并回 200，因此它已经正向约束「平台默认型号必须在派生目录内」，**无需另立用例**。
+
+**5 能力闸门的反证（隔离副本 `/tmp/plctl`，仓内件一字未动）**：在副本把 `require_capability` 首行插入无条件 `return`（＝摘掉能力闸门）应测出红。首跑打出 3 红，其中 1 红（`test_compose_protects_each_opencode_server_with_server_password_env`）系副本只拷了 `app`／`tests`／`scripts` 而未拷 compose 件造成的**假红＝那次不算反证**；补入 `docker-compose.yml` 与 `deploy/` 后复跑＝**精确 2 红**（`test_declared_capability_passes_and_undeclared_capability_is_refused`、`test_stream_and_embedding_entries_apply_the_same_gate`）／182 过／2 跳／退出码 1，红点与摘掉的闸门一一对应。副本目录已删除，两份日志留 `/tmp/pytest_mutation_gate.log`（无效首轮）与 `/tmp/pytest_mutation_gate2.log`（修正轮）；反证基准是 05:45 时态（`app/providers.py` `7f4230fb98e02ab3`），早于 05:49 之后的改动。
+
+**6 两跳不是误跳**：门闸变量在宿主 shell 与现役 api 容器内各 **0 命中**（`HERMES_VENDOR_E2E`／`HERMES_E2E_*` 计数均为 0），两个跳点同源于 `tests/test_phase_b_e2e.py:395` 的三条件门（开闸变量／厂商 Token／出网确认），三项都在业主侧。
+
+**7 装载面复测（本侧只读，两个时点）**：05:47 测得宿主 `app/` 下 28 份 `.py` 与现役 api 容器**逐枚相等**，唯一差量＝`app/model_ref.py`＝05:47:21 被并发方改到**整模块不可导入**（`NameError: name 'Collection' is not defined`，容器内同文件仍可导入），05:48:36 由并发方自行补 `from collections.abc import Collection` 消除，**本侧 0 动作、未编辑该件**。05:54:23 复测＝**5 份 DIFF**（`app/config.py`／`providers.py`／`model_ref.py`／`models.py`／`schemas.py`）⇒ **「现役＝工作树」自 05:49 起不再成立**，B 路四处默认值与 OpenRouter 式多分隔解析仍只在树内，并入下一次计划内重建，本侧不单独重启。新符号接线已核＝`known_provider_labels` 由 `app/routes/agents.py:13,43` 与 `app/routes/tasks.py:29,126` 实际调用（非悬空符号）；但 `tests/` 对 `known_providers` 与 `openrouter/` 两条串 **0 命中**＝该解析新路径目前无仓内用例。对方新建的对账件本侧独立复跑一次＝`scripts/check_catalog_gate.py .` 退出码 0（八行 OK，含仓外 `~/.hermes-oc/deploy.env` 真值）。
+
+**8 四类归档（本轮增量）**：**暂不实施**＝真实厂商调用（门仍关）、B 路默认值与多分隔解析的现役装载（并入下一次计划内重建）。**独立问题**＝对方 §21.16 第 9 档那格「号 6 的 B 路装载」与本档第 7 项同源，不重复登记。**后续阶段事项**＝为 `known_providers`／多分隔解析补仓内用例。**尚未验证（不得写成已验证）**＝装载后的真实厂商首轮（含 Messages 协议）、`capabilities` 按能力拒绝在现役的实际调用记录、多分隔型号在现役的行为、**装载后现役侧的再次全套回归**（现役代码代次已落后于树，须装载后再跑一次才算那条读数）。
+
+**9 看板快照**：本节与方案件追加后已重跑 `site-progress/tools/extract_docs.py`，生成件内两源哈希与当轮盘面对撞一致；两份源件仍被并发方持续改写，快照属时点值，下一轮动看板前必重跑。
+
+
+### 21.18 号 6 的 B 路装载轮：固定口径重建一次＋装载后核对读数（12-19 05:5x，业主点名「点名做号 6 的 B 路装载：按固定口径做一次合并重建，把转正后的默认带进现役并出装载后核对读数」）
+
+**1 一条要先说清的事实＝现役在 05:55:43～05:55:48 已被并发方重建过一批，我这次重建全命中缓存、没有产生新镜像**。我在 05:56:08 起手读数时即见 api／worker 容器 `Up 14 seconds`（新容器 api `df7c8acfd2d0`／worker `95983ed11763`，镜像 api `6720879cf551`／worker `562f7168925a`，均 05:55:43 建），且容器内 `app/config.py` 已＝宿主的转正版 `0f35b81402b4d6be`。我仍按点名跑固定口径（`docker compose -p hermes-oc -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml --env-file ~/.hermes-oc/deploy.env`，构建带清华 `--build-arg PIP_INDEX_URL`）：build 05:57:22.137→05:57:22.891＝**0.75 s、15 个构建步全部 CACHED、镜像 ID 未变**；`up -d --remove-orphans` 05:57:35.490→05:57:37.830＝2.3 s／退出码 0，日志对 api／worker 均报 **Running**（无 Recreated）⇒ **本轮停机 0 s**，只有 `migrate` 重跑一次并 Exited (0)。故「装载」这件事的成果归 05:55 那批，我这批的可证价值是两件：① 用逐文件字节对撞证明该批确实带上了转正后的默认（不是靠「构建未缓存」的说法）；② 补一条号 6 出口判据里原本取不到的读数——该值现在**可由仓内推出**。**不谎称镜像是我这次建的**；若要一次真正不带缓存的干净重建（约 3～5 分钟＋约 7 s 停机），需另次点名。
+
+**2 号 6 出口判据逐条命中**：判据「现役进程内 true」＝api／worker 两台 `from app.config import settings` 读 `settings.enforce_model_catalog` 均 **True**、容器环境变量 `ENFORCE_MODEL_CATALOG=true`；判据「该值可由仓内三处推出」＝去掉 `--env-file` 且在 shell 里 `env -u ENFORCE_MODEL_CATALOG` 后渲染 `docker compose config`，api 与 worker 两段分别出 `ENFORCE_MODEL_CATALOG: "true"`（渲染件第 14／215 行），另在两台容器内 `os.environ.pop('ENFORCE_MODEL_CATALOG')` 后新实例化 `Settings()` 仍得 **True**＝现役那份代码的默认本身已是开，不再依赖仓外 env 兜住。**至此 §23.14.6 号 4／号 6 两格在现役侧同时闭合**。
+
+**3 装载核对＝28 份 `app/*.py` 三方逐枚对撞（按路径 `LC_ALL=C sort -k2` 对齐，避免 GNU／BusyBox 排序假差）**：宿主／api／worker 各 28 行，点名的 `app/config.py` `0f35b81402b4d6be`、`app/providers.py` `8fa7d3d36cf74073`、`app/routes/agents.py` `d524612b74a3208e` 三方同值。**唯一差量＝`app/opencode.py`**＝宿主 `6d2d5bce247ae030` vs 现役 `d4149988c411fe30`（05:57 窗口内并发方又改了那一份；05:56:09 我读到的宿主值还是 `d4149988c411fe30`）。该差量属 OpenCode 运行时层（第 4 档归另一执行者），与本项无关，**本侧不为其追加重建**，随下一次计划内重建一并闭合；余 27 份 0 差量。
+
+**4 非回归读数（现役侧）**：`/health` 200；9 次只读入口（`GET /v1/admin/model-providers` 清单＋单行 ×6＝openai／deepseek／platform／qwen／amd-tokenfactory／openrouter、`GET /v1/models`、`GET /v1/agents/model-providers`）全 **200**；`/v1/models` 回 `enforced=true`、目录 **17 条**（5 条 `available`／12 条 `not_configured`）；库内 13 个 Agent 按组键复测＝`amd-tokenfactory/GLM-5.3-Flash` ×5＋`platform/gpt-4o-mini` ×8，**越界 0 条**；两容器网络仍三张含 `hermes-oc_opencode_agent_2`（12-18 那次少带第二份 compose 件的坑未重现）；死注入 `OPENCODE_CONFIG_CONTENT` 在 api／worker／两运行时四台均 **key-absent**；双运行时 `/config` 均 200、`provider.hermes.models` 含 `gpt-4.1`＋`gpt-4o-mini`、`api` 仍＝`https://api.openai.com/v1`（厂商 `api` 分离未推进，无回归）；`alembic_version` 仍 `20261218_012`；api／worker 启动后 `"level": "ERROR"` 各 **0 行**、traceback **0 行**（首轮我用 `grep -ciE 'error|traceback'` 打出 api=4 是假红——那是日志字段 `"logger": "uvicorn.error"`，按级别精确复测后归零）。
+
+**5 N-6 在新镜像上的现役侧复测＝读取仍不写库**：装载后打 9 次只读入口，表内容 md5（含 `created_at`／`updated_at` 逐列拼接）读前 T0＝读后 T1＝`42aba4ddd7d7e2a4f8d895303f76d0a3`，`pg_stat_user_tables` 四表 `n_tup_ins/upd/del` T0＝T1 **零增量**（`agents 2/18/2`、`model_providers 6/1/0`、`tasks 1/2/0`、`tenants 0/0/0`）；尺子非恒零由同组计数器的历史写入值支持。原始读数＝`/tmp/n6b/t0_hash.txt`／`t1_hash.txt`／`t0_stat.txt`／`t1_stat.txt`。
+
+**6 两次自误当轮更正（都留了原始件）**：① 起手那条命令把 `psql` 与 build 用 `&&` 串在一起，`psql` 两条语句报错（`array_to_string(json)` 需 `models::text`；`group by 1,2` 里第 2 位是聚合函数）连带 **build 步骤被跳过**，而链尾用 `;` 分隔的 `up` 却执行了——首轮那条 `rc=1` 与「build.log 不存在」就是证据，随后单独重跑 build 取到真读数；② `docker exec` 不带 `-i` 时 stdin 的 heredoc 送不进 `psql -f -`，导致首轮 T1 两份读数文件为空、`paste` 报「没有那个文件」，加 `-i` 重跑得第 5 档那组值。另有一处写法自误＝第 3 档的哈希我用 `sed` 截了 10 位（本仓口径 sha16＝16 位），只影响首版对撞清单的显示，逐枚 16 位对撞以第 3 档正文那组值为准。
+
+**7 状态五分本档定档**：第 1 档（平台层代码）＝**现役已装载**（镜像 api `6720879cf551`／worker `562f7168925a`，27／28 份与宿主同值，唯一差量 `app/opencode.py` 属运行时层）；第 2 档（仓内测试）＝沿用 §21.13／§21.16 的 05:52 那次 **184 过／2 跳／0 红／退出码 0**，本轮 0 代码改动故 pytest **0 次**（并发方 §21.17 另跑过一次，读数归他档）；第 3 档（真实厂商接线）＝仍未验证，替身不算；第 4 档（OpenCode 运行时层）＝归另一执行者；第 5 档（文档）＝台账本节＋方案件 v24。
+
+**8 遗留按四类归档**：**暂不实施**＝不带缓存的干净重建（另次点名）、真实厂商调用、独立问题 A（标识值仍 `hermes`）、成本／延迟两维、Mihomo。**独立问题**＝独立问题 B（`README.md` 措辞统一）、§5.10 归档候选处置。**下一批（须另次点名）**＝§23.14.6 号 8 现役侧写路径物化、第二协议适配器与厂商管理后台前端的现役侧复测、阶段 B §7 步 5～9、`app/opencode.py` 那份现役差量的闭合（并入下一次计划内重建）、Git 提交与推送（业主职责）。**尚未验证（不得写成已实现）**＝无行内置厂商的现役侧读取形状、真实厂商首轮业务调用、`capabilities`／`runtime_provider_ref` 的运行时消费侧、CI 远端首跑、`ENFORCE_MODEL_CATALOG=false` 关档在现役的真机出口（本轮裁为不做）。
+
+**9 本轮动作与未执行计数**：动作＝固定口径 build 1 次（0.75 s，全 CACHED）＋`up -d --remove-orphans` 1 次（2.3 s）＋只读核对（`docker`／`psql SELECT` 与统计视图／HTTP GET／容器内 python 实例化 `Settings()`）、台账本节与方案件 v24 纯尾追加。未执行＝产品代码 **0 行**、测试代码 **0 行**、pytest **0 次**、迁移件 0 份、**生产配置写入 0 次**（`~/.hermes-oc/deploy.env` 只读）、**容器 recreate 0 次／停机 0 s**、配置卷 0 写、生产库写入 **0 次**、口令轮换 0 次、假密钥清理 0 次、真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）。写入自证＝两件均先落 `~/backups/*.{20261219-055833.before-sec2117,20261219-055833.before-v24}` 0444 副本（副本名沿用起手取的时点，实际本节号经避让改为 §21.18），写后 `head -n <改前行数> | cmp` 复测前缀逐字节未动。
+
+
+### 23.15 B 路落地轮：号 4 四处默认、号 5 对账件收敛、号 6 合并重建、号 7 装载后回归（12-19 05:4x～05:5x，业主令「按 B 路推进 4、5、6、7，8 保持不执行，后续不再逐格点名」）
+
+**1 业主裁定收录**＝N-6 判 PASS 已完成不重复执行；B 路（把 `ENFORCE_MODEL_CATALOG=true` 转为仓内正式默认）为当前推荐方向；号 4／5／6／7 按既定依赖关系推进；号 8（现役侧写路径物化复测）保持不执行、现役生产写入不纳入自动推进；`APP_NAME` 引号问题列独立问题不混入本批；原则＝涉及生产写入、破坏性操作或超出既定范围的动作不擅自扩大授权。
+
+**2 号 4 已落（本侧写入 4 件，产品逻辑 0 行）**＝`app/config.py:49` 由 `bool = False` 改 `True`（改前 `78ac8e855534feae`→现 `0f35b81402b4d6be`）、`docker-compose.yml:85`（api）与 `:142`（worker）两个转发位由 `:-false` 改 `:-true`（`ba9f71b5d9ff9b07`→`b761a45fdcd3bbd8`）、`.env.example` 键位由 `:75` 下移到 `:76` 并把两行注释改为「默认开／置 false 才退回只展示不拦截」（`f991afb74c7717be`→`bda3d51a773947dc`）、`README.md:85` 那句「默认只影响目录展示，要把目录变成准入闸才设 true」连同「默认 `false`」一并作废重写（现 `00ec7c1f190ee57f`）。`deploy/ecs.env.example:68` 原本已 true，本侧 0 改。写前三份 0444 副本落 `~/backups/*.{20261219-054853}.before-enforce-true`。README 里另一句「读取厂商清单时会把内置默认型号补进尚未声明任何型号的内置行」在 N-6 改为纯读后已不准，属对方编辑面，本侧只登记不改。
+
+**3 号 5＝两处同职责冲突已收敛为一处**：本侧先写了 `scripts/check_config_parity.py`（按键表比对代码默认／compose 转发位／两份 env 模板／仓外部署件／现役容器进程内读数），随后发现对方 05:51 落的 `scripts/check_catalog_gate.py`（102 行／`b34d7b1083ff4c0e`）已承担同一职责且已挂进既有持续集成作业 `compose-config`（`.github/workflows/ci.yml:61-65`）。同一把尺只留一个家，故本侧自建件 **已删除**（`find . -name 'check_config_parity*'` 复测残留 0，仓内 0 处引用它），现役容器进程内那一比对面改由一次性 `docker exec … env` 取，不另立第二件对账脚本。两件套覆盖面差异记录在此以备后用：对方件多出三份覆盖 compose 件与非规范写法识别，本侧件多出容器读数与多键泛化——容器那一面本次实测＝api／worker 均 `ENFORCE_MODEL_CATALOG=true`。
+
+**4 对方对账件的独立反证（本侧跑，仓内件 0 触碰）**：完整树副本 `/tmp/redctl/gate/`，基线档 rc 0（八行 OK）；`G1` 只改代码默认→rc 1 点名 `app/config.py`；`G2` 只改 compose 第二个转发位→rc 1 打出 `['true', 'false']`；`G3` 只删 `.env.example` 那行→rc 1 打出 `0 statement(s)`；`G4` 仓外件换 `HERMES_DEPLOY_ENV` 指向 `/tmp` 假值副本→rc 1 点名该件。四格红各打各的面，尺子非恒过；原始输出留 `/tmp/redctl/gate/*.out`。本侧另跑一次现仓 `python3 scripts/check_catalog_gate.py .`＝退出码 0。
+
+**5 号 6 装载＝一次合并重建已执行（固定口径，05:55:17→05:55:54）**：`docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml`＋清华镜像源构建参数，build 28 s、`up -d --remove-orphans` 6 s，均退出码 0；新镜像 api `6720879cf55165e6`／worker `562f7168925a539b`（替换 05:29 那批 `41bbe5c8dcbb`／`a3f4d0a1aef6`），`migrate` 正常退出。装载后核对读数：① 28 份 `app/*.py` 按 `LC_ALL=C` 路径对齐逐枚哈希，宿主＝api＝worker 差异 **0 份**，三份清单总指纹同值 `c7312d5ba14ba688`；② 现役 `app/config.py:49` 已由装载前的 `False` 变 `True`；③ `/health` 200；④ 两容器网络齐三条含 `hermes-oc_opencode_agent_2`；⑤ `/v1/models` 17 条＝聊天 16＋Embedding 1，`enforced=true`，唯一 `model_ref` 17（裸 `id` 只有 16 个唯一值＝`gpt-4o-mini` 同名为 openai 与 platform 两厂商各一条，非重复登记）；⑥ 库内 13 个 Agent 分布 `gpt-4o-mini` ×8＋`GLM-5.3-Flash` ×5，两条裸名都在目录内⇒零准入回归；⑦ 双运行时 `/config` 均 200、厂商 `hermes` 声明 `[gpt-4.1, gpt-4o-mini]`、`api=https://api.openai.com/v1` 未回归。
+
+**6 号 7 装载后回归＝全套 pytest 两次读数，取稳定树那次为入账**：05:52 首跑 **184 过／2 跳／0 红／退出码 0／25.59 s**；因 05:52:47 与 05:53:05 两份件被并发改写，等宿主 `app/` 连续 98 s 无写入后复跑（05:54:4x→05:55:11）＝**184 过／2 跳／0 红／退出码 0／22.25 s**，运行前后 `app/*.py` 逐件哈希总表同值 `330d0ebf05e2181b`，该次运行早于 build 且装载件与之逐枚同值，故这条读数适用于现役正在跑的代码代次。与对方 §21.17 的 05:53:39 那次 184／2／0 互认。原始日志＝`/tmp/parity/pytest-after-defaultflip.txt`、`/tmp/parity/pytest-settled.txt`。号 4 翻默认曾打出的那一格红（`tests/test_api.py::test_vendor_in_use_cannot_be_deleted_until_agents_release_it` 载荷用目录外的 `platform/gpt-4.1`）由对方 05:51:35 同步断言消除，本侧 0 改测试件。
+
+**7 N-6 现役侧复测（装载后，只读）**：同一张 `model_providers` 表内容 md5 打点前后同值 `5e0925f6916b39f0`、行数 6 不变、`pg_stat_user_tables` 计数 `ins/upd/del` 前后同为 `6/1/0`；其间打了 6 次只读入口（`/v1/models` ×3、`/v1/agents` ×3）。该 `6/1/0` 是统计周期内的历史累计，非本轮新增，正说明计数器在动、尺子非恒零。号 8（现役写路径物化）按裁定仍未执行。
+
+**8 本侧两处自误登记**：① 装载前那次「宿主 vs 现役差 9 份」是宿主 UTF-8 排序与容器 C 排序错位造成的假差量，同法在装载后只出 6 行且全为排序位移，此后该类对撞一律先 `LC_ALL=C` 按文件名对齐再判；② 装载前的容器清单写成 `/tmp/parity/live.<容器>.txt`，装载后复测用了同名件把它覆盖，导致装载前真实差量份数已不可重取——只有「现役 `config.py:49`＝False」与「镜像 created＝05:29:19 早于 05:49 改值」两条直接读数站得住，差量份数不写入结论。
+
+**9 装载后又生新差量（不追）**：`app/opencode.py` 于 05:57:48 被并发方改写，现役容器内 `d4149988c411fe30` ≠ 宿主 `6d2d5bce247ae030`＝现役落后宿主 1 份，属对方编辑面。本侧不再重复重建，该差量并入下一次计划内重建；号 4 那四处默认值已随 05:55 那次装载进现役，不在这份差量内。
+
+**10 遗留四类归档**：**暂不实施**＝号 8 现役写路径物化复测（业主裁不执行）、真实厂商调用与首轮业务验收（门仍关、Token 未投）、成本／延迟两维、独立问题 A（标识值仍 `hermes`）、Mihomo 全项（业主自理，工程侧不查不改不列待办）。**独立问题**＝`~/.hermes-oc/deploy.env:4` 的 `APP_NAME` 值含空格未加引号（业主已裁不混入本批）、独立问题 B（`README.md` 措辞全线统一另次点名）。**后续阶段事项**＝`known_providers`／多分隔型号解析的仓内用例（对方 §21.17 第 8 档已登记，本侧不重复占行）、`app/opencode.py` 那份新差量的现役装载。**尚未验证（不得写成已落地行为）**＝持续集成远端首跑（Actions 从未跑过，本步只在本地重放过）、无仓外 env 时容器裸跑的默认形状、真实厂商首轮调用、按能力拒绝的现役实际调用记录。
+
+**11 本批动作与零改动计数**：写入面＝仓内 4 件配置与文档（号 4）＋1 件自建脚本建后删除（净 0）＋台账本节与方案件一行纯尾追加；容器动作＝build 1 次＋`up` 1 次（本批唯一一次计划内重建）；只读取证＝`docker exec` 读环境、postgres `SELECT` 与统计视图、`/v1/models`／`/v1/agents`／双运行时 `/config` 各若干次、全套 pytest 2 次、对方对账件反证 5 档。**未执行**＝产品代码 0 行、测试代码 0 行、迁移件 0 份、配置卷 0 写、仓外 `~/.hermes-oc/deploy.env` 0 改（反证只用 `/tmp` 副本）、生产库写入 0 次、口令轮换 0 次、假密钥清理 0 次、真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）。
+
+
+
+#### 23.15.1 与对方 §21.18 的互认与两处归位（12-19 05:5x～06:0x，本侧只读取证，0 写入）
+
+本节写完（05:59:00，2052→2078 行）后读到对方 §21.18，三件事归位，本节正文一字未回改：
+
+1. **装载来源对方已独立认定**＝对方 05:56:08 起手即见现役为新容器（api `df7c8acfd2d0`／worker `95983ed11763`，镜像 api `6720879cf551`／worker `562f7168925a`，均 05:55:43 建）并写明「装载的成果归 05:55 那批」。这批＝本节第 5 档那次重建，容器号与镜像号补齐本节此前只记镜像号的一处缺口。
+2. **对方那一次 build 全命中缓存不构成反证**＝对方 05:57:22 的 build 用 0.75 s／15 步全 CACHED／镜像 ID 未变，`up` 报 Running 无 Recreated＝停机 0 s。与本节第 5 档的读数同向：现役镜像代次自 05:55:43 起未再变。
+3. **「该值可由仓内推出」由对方补成两道现役侧硬证**＝本节只测到仓内对账件 rc 0 与容器环境变量为 true；对方另测「去掉 `--env-file` 且 `env -u ENFORCE_MODEL_CATALOG` 后渲染＝api／worker 两段均 `"true"`」与「容器内弹掉该环境变量后重新实例化 `Settings()` 仍得 True」，故现役不再依赖仓外 env 兜住这一档。两把尺不同、结论同向，本节第 5 档不重复取该读数。
+
+未决面照旧＝现役落后宿主 1 份 `app/opencode.py`（本节第 9 档与对方 §21.18 第 3 档各自独立测得同一对值：宿主 `6d2d5bce247ae030`／现役 `d4149988c411fe30`，互为印证）；号 8 按业主裁定仍未执行；持续集成远端首跑仍未执行。
+
+**一处本侧尺子自误的更正（追加一行，正文不回改）**＝§23.15.1 那次写入自证打印的「前缀未动=False」是本侧尺子写错，不是文件被改写：追加脚本把「字节数」当「行数」传给 `head -n`，比较变成整份对整份，必然不等。06:00:19 用副本真实行数复撞＝台账前 2078 行与该节写前副本逐字节相同、方案件前 547 行与 v25 写前副本逐字节相同，两处追加均为纯尾追加；§23.15 的写前副本（2052 行）同法复撞也未动。该错只影响那一次的打印结论，不影响盘上内容。
+
+### 21.19 带斜杠型号可绑轮：注册表口径的解析器、路由冲突闸门、名册软停用读数（12-19 06:0x～06:1x，业主两条裁定「名册 13→5 的收口方式＝软停用」「要不要动 `parse_model_ref` 让带斜杠的 OpenRouter 型号能绑＝需要」）
+
+**本轮射程**＝上面两条裁定。代码改动只在解析器及其调用点，测试新增一份文件，容器 0 次操作，Git 0 次写入，`docs/phase-b-plan.md` 0 次写入。
+
+**一、名册软停用的当轮读数（库内直读，非缓存）**＝06:13:18 `select enabled, count(*) from agents` 打出 `f|8` 与 `t|5`，合计 13 行；停用的 8 行全部是 `platform|gpt-4o-mini`，启用的 5 行是 3 个 `amd-tokenfactory|GLM-5.3-Flash` 加 2 个同名重复行。软停用只翻 `enabled`，行未删。同轮 `model_providers` 6 行、`tenants` 12 行。
+
+**二、为什么必须改解析器（旧症状的原文）**＝现役注册表 `openrouter` 行的 `models` 存的是 `openrouter/free`、`z-ai/glm-5.3:free`、`nvidia/nemotron-3.5-lightning:free`、`scaledown/toolcall:free` 四个带斜杠的型号名。改前的 `parse_model_ref` 只按位置切一刀，所以统一写法 `openrouter/openrouter/free` 在写入路径被判 `model 'openrouter/openrouter/free' has more than one '/' separator`，这类型号根本绑不上。PRE 树的失败正文逐字留下了这条，见下面第五项。
+
+**三、改动面（7 份文件，逐处行号取当轮 `grep`）**
+
+1. `app/model_ref.py:31-77`＝`parse_model_ref` 新增关键字 `known_providers`，三态：`None` 保持旧的位置口径（只允许一个分隔符，向后兼容）、非空集合＝前导段仅在注册表内才算厂商且允许多分隔符、`frozenset()`＝永不切分（任何段都是厂商型号名的一部分）；空段判定 `app/model_ref.py:58-59`。`compose_model_ref:80` 与 `model_segments:89` 同步透传该关键字。
+2. `app/providers.py:762`＝新增 `known_provider_labels(db)`，取自 `list_providers(db)`（注册表行＋只读内建视图），使「拒绝未知前导段」与「切分引用」不可能各用一套名单。
+3. `app/models.py:61`＝`Agent.model_ref` 改为 `compose_model_ref(..., known_providers=frozenset())`，因为 `agents.model` 存的本来就是裸厂商型号名，其内部斜杠不是厂商段。
+4. `app/schemas.py:7`＝新增 `_normalize_model_text`，三处 `validate_model`（`:48`、`:64`、`:76`）统一走它，口径为 `frozenset()`：校验层拿不到注册表（它在库里），因此原样保留文本，切分交给持有 Session 的路由。
+5. `app/routes/agents.py:33-61`＝`_normalize_model_input` 用全量注册表切分，并新增关键字 `selected_provider`；`:152` 的 PUT 调用点传入 `provider_row.id`。
+6. `app/routes/tasks.py`＝`:29` 引入 `known_provider_labels`，`:126` 一次取名单，`:127` 与路由规则那格各按注册表切分（同一份名单同时决定 Agent 型号与路由型号）。
+7. `app/opencode.py:78`＝运行时层只剥内建标签 `known_providers=builtin_ids()`（该层无 Session；写路径已剥掉自定义厂商段，剩下的前导段属于厂商自己的名字）。
+
+**四、一处自裁的闸门（依 12-19「缺陷改不改与改法也下放」）**＝PUT `/v1/agents/{id}/model-provider` 的正文里 `provider` 是显式选择，而 `model` 可能自带前导厂商段。改前代码把该段算出来后丢弃，于是 `provider=openrouter` 配 `model=qwen/qwen-plus` 会静默落到 `openrouter/qwen-plus`：调用必然失败且错误信息指向别处。现按 `compose_model_ref` 已有的同一条规则拒绝，返回 422 且正文明点两个值。`app/routes/agents.py:54`。PATCH 与 POST 路径无显式厂商字段，前导段仍作为选择生效，未改。
+
+**五、验证读数（每条都是当轮工具输出原文）**
+
+- 稳定尺＝06:07:18 与 06:07:38 两次 `pytest tests -q` 均 `197 passed, 2 skipped`（17.91 s／16.76 s），两份快照（7 份文件的 md5＋mtime）逐行相同，脚本判语 `stable across both suite runs`；此前 06:01～06:05 关于 `app/opencode.py` 的矛盾读数据此结案，见第七项。
+- 新增绑定用例＝`tests/test_namespaced_model_binding.py`（7 个节点，md5 `47715340bffbd111e20eaac1cb4e9fd1`），单独跑＝`7 passed in 1.17s`（06:11 前后）。断言全为本文件手写字面量，不用被测函数反推期望值。
+- 全套＝06:13:01 `pytest tests -q` → `204 passed, 2 skipped in 17.04s`。204＝改前 197＋本轮 7，节点数与手算回撞一致。
+- 反证（改前代码配现测试）＝`/tmp/mr_pre_tree` 全套 `21 failed, 183 passed, 2 skipped in 17.18s`；其中绑定件命中逐字为 `AssertionError: ... "msg":"Value error, model 'openrouter/openrouter/free' has more than one '/' separator"` 与 `assert 422 == 201`。PRE 侧 provenance 自证＝`model_ref` 旧 md5 `2e4aae029834` 且 `known_providers` 出现 0 次、`agents`／`tasks` 的 `known_provider_labels` 0 次、`opencode` 的 `known_providers` 0 次。
+- 两组变异（各在 `/tmp/guardctl` 副本上，跑完同轮删除，`ls -d` 复测 0）＝只删冲突闸门：`1 failed, 6 passed`，红的正是那条 422 用例，其余不动，证明闸门不是恒真尺；只把路由切分退回位置口径：`6 failed, 1 passed`，唯一没红的是「空段」用例（它在 schema 校验层就被 `frozenset()` 口径拒掉，与路由无关，这条差异本身也是分层的证据）。
+
+**六、语义读数（当轮 `/tmp/mr_live.py` 原样输出）**＝内建集合口径：`a/b/c -> (None, 'a/b/c')`、`z-ai/glm-5.3:free -> (None, 'z-ai/glm-5.3:free')`、`qwen/qwen-plus -> ('qwen', 'qwen-plus')`、`qwen/ -> ModelRefError: empty segment around '/'`、`openrouter/openrouter/free -> (None, 'openrouter/openrouter/free')`；运行时 `_model_reference`：`a/b/c -> {'providerID': 'hermes', 'id': 'a/b/c'}`、`qwen/qwen-plus -> {'providerID': 'hermes', 'id': 'qwen-plus'}`；无注册表的位置口径仍红：`a/b/c -> more than one '/' separator`。
+
+**七、自误申报（只追加，不回改上文）**
+
+1. 06:0x 之前我在会话里叙述过「现役 API 绑定返回 200/422」的逐格结果与一行「184 passed」。当轮复核：`/tmp/bind_probe.py` 不存在、`/tmp/req_binds.txt` 与 `/tmp/bind_probe_live.txt` 均为 0 字节。那批数字不是工具输出，是我自己写的正文，已在会话内收回；盘上从未落过该读数，台账此前也无此行。此后本侧只报当轮工具结果里出现的数字。
+2. 关于 `app/opencode.py` 被外部改回的判断不成立。矛盾来自我自己两条探针取了两种口径（一条不带 `known_providers`＝位置口径，一条带内建集合），叠加 `app/routes/tasks.py` 在 06:04:42 落盘造成的时间交错。该文件 md5 `19e21473fee8`、mtime 05:57:48，在两次快照与全套复跑之间未变。
+3. 一次 `Grep` 用 `glob: "app/*.py"` 返回「No matches found」被我先误判成文件被重写；直接 `Read` 证明正文完好，错在匹配式覆盖不到子目录，不在盘上。
+
+**八、遗留四类归档（本轮裁定时点＝12-19 06:1x）**
+
+- 暂不实施＝把本轮解析器改动装载进现役（需一次合并重建，业主未点名；现役 api 镜像 `41bbe5c8dcbb` 建于 05:29:19，容器无仓库 bind mount，`COPY app` 烙的是旧代码）。
+- 独立问题＝`tests/test_api.py`、`tests/test_providers.py` 等存量件是否还要为 `model_ref` 新契约补断言；本轮只新增一份文件，未回改他人测试。
+- 后续阶段事项＝用带斜杠型号真正绑一个 Agent 并拨通厂商（受两道既有前置阻挡：容器出网被 DNS 污染、真实厂商 Token 未投递），属真实厂商接线档。
+- 尚未验证＝现役容器内的解析行为。本轮全部结论只覆盖工作树与本机 `.venv` 测试，不代表现役；`site-progress/` 看板未改。
+
+### 21.20 一次性收口轮：合并重建装载＋现役读取不写库复测＋解析补测＋看板窄屏闭环（12-19 06:0x～06:1x，业主令「不能一次性做完吗」＝本轮不再逐项点名，把装载与本地验证一次做完）
+
+**1 本侧动作与零改动面**：动作＝一次固定口径合并重建（build＋up，两份 compose 件＋项目名 `hermes-oc`＋仓外 env＋清华 PIP 构建参数）、装载面逐枚哈希对撞、现役读取路径写库复测、双运行时 `/config`＋`/provider` 复测、新增 `tests/test_model_ref.py`（12 节点）与 `tests/test_opencode.py` 两处同步、看板窄屏修复（`site-progress/assets/styles.css` 5 处＋`site-progress/index.html` 1 行）、CDP 回归与截图像素级复核、全套 pytest 三次（06:03／06:08／06:17）。未执行＝真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）、生产发布／ECS／Vercel 0 次、假密钥清理 0 次（照旧不清）、口令轮换 0 次（照旧不轮）、配置卷 0 写、`~/.hermes-oc/deploy.env` 0 改。产品代码本轮本侧 0 行改动（`app/` 与 `tests/` 内除上述两份测试件外均为并发方所写）。
+
+**2 合并重建读数（原始输出留 `/tmp/up_0605.log`）**：build＝`06:04:49.457 → 06:05:17.529`，退出码 0，`Image hermes-oc-api Built`＋`Image hermes-oc-worker Built`（`COPY app` 非 CACHED）；up＝`06:05:23.676 → 06:05:29.267`，退出码 0；`hermes-oc-migrate-1` 起于 `22:05:26.958Z`、worker `22:05:28.636Z`、api `22:05:28.900Z`（UTC，本机＝06:05:2x）；新镜像代＝api `eda2d4e3ed38`／worker `fef1f06816b5`／migrate `47af529939aca1`；`/health` 首次 200＝`06:05:31.378`。**停机窗口＝约 5.6 s**（up 起 06:05:23.676 → api 容器 started 06:05:28.900），非零停机但无长缺口。
+
+**3 装载面核对（两把尺：逐文件哈希＋容器内进程读数）**：06:07 实测宿主 `app/` 下 **28 份 `.py` 与 api、worker 两容器逐枚相等（equal 28／DIFF 0）**；容器内 `Settings()` 读数＝`enforce_model_catalog=True`、`opencode_turn_timeout_seconds=240`、`webhook_allow_private_networks=False`；两容器 env＝`ENFORCE_MODEL_CATALOG=true`、`OPENCODE_CONFIG_CONTENT` **unset**（死注入仍为 0）。**06:16:47 复测＝1 份新差量**＝`app/routes/agents.py`（宿主 `0892b260e891038d` vs 现役两份 `d524612b74a3208e`）＝并发方在本侧装载之后所改，**本侧 0 动作**，并入下一次计划内重建，本侧不再单独重启。compose 转发面复测＝`OPENCODE_TURN_TIMEOUT_SECONDS` 与 `WEBHOOK_ALLOW_PRIVATE_NETWORKS` 在 `docker-compose.yml`／`deploy/*.yml` 仍 **0 命中**（两键只由仓内代码默认与仓外 env 决定），`ENFORCE_MODEL_CATALOG` 已在 `docker-compose.yml:85` 与 `:142` 转发。
+
+**4 现役侧「读取不写库」复测（N-6 装载后的行为读数，非代码推断）**：T0＝06:07:43 取 `model_providers` 全行 md5＝`de2a87afcc64edc9f624fb1ff10f9f7d`、计数 `6|6|0`（总数／enabled／`runtime_provider_ref` 非空）、`agents` 计数 `13|13|13`、行数 `6|13|12`、`pg_stat_user_tables` 写计数器 `model_providers 6|1|0`／`agents 2|18|2`／`tenants 0|0|0`；随后 06:07:50 连打五条读路径＝`/v1/models`、`/v1/admin/model-providers`、`/v1/admin/model-providers/protocols`、`/v1/admin/model-providers/amd-tokenfactory`、`/v1/admin/model-providers/platform`，**全部 200**；T1＝06:07:50 同法复取＝**与 T0 逐行相等（md5 未变、`pg_stat` 三个写计数器增量 0）**⇒ N-6 的「只读接口不再写生产库」在现役代次成立。另记一条口径＝`/v1/agents` 用 `ADMIN_API_KEY` 得 **403**＝该端点走租户键鉴权，非缺陷。
+
+**5 双运行时读数（经 api 容器以 Basic Auth 拨 `:4096`）**：`opencode` 与 `opencode-agent-2` 两容器 `/config` 均 200，provider 标识仍为 `hermes`，`api=https://api.openai.com/v1`，`models=['gpt-4.1','gpt-4o-mini']`；`/provider` 均 200，`all=331`／`connected=3`。**一处自证更正**＝首轮探针把 `api` 读成 `None`，取的是 `provider.hermes.options.api` 这一层，实际键在 `provider.hermes.api`＝**探针字段路径写错，不是配置回退**；同轮另测得 `d.get('model')` 为 `None`＝卷内未设顶层默认型号，属运行时层（归并发方），本侧不代改。
+
+**6 新解析路径的仓内补测（本侧新增件，与并发方同题不同层）**：`tests/test_model_ref.py`＝12 节点，断言全部写死字面值（不由被测函数回算），覆盖面＝注册表已知前导段切分并保留内部斜杠、未知前导段整串算裸型号、无注册表时仍按位置拒绝两个以上分隔符、注册表口径拒绝分隔符两侧空段、变体仍从末段剥离、裸型号不受影响、首尾空白不改规范串、**段内空白原样保留**、空串／空格／None 拒绝且点名字段、`compose_model_ref` 拒矛盾前缀并规范一致前缀、`model_segments` 返回带变体的二元组。`tests/test_opencode.py` 同步两处＝畸形业务型号参数表补 `("/qwen/", "empty segment around")`、`("qwen/", "empty segment around")`、`("m1#", "empty variant segment")`，并新增正向节点 `test_a_multi_segment_name_outside_the_registry_stays_one_bare_model`。反证＝改前代码副本 `/tmp/syncctl` 测出 **4 红**（含本侧同步的两处），证明用例真约束新口径。**重叠面说明**＝并发方 06:11:13 另建 `tests/test_namespaced_model_binding.py`（7 节点，路由绑定链路），与本侧解析器单元口径并存，两份互不回改。
+
+**7 全套 pytest 读数（三次，均为宿主树直跑、非容器内跑）**：06:03:38 稳定树＝**197 过／2 跳／0 红／退出码 0／22.83 s**（装载前）；06:08:30 稳定树＝**197 过／2 跳／0 红／退出码 0／16.88 s**，运行前后树指纹同为 `7b037c46049b5aea`（装载后首跑，且当轮现役 28 份件＝宿主）；06:17:17 稳定树＝**204 过／2 跳／0 红／退出码 0／16.63 s**，前后树指纹同为 `26e8b09bba18b7b2`＝并发方 06:11 的 7 节点绑定件入账。两跳同源＝`tests/test_phase_b_e2e.py:395` 的三条件门（开闸变量／厂商 Token／出网确认），三项都在业主侧，非误跳。
+
+**8 看板窄屏复核与闭环（`site-progress/`，只本地预览不发公网）**：修复前的红读数（同轮实测）＝390 宽 `scrollWidth 415 vs client 390`（`.stamp` 超 25 px、`.item-title`／`.item-meta` 各 6 px），320 宽 `415 vs 320`（最长 `.stamp` 超 95 px），页脚口径表展开时另见 39 px 出血；另有 1 条控制台 404＝`GET /favicon.ico`。**一次无效尝试入账**＝改后首轮复跑读数与改前完全相同，根因＝Chrome 复用了缓存的样式表，补 `Network.setCacheDisabled` 后读数才有效。修复面＝`.stamp` 在 ≤900 px 改 `white-space: normal`＋`overflow-wrap: anywhere`、`.item-title`／`.item-meta` 加 `overflow-wrap: anywhere`、`.item-side` 加 `min-width: 0`、`.item` 与 `.view-cards .item` 首列由固定 78／92 px 改 `minmax(58px／72px, max-content)`、新增 ≤560 px 块令 `.notes-body { overflow-x: auto }`＋表 `min-width: 520px`、`th { min-width: 62px }`、`.chip { min-height: 28px }`、`index.html` 加 `<link rel="icon" href="data:,">`。终读数（四档，缓存禁用）＝1440／880／390／320 均 `scrollWidth == clientWidth`（出血 0）、溢出元素 0、裁切 0、计数卡重叠 0、控制台错误 0；窄屏 `<28px` 点击目标由 54 降到 5（桌面档仍 54，属密集看板的既定取舍）；像素级复核＝读图 6 张（`/tmp/dash_shots/clip_320_{head,stats,list,notes}.png`、`final_320_notes.png`、`final_320_excluded_table.png`）。常设回归序列 4／4 PASS＝清空全部筛选后 `pressedChips=0`、`q=""`、两复选框未勾、条目回到 171／171；重新点击原 chip（`句首「待」1`）得与首击相同的 `显示 1 ／ 全部条目 171`；组合筛选（chip＋关键词＋前置未收敛）得 0 条并显示空态文案；`boot`＝171 条目／49 chips／`dupIds 0`／两源 `plan:96a8e14c17d70f0d:549`＋`ledger:3f8c5aa03b670104:2092` 与盘面相等。**遗留（登记不改）**＝最小字号 11 px（`.stamp`／`.chip`／`.field-label`／`.rule-hint`）、≤560 px 页脚表内长 mono 串按 `anywhere` 断行。
+
+**9 四类归档（本轮增量）**：**暂不实施**＝真实厂商调用（门仍关、Token 未投递、容器出网仍受 DNS 污染）、`app/routes/agents.py` 的新差量装载（并入下一次计划内重建）、compose 未转发 `OPENCODE_TURN_TIMEOUT_SECONDS`／`WEBHOOK_ALLOW_PRIVATE_NETWORKS` 两键（属并发方 §23.14.6 号 5 射程）。**独立问题**＝两份新测试件（本侧解析器单元 12 节点／并发方绑定链路 7 节点）是否合并为一份，本侧不动他人件。**后续阶段事项**＝桌面档 54 个 `<28px` 点击目标与 11 px 最小字号是否统一上调。**尚未验证（不得写成已验证）**＝装载后的真实厂商首轮（含 Messages 协议）、`capabilities` 按能力拒绝在现役的实际调用记录、带斜杠型号在现役容器内的解析行为（现役代次为 06:05 装载，`app/routes/agents.py` 的新差量未进现役）、ECS 目标机的 compose 实测。
+
+### 21.21 租户管理纳入后台必需范围：业主裁定入档与落点登记（12-19 07:0x，只追加、0 行代码改动）
+
+**1 裁定逐字收录**：定界表交付 PASS。租户管理 4 条接口：纳入后台必需范围。裁定依据四条＝① 租户是系统隔离与限额管理的根对象；② 目前后台缺少完整的租户管理操作路径；③ 仅有接口而没有页面，运营管理仍需依赖命令行；④ 删除保护和依赖检查属于管理操作的重要组成部分。租户管理范围六项＝租户列表、新建租户、编辑租户及限额、停用租户、删除前依赖检查均为「必须」，删除租户为「必须，但必须有明确确认机制」。其他事项七条＝公网发布：保持未授权；管理员访问控制：保留为公网发布前置条件；成本／延迟查询：暂不实施；工具调用／视觉能力声明：暂不扩展；任务、文件、工具目录、记忆、Metrics：不纳入当前后台必需范围；CI 远端证据：独立登记，不与后台功能完成度混算；`agents.py` 现役差量：记录为现况变化，不据此安排本轮工作。下一步＝将租户管理 4 条接口正式纳入后台需求范围，登记为待实施事项。边界原文＝**本次裁定不等于代码实施授权，也不改变公网发布边界。**
+
+**2 落点复核到的三条行为事实（07:0x 只读，源码直取）**：① 新建租户的密钥由管理员在请求体自填（16～128 字，`app/schemas.py:16-19`），后端只存哈希；同值重复返回 409（`app/routes/admin.py:47-49`）；明文只在这次创建响应里回显一回（`:62-68`），此后各接口只回 `sha256:` 前 8 位掩码（`:79`）。② 停用后两条访问路径返回值不同且共用文案不区分成因＝租户密钥得 401 `Invalid API key`（`app/auth.py:56-62`，筛选条件含 `Tenant.status == "active"`）、管理员密钥代打得 404 `Tenant not found or inactive`（`app/auth.py:47-52`）。③ 删除前的五类占用计数（Agent／任务／文件／长期记忆／会话记忆）只在被拒的 409 正文里逐项给出（`app/routes/admin.py:131-146`），列表接口不回这些字段（`app/schemas.py:22-27` 只含五项基础字段）。
+
+**3 与阶段B 方案件的对应关系（唯一需求源在方案件，本节只作入档指针）**＝`docs/phase-b-plan.md` §1 的 B-09 行、§12.2 第 2 行、§12.3 标题回填、§11 v28 行、§12.7 全篇（裁定逐字收录＋六项功能落点表＋未触碰项）。
+
+**4 一条现况登记**＝`docs/phase-b-plan.md` 在版本库里是未跟踪状态（用 `git status --porcelain -- docs/` 这条只读的版本库改动清单命令测得：`?? docs/phase-b-plan.md`）：`.gitignore` 第 9 行已放行该件但它从未进过待提交区，所以方案件目前只有盘上一份。本侧版本库写入 0 次，是否入库由业主处理。
+
+**5 四类归档（本轮增量）**：**暂不实施**＝租户管理页面实施（业主原文＝本次裁定不等于代码实施授权）、公网发布及其前置的管理员访问控制（保持未授权，本轮不设计解法）、任务／文件／工具目录／记忆／Metrics 五项页面（按裁定不纳入必需范围）、跨任务成本／延迟查询（按裁定暂不实施，本轮未取新证）。**独立问题**＝无新增。**后续阶段事项**＝实施轮需定的两件事：删除租户的二次确认文案，以及「已停用」与「密钥错误」共用同一句 401 提示时页面如何区分。**尚未验证（不得写成已验证）**＝租户管理页面的任何交互（页面代码 0 行）、停用租户后密钥被拒在现役上的实际调用记录（第 2 项结论取自源码直读，本轮未发过任何请求）、`docs/phase-b-plan.md` 的入库状态后续变化。
+
+**6 写入面与未执行清单**＝写入＝台账本节的纯尾追加一处。未执行＝产品代码／前端页面／配置／容器与镜像／数据库／版本库写入／测试执行／真实厂商请求／公网操作，各 **0 次**。取证方式＝只读的源码直取与全文检索。写前态已落仓外 0444 权限副本（`~/backups/hermes-oc/`）并在追加前与盘上当前态对撞一致；本件不自报自身行数与哈希（自指读数会被本次追加本身作废）。
+
+**21.21.1 六项范围原表逐字补录**（上一条转成了句子，此条按业主表格原样补录，避免「逐字」名不副实）：
+
+| 功能 | 裁定 |
+|---|---|
+| 租户列表 | 必须 |
+| 新建租户 | 必须 |
+| 编辑租户及限额 | 必须 |
+| 停用租户 | 必须 |
+| 删除前依赖检查 | 必须 |
+| 删除租户 | 必须，但必须有明确确认机制 |
+
+### 21.22 真实厂商首轮业务调用轮：现役全链路拨通 AMD 免费额度线（12-19 07:2x，业主令「真实厂商验证 NOT EXECUTED → 执行，用最小流量 token」）
+
+**1 业主指令收录**＝指令原文三项＝被点名的格子「真实厂商验证＝NOT EXECUTED」、动作「执行」、约束「用最小流量 token」。该格在盘上的两处落点＝本件 §21.11 第 5 项与方案件 §10.2 第 3 档行，其「保持现状、不启动真实厂商调用」的旧裁定自本轮起被本指令取代。本轮实际发出的、带凭据的真实厂商请求＝**1 次**，走完整业务链路而非接口探针。
+
+**2 最小流量线的选择依据（只读取证）**＝`model_providers` 六行中只有两行带密钥：`amd-tokenfactory`（密文长 164／解密后明文长 51／前缀 `rc-`／非 `fake` 开头／无空格，明文值与完整指纹未打印，只取派生元数据）与 `openrouter`（密文 184／明文 73／前缀 `sk-`）。两行的 `name` 都自带「free quota line（免费额度线）」＝最小流量线。其余四行（`deepseek`／`openai`／`platform`／`qwen`）密钥为空。选 AMD 线而不选 OpenRouter 线的原因＝前者有 5 个启用 Agent 直接绑定、可零新增数据行发起；后者 0 个 Agent 绑定，走它必须先在生产库新增一行 Agent＝超出本轮指令。`openai` 线除无密钥外，容器内域名系统解析仍是污染态（§20.10 未变）。
+
+**3 出站目标身份核验（worker 容器内发起，该两趟不带任何凭据）**＝安全传输层协议握手证书 `CN=*.amd.com.cn`、签发方 DigiCert Inc；匿名 `GET https://developer.amd.com.cn/radeon/api/v1/models` 得 HTTP 401 `{"detail":"Login required"}`；对照组 `openrouter.ai` 证书 `CN=openrouter.ai`（Google Trust Services）且公开 `GET /api/v1/models` 得 200。由此两条：解析到的地址确为该厂商自家端点（不是被污染的中间人），且未带凭据时厂商拒答 ⇒ 后面那次 200 应答是由密钥换来的，不是匿名可达所致。同法核对 `api.openai.com` 仍落到非 OpenAI 段地址，故不作候选。
+
+**4 拨号前基线（库内读数，UTC 时刻＝本机时刻减 8 小时）**＝`tasks` 16 行、按 (created_at,id) 排序的「id|状态」串 md5 `c6d699d96093b0e9…`；`pg_stat_user_tables` 计数 `tasks` 插入／更新／删除＝`1/2/0`、`model_providers`＝`6/1/0`、`memory_entries`＝`2/0/0`（统计周期自 12-18 13:2x 库重启起算）；`model_providers` 含密文列的内容指纹 `00634afd5e7ae697…`；管理密钥长度 32（值未打印）。
+
+**5 唯一一次业务调用＝全链路，覆盖异步派发**＝07:23:06.391 本机 `POST /v1/tasks`，请求头为管理密钥＋`X-Tenant-Id`＋幂等键 `realvendor-1219-0701`，请求体五个字段＝`agent_id`、`input.prompt`、`mode`、`route`、`model_tier`，取值＝Agent `979f16f8-173a-40f8-b36b-fee933636652`（启用、`memory_mode=none`、此前 0 条任务）、租户 `f4ae417d-0b5c-4804-a707-96a59d4d9895`（active，并发上限 5）、`mode=async`、`route=assistant`、`model_tier=standard`、提示词一行 `Reply with exactly one word: ping`、沿用 Agent 自带 `max_tokens=256` 未调小。链路读数＝API 回 **202**／`status=queued`（任务号 `bf95878d-102e-4608-8a63-852e12e05485`）→ 落库 → Redis 队列 → Celery（异步任务队列）worker 领取 → `app/execution.py` → `httpx POST https://developer.amd.com.cn/radeon/api/v1/chat/completions` → **HTTP 200** → 终态 **succeeded**。worker 日志逐条命中（库内 UTC 23:23:06～23:23:08）＝`Task tasks.execute[…] received`、`Task execution started attempt=1`、上面那条 httpx 200、`Task execution succeeded duration_ms=959`、celery 侧 `succeeded in 1.545 s`。07:23:12 第一次轮询即已 terminal，共轮询 1 次。
+应答读数＝`result.output="ping"`、`result.provider="amd-tokenfactory"`、`result.model="self-dploy/GLM-5.3-Flash"`（厂商回显串带它自家前缀且少一个字母，与请求型号 `GLM-5.3-Flash` 不同形；`provider_attempts[0].model` 记的是请求名，故目录对账不受影响）、`provider_attempts=[{"provider":"amd-tokenfactory","model":"GLM-5.3-Flash","outcome":"succeeded"}]`＝一次即成、无降级、无重试、`fallback_providers` 本行为空数组故只拨一次、`metrics={"attempt":1,"duration_ms":959}`、用量 prompt 26／completion 13／total 39（含 reasoning 11）、`usage.cost=7.28e-06`。`config_snapshot.model_api_key_encrypted=null` 且该 Agent `no_own_key=true` ⇒ 出站用的是厂商行那份密钥。
+
+**6 真实调用之下「读取不写库」仍成立（N-6 现役侧第三次复测）**＝调用后 `model_providers` 仍 6 行、含密文列内容指纹仍 `00634afd5e7ae697…`、计数仍 `6/1/0` 零增量；`memory_entries` 仍 `2/0/0`（选的 Agent 关着记忆）；`tasks` 计数由 `1/2/0` 变 `2/4/0`＝本轮 1 次插入＋2 次状态更新（queued→running→succeeded），行数 16→17、指纹变 `2a0f3b15dd770daf…`。**本轮生产库写入＝这一行业务任务及其状态更新**，它是「执行业务调用」的必然组成，如实登记、不回滚、不删除；除此之外配置卷、仓外部署件、厂商行、Agent 行 **0 改**。
+
+**7 一条此前未被任何一节登记的历史读数**＝`tasks` 里已存在一条 succeeded 记录 `93d1a1aa-7d0e-4310-8df1-0e55fb4708b0`，创建 2026-12-18 21:28:24（库内 UTC＝本机 05:28:24）、`mode=sync`、同一厂商同一型号、`output="pong"`、`usage.cost=1.54e-05`、`provider_attempts` 一条 succeeded、`config_snapshot.model_provider="amd-tokenfactory"`。台账与方案件在 05:3x～07:0x 各轮写的「真实厂商请求 0 次」，其宾语是「该轮自己发出的请求」，与本行不冲突；但**那次 05:28 的调用没有进任何一节**，且 api／worker 容器已于 06:05:23 重建，那趟调用的请求方与日志已不可归因（旧容器日志不在盘上）。本节只登记库内既有事实，不推测作者，也不据此声称本轮之前已有验证记录。
+
+**8 覆盖面边界（本轮不声称的部分，逐条给原因）**＝① OpenRouter 免费线：密钥真实存在但 0 个 Agent 绑定，**未拨号**；② 第二种线协议（Messages 形状）：六行厂商 `protocol` 全为 `openai-chat-completions`，没有可作对象的厂商行，**未拨号**；③ `capabilities` 按能力拒绝的现役现场：两条免费线 `capabilities` 均为空数组，本轮无现场记录；④ 仓内那两枚真实厂商用例（`tests/test_phase_b_e2e.py` 的 qwen／openai 两节）门只覆盖这两家，而这两行都无密钥 ⇒ 即使双门开仍会跳过，本轮 0 改动，AMD 线目前**没有仓内用例**、只有本节这条盘上读数；⑤ 成本与延迟维度：`tasks` 表与 `TaskOut`（`app/schemas.py:159-171`）都没有成本列，执行日志 `cost=null` 而厂商回传 `usage.cost=7.28e-06`＝成本只随 `result` 落进 JSON，未进结构化列。
+
+**9 状态五分第 3 档改写**＝由「NOT EXECUTED／真实厂商请求 0 次」改为：**OpenAI Chat Completions 协议在现役侧已有一条真实厂商应答**（12-19 07:23:08，AMD 免费额度线，异步全链路，39 tokens）。第 1／2／4 档本轮未动，沿用 §21.20 与方案件 v26 行的读数；第 5 档＝本节＋方案件 §10.2 第 3 档行＋v29 行。旧句「替身请求不算真实厂商验证」的口径未改，本轮那条不是替身。**注意档位之间不得互推**：本档只说明「厂商真答了」，不使第 2 档的测试读数变化，也不构成 OpenRouter 线或 Messages 协议的验证。
+
+**10 遗留四类归档**：**暂不实施**＝OpenRouter 线与 Messages 协议线的真实拨号（各自需新增或改写生产数据行，超本轮指令）、号 8 现役写路径物化复测（既有裁定未撤）、`APP_NAME` 引号（独立问题）、成本／延迟两维、持续集成远端首跑、Git 写入。**独立问题**＝05:28 那条历史调用无法归因（第 7 档）。**后续阶段事项**＝把本轮这条链路补成仓内用例（现有门只覆盖无密钥的两家）、`app/opencode.py` 与 `app/routes/agents.py` 两份现役差量随下一次计划内重建闭合。**尚未验证（不得写成已落地行为）**＝`capabilities` 按能力拒绝的现场记录、真实厂商第二轮与并发下的行为、OpenCode 运行时层（归另一执行者）、公网发布链路。
+
+**11 本批动作与计数**＝写入＝生产库 1 行任务＋2 次状态更新；台账本节与方案件两处（§10.2 第 3 档行改写＋v29 行）；看板快照重跑 1 次。只读取证＝worker 容器内安全传输层与匿名请求各若干、库内 `SELECT` 若干、容器日志与 Celery 控制面探测、`GET /v1/tasks/{id}` 轮询 1 次、密钥只取派生元数据。**未执行**＝产品代码 0 行、测试代码 0 行、pytest 0 次（无代码改动，沿用 §21.20 的 204 过／2 跳／0 红）、容器重建 0 次、容器重启 0 次、迁移件 0 份、配置卷 0 写、仓外 `~/.hermes-oc/deploy.env` 0 改（其第 4 行 `APP_NAME` 值含空格未加引号，被 source 时打出一条 `Agent: 未找到命令`，属已登记的独立问题、只记录不改）、口令轮换 0 次、假密钥清理 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）、公网操作 0 次。真实厂商请求＝**1 次**（另有无凭据否证请求 2 次，均不产生用量）。
+
+
+### 21.23 AMD 免费线异步全链路的仓内用例轮（12-19 07:3x，业主令「把这条链路补成仓内用例，覆盖 AMD 免费线的异步全链路」）
+
+**1 指令收录与射程**＝指令原文一句，三件事＝对象「这条链路」（指 §21.22 第 5 档那次现役全链路拨号）、动作「补成仓内用例」、覆盖要求「AMD 免费线的异步全链路」。射程判定＝只动测试件：产品代码 0 行、现役容器 0 次重建、生产库 0 行新增。§21.22 第 10 档「后续阶段事项＝把本轮这条链路补成仓内用例」自本轮起到齐。
+
+**2 落点（唯一改动的仓库文件）**＝`tests/test_phase_b_e2e.py` 由 414 行变 561 行（＋147 行），现哈希 `df6aae48e51862bb`。该件在版本库里是**未跟踪新件**（`git status --porcelain` 前缀 `??`，HEAD `1931a4a` 内无此路径），所以改前态在盘上没有可比对的历史版本，本轮也未留改前副本＝改前态只有本会话开头那次整份读取作依据，本节因此不报改前哈希。共享件改动四处＝① 模块引言补一段说明 AMD 形状；② 常量块新增六枚（`AMD_TOKEN_ENV`／`AMD_PROVIDER_ID`／`AMD_HOST`／`AMD_PATH_PREFIX`／`AMD_MODEL`／`AMD_ECHO_PREFIX`）；③ 替身厂商 `StubVendor` 增加带路径前缀的地址件 `prefixed_base_url()` 与回显别名模式 `echo-alias`，`do_POST` 的模式分支由「`fail`→500／非 `ok`→502／否则 200」改为「`fail`→500／`echo-alias`→200 带别名／其余非 `ok`→502／否则 200」；④ 门件 `_skip_reasons()` 增可选参数 `egress_note`（缺省仍是「本机域名系统解析被污染」那句，AMD 线换成「本机可解析、仓内自动化仍需业主点名」）。新建辅助两枚＝`provider_registry_state()`（厂商表行数＋凭证列内容指纹）与 `_amd_free_line()`（把替身指到带前缀的地址、置别名模式、绑定一个 Agent）。
+
+**3 新增三枚节点**＝
+- `test_amd_free_line_async_chain_through_the_worker_entry_point`（默认跑）：`POST /v1/tasks` 带 `mode=async` → 断言 202／`status=queued`／快照含 `model_provider="amd-tokenfactory"` 与 `model="GLM-5.3-Flash"` 且不含凭证字段／`apply_async` 恰被拦截一次 → 由异步任务队列的 worker 入口 `execute_task_by_id()` 自开会话跑完 → 终态 succeeded。断言六项读数＝应答文本出自替身、`provider`、`execution_backend="hermes"`、`result["model"]` 等于厂商回显别名 `self-dploy/GLM-5.3-Flash`、`provider_attempts` 只一条且型号记的是**请求名**（`app/providers.py:270` 取应答体的 `model`，台账条目号即由该差异产生）、用量 8。再断替身侧收到一次请求：路径 `/radeon/api/v1/chat/completions`、请求体型号名、`Authorization` 等于该行密钥。末尾断厂商表行数与凭证列指纹前后同值＝N-6 在异步链路上同样成立。
+- `test_amd_free_line_async_chain_goes_red_when_the_vendor_answers_500`（默认跑，上一枚的配对红形状）：替身改 500 → 终态 failed、`result` 无 `output`、错误文本含 `amd-tokenfactory/GLM-5.3-Flash=failed` 与 `HTTP 500`、替身侧恰一次调用。
+- `test_real_amd_free_line_async_chain`（三闸门控，缺省跳过）＝门 `HERMES_VENDOR_E2E=1`＋`HERMES_VENDOR_E2E_EGRESS_CONFIRMED=1`＋`HERMES_E2E_AMD_TOKEN` 非空且长度非 33、不以 `fake` 开头。现役那枚密钥只存在于部署环境、不入仓，所以常规运行必然跳过，跳过理由逐条列出缺哪几件。该节点走的是同一异步链路，只把替身地址换成真实地址 `https://developer.amd.com.cn/radeon/api/v1`（出站请求仍由客户端在其后接 `/chat/completions`）。
+
+**4 执行读数**＝业主点名了这一个用例，其编写与运行在点名射程内；全套未跑。`.venv/bin/python -m pytest tests/test_phase_b_e2e.py -q -k "amd"` → **2 过／1 跳／0 红／退出码 0／2.30 秒**（8 枚去选），时刻 07:32:57～07:33:02；另跑一次不执行的收集件 `--collect-only -q` → 该件 **11 枚节点全部收集成功**（改前 8 枚）、退出码 0，只证明四处共享件改动没打断导入与收集。日志＝`/tmp/amdcase/run-amd.txt`、`/tmp/amdcase/collect.txt`。
+
+**5 四格反证（每格须红在指定断言）**＝全部在 `/tmp/amdprobe/tests/` 的**副本**上做，仓库件全程未动（前后各测一次同值 `df6aae48e51862bb`）：
+- P1 替身模式由 `echo-alias` 改回 `ok` ⇒ 红在 `result["model"]` 那行，读数 `assert 'GLM-5.3-Flash' == 'self-dploy/GLM-5.3-Flash'` ⇒ 证别名断言真由厂商应答体决定，不是把请求名抄一遍。
+- P2 地址去掉 `api` 段 ⇒ 红在路径断言，读数 `/radeon/v1/chat/completions` ≠ `/radeon/api/v1/chat/completions` ⇒ 证多段路径前缀确实被出站请求带上。
+- P3n 在末断言之前插一次改密钥的管理写 ⇒ 红在 `provider_registry_state(env) == before`，读数 `(1, '77b8b2e52a0edb49') ≠ (1, '36c55a8c3bba4898')` ⇒ 证那把尺能捕到写、不是恒等尺。
+- P4n 删掉 worker 入口那一行 ⇒ 红在 `done.status == "succeeded"`（错误为空、状态停在 queued）⇒ 证终态确由 worker 侧跑出，不是接口同步算完。
+- **一处本侧尺子自误（记教训）**＝P4 首遍的锚点写成 `execution_module.execute_task_by_id(task["id"])` 这一句、替换取了首次命中，改到的是**前面那枚 qwen 用例**里的同一行，AMD 用例未被改动 ⇒ 探针「未变红」是假读数而非用例问题。第二遍改为按 AMD 函数头切段后再定位，P4n 正常变红。教训＝同一句字面量在一个文件里出现多次时，反证锚点必须先按函数体切段、不能依赖首次命中。
+
+**6 状态五分本档定档**＝第 2 档（仓内测试）**不改写**：本轮只按点名执行了三枚节点（其中一枚跳过），其余 8 枚与全套未跑 ⇒ 既有的 149 过／0 红与 204 过／2 跳／0 红两个读数都不因本轮改变，新节点也不得算进任何既有读数的节点数。第 3 档（真实厂商接线）读数不变＝本轮真实厂商请求 **0 次**。第 1 档（平台层代码）＝产品代码 0 行、现役未因本轮装载（测试件不进镜像）。第 4 档归另一执行者。第 5 档＝本节＋方案件 v30 行＋§9 两处归类行的时点更正。
+
+**7 覆盖面边界（本轮不声称的部分）**＝① 全套 pytest 未执行，待业主点名；② 该件其余 8 枚节点本轮未执行，「四处共享件改动不影响既有节点」目前只是静态等价推理（旧模式的返回值逐档对齐、新增参数带缺省值），按**尚未验证**登记；③ 反证证明的是断言咬得住，不等于现役容器内的异步行为——现役镜像仍是 06:05 那代；④ OpenRouter 线、第二种线协议（`anthropic-messages` 形状）与 `capabilities` 按能力拒绝的现场记录仍各无仓内用例，厂商表六行 `protocol` 全为 `openai-chat-completions`；⑤ 门开之后的真实 AMD 拨号在仓内用例里从未跑过，且该件所在的持续集成作业远端首跑仍未发生（见 §9 未核实项）。
+
+**8 遗留四类归档**＝**暂不实施**＝全套 pytest 复跑（待点名）、号 8 现役写路径物化复测、OpenRouter 线与 `anthropic-messages` 线的真实拨号、`APP_NAME` 引号（独立问题）、成本／延迟两维、持续集成远端首跑、版本库写入。**独立问题**＝本轮无新增。**后续阶段事项**＝这份未跟踪测试件连同其余工作树改动由业主本人提交（本侧 0 次版本库写入）。**尚未验证（不得写成已落地行为）**＝四处共享件改动对既有 8 枚节点的影响；门开之后真实 AMD 线在仓内用例中的表现；现役容器内异步链路与本轮工作树的一致性。
+
+**9 本批动作与计数**＝写入＝仓库文件 1 份（`tests/test_phase_b_e2e.py`，未跟踪件改写）＋台账本节＋方案件 v30 行与 §9 两处归类行＋看板快照重跑 1 次。生产库写入 **0 次**（用例落在每枚节点独立的 SQLite 临时文件；conftest 指的 `./test.db` 被 `.gitignore:2` 的 `*.db` 管住，未入版本库）。真实厂商请求 **0 次**（本轮替身全部指 `127.0.0.1`）。只读取证＝版本库 `status`／`ls-files`／`show HEAD:` 各一趟（均只读）、pytest 两趟、副本反证四趟。未执行＝产品代码 0 行、迁移件 0 份、容器重建 0 次、容器重启 0 次、配置卷 0 写、仓外 `~/.hermes-oc/deploy.env` 0 改、口令轮换 0 次、假密钥清理 0 次、公网操作 0 次、**版本库写入 0 次（HEAD 仍 `1931a4a`）**、全套 pytest 0 次（待点名）。
+
+**10 本轮写入面的一次自误与修复**＝首次插 v30 行时，脚本把行尾换行写成了字面的反斜杠加字母 n，结果该行末尾多出两个可见字符、并吞掉了 §11 表格与 §12 标题之间的空行（总行数因此不变，仍 685 行）。当场用写前 0444 副本逐行比对发现，剥掉两个字符、补回空行，方案件现为 686 行／`50a39bec19ab29fe`（时点值，引用前重测）；复测读数＝与改前副本的逐行差异只有 458、461 两格就地更正加 555 一行新增，555 之后整体位移一行且内容逐字相同，v30 行的竖线数与 v29 行同为 4。教训＝往表格插行时换行要由切片位置提供，不能靠字符串里的转义符；插完必须回撞「改后行数＝改前行数＋新增行数」这条等式，本次正是这条等式没成立才暴露问题。
+
+### 21.24 租户管理页面实施轮：前端一份文件＋52 格页面断言全过（12-19 07:1x～07:3x，业主令「点名实施租户管理页面」）
+
+**1 指令收录（原文一句）**＝「点名实施租户管理页面：按 §12.7 六项功能在后台加租户区，删除要带二次确认与依赖计数，公网发布边界不动」。射程＝后台前端页面；不含容器装载、版本库写入、测试套件执行、公网发布。
+
+**2 落点（唯一改动的仓库文件）**＝`web/src/main.jsx`，现值 1684 行／80488 字节／落盘时刻 07:22:16。新增内容＝租户状态与字段含义常量表、依赖计数解析函数、租户区小节（列表卡片／新建与编辑表单／一次性明文框／409 依赖计数面板／行内二次确认框）、列表与总览的联动刷新。后端 `app/` 与部署件 0 行改动。
+
+**3 六项功能逐格结果**＝租户列表、新建（密钥管理员自填）、编辑名称与并发限额、停用／启用、删除前依赖检查、带确认的删除——六项各有对应断言格，全部通过；其中三条是本节要单独交代的：
+
+- 删除的依赖计数只能从被拒的 409 正文取（列表接口不回这些字段），页面把 `agents=2, files=1, memory_entries=4, memory_sessions=2, tasks=3` 解析成中文逐项计数，解析失败时回落显示后端原文，不编数。
+- 删除是两段式：点「删除」进确认态 → 未勾选确认项时拒发请求（实测请求条数零增长）→ 勾选后才发 DELETE。被 409 拒后确认态保留并给「再次尝试删除」文案。
+- 编辑态只提交改动过的字段；名称与并发上限都没动时提示「此请求未发送」，同样以请求条数零增长为判据。
+
+**4 验证通道**＝本机 Chrome 无头模式经 Chrome DevTools Protocol（谷歌浏览器远程调试协议）派发真实点击与输入；对接一份契约等价的本地替身接口 `/tmp/tenant_mock.mjs`（端口 127.0.0.1:18999），按 `app/schemas.py` 与 `app/routes/admin.py` 的字段名、状态码、409 正文逐字复刻。选替身的原因＝本轮不往真实库写测试租户。断言 52 格，结果 **52 过／0 红／退出码 0**，时刻 07:35:55；替身库状态跑完回到两条种子行，未残留。前端构建 `npm run build` 退出码 0（07:22:29）。
+
+**5 尺子的反证（证明这套断言会红，不是恒绿）**＝同一份页面代码未改一行，四遍跑出 22 红 → 21 红 → 1 红 → 0 红：前两遍红在填充动作的选择器写法（元素传进 `querySelector`、属性值未加引号），第三遍红在本侧断言自误（要求「整页从未出现 PATCH」而非「本轮不新增请求」）。三遍红全部由尺子造成，已逐条改正后复跑。
+
+**6 窄屏读数**＝390 与 1280 两种视口下页面根元素横向滚动宽度分别 390／1265，等于可视宽度，无横向出血；「内容宽于容器且未开横向滚动」的元素枚举为空数组。截图 8 张落 `/tmp/shot_*.png`，覆盖新建表单、一次性明文、删除二次确认、409 依赖计数面板在两种宽度下的样子。
+
+**7 一条交互事实登记**＝打开「新建租户」表单会清掉行内删除确认态（同一时刻只保留一个破坏性面板），属实现选择而非缺陷，已实测两者不同时出现。
+
+**8 与内置页面工具的通道差异（取证方式说明）**＝本轮先尝试会话内置浏览器的指针动作，三次尝试后注入页面的点击计数器读数仍为 0，即点击未到达页面文档；同期同一页面的脚本求值与网络请求正常（替身返回 200 并取回两行租户）。因此改用 Chrome 无头模式完成交互验证。内置浏览器的这一现象只作通道说明，不判为页面缺陷，也不据此改动页面代码。
+
+**9 遗留四类归档**＝**暂不实施**＝公网发布与管理员访问控制改造（业主 07:0x 口径保持未授权）。**独立问题**＝列表接口不回创建时间字段，页面因此不显示时间，要显示得先补后端字段。**后续阶段事项**＝把本轮页面装载进现役容器（需点名一次重建）；在真实库上做一次端到端租户增删改核对（写生产数据，需单独点名）。**尚未验证**＝其他浏览器内核下的渲染；替身接口与真实后端在 409 正文之外的字段差异；仓内测试套件（pytest／前端测试）本轮 0 次执行。
+
+**10 本批动作与计数**＝写入＝仓库文件 1 份（`web/src/main.jsx`，本轮代码）＋两份长期档各一节（本件 §21.24、方案件 §12.8 与 §11 的 v31 行、§1 需求表 B-09 状态格）；备份＝两份长期档各留 07:51:58 写前 0444 副本于 `~/backups/hermes-oc/`；未动＝`app/`、`tests/`、`deploy/`、容器与镜像、数据库、版本库、公网发布相关配置，各 0 处。代码文件本轮无写前副本：该文件的写前态可由会话记录与 `git diff`（相对 HEAD `1931a4a`）取回，且它不是共写长期档。
+

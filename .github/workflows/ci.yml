@@ -58,6 +58,8 @@ jobs:
           # Docker Compose 2.38.2（来源＝actions/runner-images 的 Ubuntu2404 Readme「Tools」节，本轮联网取到），
           # 在该下限之上。`-q` 只做插值与解析校验，不校验语义，故本步不判端口形状——判据见方案件 §5.9 B-07-b。
           docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml -f deploy/docker-compose.ecs.yml config -q
+          # 第四份＝运营后台静态服务覆盖件（本地前端通道，只绑 127.0.0.1、不公网发布）。
+          docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml -f deploy/docker-compose.web.yml config -q
       - name: Model catalog gate reconciliation
         # 目录校验档位（ENFORCE_MODEL_CATALOG）曾只在仓外 env 里为 true、仓内各处写 false，
         # 容器实际判读什么都读不出。本步＝台账 §23.14.6 号 5 缺的那件对账，期望值写死在脚本里。

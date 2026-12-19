@@ -37,17 +37,30 @@ docker compose up --build
 
 如果 BuildKit 无法访问默认 PyPI，可在构建时指定可信的软件包索引，例如 `docker compose build --build-arg PIP_INDEX_URL=https://your-mirror.example/simple`。不要在构建参数或仓库文件中放入含凭据的 URL。
 
-本仓库的 `docker-compose.yml` 是当前 Hermes/OpenCode 部署入口，API 默认绑定 `127.0.0.1:8000`；宿主机端口冲突时改 `.env` 里的 `API_PORT`／`POSTGRES_PORT`／`REDIS_PORT`，不必修改 Compose 文件。它不包含旧的 `hermes-platform` 部署；旧栈应独立管理，不能混用其管理员/租户凭据。
+本仓库的 `docker-compose.yml` 是当前 Hermes/OpenCode 部署入口，API 默认绑定 `127.0.0.1:8000`；宿主机端口冲突时改 `.env` 里的 `API_PORT`／`POSTGRES_PORT`／`REDIS_PORT`／`WEB_PORT`，不必修改 Compose 文件。它不包含旧的 `hermes-platform` 部署；旧栈应独立管理，不能混用其管理员/租户凭据。
 
 API 文档：<http://localhost:8000/docs>
 
-运营后台：
+运营后台有两种跑法。
+
+开发模式（改动即时生效；仓库内没有 Vite 配置件，因此不存在开发代理，接口地址同样由构建期的 `VITE_API_URL` 决定）：
 
 ```bash
 cd web
 npm install
 npm run dev
 ```
+
+容器模式（把构建产物装进 Compose 环境，由独立的静态服务发布，不参与后端镜像）：
+
+```bash
+cd web && VITE_API_URL=http://127.0.0.1:18801 npm run build && cd ..
+docker compose -f docker-compose.yml \
+  -f deploy/docker-compose.agent2.example.yml \
+  -f deploy/docker-compose.web.yml up -d --no-deps web
+```
+
+打开 <http://localhost:5173>。接口地址在构建期写死进产物：`VITE_API_URL` 不给就回落 `http://localhost:8000`，上面示例用的是 API 实际发布的宿主机端口（`API_PORT`，本栈现值 18801），改了端口要重新构建。三点约束：`deploy/docker-compose.web.yml` 只把宿主机 `127.0.0.1` 的 `WEB_PORT`（默认 5173）指向静态服务，不做公网发布；`web/dist` 以只读方式挂载，容器不写宿主，产物缺失时页面为 404，所以构建是前置步骤；页面来源必须落在 `CORS_ALLOWED_ORIGINS` 内，默认值已包含 `http://localhost:5173` 与 `http://127.0.0.1:5173`，改了 `WEB_PORT` 就要同步改白名单并重启 API，否则页面读接口会被跨源闸拦下。同一台机器上容器模式与 `npm run dev` 抢 5173：开发服务器会顺延端口，而顺延后的来源不在白名单内，二选一使用。
 
 ## 本地 API
 
@@ -173,7 +186,7 @@ ADMIN_API_KEY=change-me DATABASE_URL=sqlite+pysqlite:///./test.db pytest
 
 `app/config.py` 会读取当前目录的 `.env`，所以仓库根存在按 Docker 填好的 `.env` 时，`OPENCODE_PASSWORD`、`MODEL_CREDENTIAL_ENCRYPTION_KEY`、`OPENAI_API_KEY` 等值会一并进入测试环境，使断言「未配置时应返回 503」的用例失败。上面两个内联环境变量是最小要求；要彻底隔离，可在干净检出中运行，或先临时移开 `.env`。运行结束后会留下 `test.db`（被 `.gitignore` 忽略，不进版本库），可自行删除。
 
-GitHub Actions 入口见 `.github/workflows/ci.yml`：后端跑编译检查、pytest 与路由器准确率门禁，前端跑 `npm ci && npm run build`，另有一步用 `docker compose config` 校验主 Compose 与第二 Agent 示例能否解析和插值。
+GitHub Actions 入口见 `.github/workflows/ci.yml`：后端跑编译检查、pytest 与路由器准确率门禁，前端跑 `npm ci && npm run build`，另有一步用 `docker compose config` 校验主 Compose、第二 Agent 示例与后台静态服务覆盖件（`deploy/docker-compose.web.yml`）的组合能否解析和插值。
 
 离线评估规则路由器及中英文标注集：
 

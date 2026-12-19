@@ -1,0 +1,26 @@
+{
+  "provider": {
+    "hermes": {
+      "name": "Hermes 自填端点",
+      "npm": "@ai-sdk/openai-compatible",
+      "env": ["OPENAI_API_KEY"],
+      "api": "https://api.openai.com/v1",
+      "models": {
+        "gpt-4.1": {
+          "name": "gpt-4.1",
+          "limit": {
+            "context": 128000,
+            "output": 16000
+          }
+        },
+        "gpt-4o-mini": {
+          "name": "gpt-4o-mini",
+          "limit": {
+            "context": 128000,
+            "output": 16384
+          }
+        }
+      }
+    }
+  }
+}

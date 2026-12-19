@@ -53,3 +53,13 @@ jobs:
         run: |
           docker compose -f docker-compose.yml config -q
           docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml config -q
+          # 第三份＝公网云主机（ECS＝阿里云弹性计算服务）覆盖件，唯一能自动复核「库与缓存无端口发布」的闸门。
+          # `ports: !reset` 需 Docker Compose v2.24.4 及以上；托管运行器镜像内读数取
+          # Docker Compose 2.38.2（来源＝actions/runner-images 的 Ubuntu2404 Readme「Tools」节，本轮联网取到），
+          # 在该下限之上。`-q` 只做插值与解析校验，不校验语义，故本步不判端口形状——判据见方案件 §5.9 B-07-b。
+          docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml -f deploy/docker-compose.ecs.yml config -q
+      - name: Model catalog gate reconciliation
+        # 目录校验档位（ENFORCE_MODEL_CATALOG）曾只在仓外 env 里为 true、仓内各处写 false，
+        # 容器实际判读什么都读不出。本步＝台账 §23.14.6 号 5 缺的那件对账，期望值写死在脚本里。
+        # 部署机上同样可 replay：python3 scripts/check_catalog_gate.py .（会连带比对 ~/.hermes-oc/deploy.env）
+        run: python3 scripts/check_catalog_gate.py .

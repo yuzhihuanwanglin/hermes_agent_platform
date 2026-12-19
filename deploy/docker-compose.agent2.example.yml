@@ -20,8 +20,7 @@ services:
     environment:
       OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
       OPENAI_API_KEY: ${OPENCODE_AGENT_2_API_KEY:-}
-      OPENCODE_CONFIG_CONTENT: >-
-        {"provider":{"openai":{"options":{"baseURL":"${OPENAI_API_BASE:-https://api.openai.com/v1}"}}}}
+      # 同上：服务商端点由配置卷的 opencode.json 决定，`OPENCODE_CONFIG_CONTENT` 在 1.19.6 无效。
     expose:
       - "4096"
     volumes:

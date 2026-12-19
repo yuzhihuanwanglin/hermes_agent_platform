@@ -1,6 +1,17 @@
 from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
+from app.model_ref import parse_model_ref
+
+
+def _normalize_model_text(value: str) -> str:
+    """Validate a model reference before the provider is known.
+
+    The registry lives in the database, so at this layer no segment can be judged a provider
+    id; the text is kept verbatim and the split happens in the route that owns the session.
+    """
+    return parse_model_ref(value, field="model", known_providers=frozenset()).text
+
 
 class TenantCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
@@ -31,6 +42,11 @@ class AgentCreate(BaseModel):
     tools: list[str] = Field(default_factory=list)
     memory_mode: Literal["none", "session", "long_term"] = "session"
 
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return _normalize_model_text(value)
+
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=200)
@@ -42,9 +58,14 @@ class AgentUpdate(BaseModel):
     memory_mode: Literal["none", "session", "long_term"] | None = None
     enabled: bool | None = None
 
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str | None) -> str | None:
+        return None if value is None else _normalize_model_text(value)
+
 
 class AgentModelProviderUpdate(BaseModel):
-    provider: Literal["platform", "openai", "qwen", "deepseek"]
+    provider: str = Field(min_length=1, max_length=60)
     model: str = Field(min_length=1, max_length=200)
     model_tier: Literal["auto", "standard", "high", "max"] = "auto"
     api_token: str | None = Field(default=None, min_length=1, max_length=4096)
@@ -52,10 +73,7 @@ class AgentModelProviderUpdate(BaseModel):
     @field_validator("model")
     @classmethod
     def validate_model(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("model must not be blank")
-        return normalized
+        return _normalize_model_text(value)
 
     @field_validator("api_token")
     @classmethod
@@ -74,8 +92,55 @@ class AgentOut(AgentCreate):
     id: str
     tenant_id: str
     enabled: bool
-    model_provider: Literal["platform", "openai", "qwen", "deepseek"] = "platform"
+    model_provider: str = "platform"
+    model_ref: str
     model_tier: Literal["auto", "standard", "high", "max"] = "auto"
+
+
+class ModelProviderCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=60, pattern=r"^[a-z0-9][a-z0-9_-]{0,59}$")
+    name: str = Field(default="", max_length=200)
+    base_url: str = Field(min_length=1, max_length=2048)
+    protocol: str = Field(default="openai-chat-completions", min_length=1, max_length=60)
+    api_token: str | None = Field(default=None, min_length=1, max_length=4096)
+    models: list[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
+    reasoning_model_pattern: str | None = Field(default=None, max_length=500)
+    default_model: str | None = Field(default=None, max_length=200)
+    fallback_providers: list[str] = Field(default_factory=list)
+    runtime_provider_ref: str | None = Field(default=None, max_length=120)
+    enabled: bool = True
+
+
+class ModelProviderUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=200)
+    base_url: str | None = Field(default=None, max_length=2048)
+    protocol: str | None = Field(default=None, min_length=1, max_length=60)
+    api_token: str | None = Field(default=None, min_length=1, max_length=4096)
+    clear_api_token: bool = False
+    models: list[str] | None = None
+    capabilities: list[str] | None = None
+    reasoning_model_pattern: str | None = Field(default=None, max_length=500)
+    default_model: str | None = Field(default=None, max_length=200)
+    fallback_providers: list[str] | None = None
+    runtime_provider_ref: str | None = Field(default=None, max_length=120)
+    enabled: bool | None = None
+
+
+class ModelProviderOut(BaseModel):
+    id: str
+    name: str
+    base_url: str | None
+    protocol: str
+    api_token_configured: bool
+    models: list[str]
+    capabilities: list[str]
+    reasoning_model_pattern: str | None
+    default_model: str | None
+    fallback_providers: list[str]
+    runtime_provider_ref: str | None
+    enabled: bool
+    builtin: bool
 
 
 class TaskCreate(BaseModel):

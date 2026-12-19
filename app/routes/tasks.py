@@ -18,16 +18,20 @@ from app.memory import (
     extract_long_term_memories,
     save_conversation,
 )
+from app.model_ref import ModelRefError, model_segments
 from app.model_tiers import model_parameters_for_tier, select_model_tier
 from app.models import Agent, FileAsset, Task, Tenant, utcnow
 from app.opencode import OpenCodeError, opencode_interrupt
 from app.providers import (
+    PLATFORM_PROVIDER_ID,
     ModelProviderError,
-    chat_completion_stream,
-    provider_credentials,
+    chat_completion_stream_with_failover,
+    known_provider_labels,
+    model_attempts,
     provider_snapshot,
+    resolve_provider,
 )
-from app.routing import classify_task, decompose_mixed_request
+from app.routing import classify_task, decompose_mixed_request, select_model_route
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.webhooks import validate_webhook_url
@@ -101,6 +105,56 @@ def _read_task_state(task_id: str, tenant_id: str) -> dict | None:
         }
     finally:
         db.close()
+
+
+def _model_selection(
+    db: Session,
+    agent: Agent,
+    prompt: str,
+    requested_tier: str | None = None,
+) -> tuple[str, str, str, dict | None]:
+    """Pick the vendor, model and tier for one request.
+
+    Precedence: a vendor/model routing rule overrules the Agent's own choice, but an
+    explicitly requested tier still outranks the rule's tier. An unusable rule fails the
+    request instead of quietly falling back to a provider nobody selected.
+    """
+    provider_id = agent.model_provider or PLATFORM_PROVIDER_ID
+    model = agent.model
+    tier = requested_tier or agent.model_tier or "auto"
+    # Read once: the same registry decides both the Agent's model and the routing rule's.
+    labels = known_provider_labels(db)
+    try:
+        _, model = model_segments(model, known_providers=labels)
+    except ModelRefError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    route = select_model_route(prompt) if prompt.strip() else None
+    if route is None:
+        return provider_id, model, tier, None
+    provider_id = route["provider"] or provider_id
+    if route["model"]:
+        try:
+            _, model = model_segments(route["model"], known_providers=labels)
+        except ModelRefError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Routing rule '{route['name']}' has an invalid model: {exc}",
+            ) from exc
+    if route["tier"] and not requested_tier:
+        tier = route["tier"]
+    try:
+        row = resolve_provider(db, provider_id)
+    except ModelProviderError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Routing rule '{route['name']}' cannot be applied: {exc}",
+        ) from exc
+    if not row.enabled:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Routing rule '{route['name']}' selects provider '{row.id}', which is disabled",
+        )
+    return row.id, model, tier, {"name": route["name"], "provider": row.id, "model": model, "tier": route["tier"]}
 
 
 @router.post("/stream")
@@ -231,14 +285,19 @@ async def stream_task(
         session_id=payload.session_id,
         query=prompt,
     )
-    model_credentials = provider_credentials(agent)
-    requested_model_tier = payload.model_tier or agent.model_tier
+    provider_id, model, requested_model_tier, route_decision = _model_selection(
+        db, agent, prompt, payload.model_tier
+    )
     try:
+        # The routing rule may name a provider other than the Agent's own, so the vendor is
+        # resolved from the request's selection; an Agent-level token only follows its own vendor.
+        selection_snapshot = {**provider_snapshot(agent), "model_provider": provider_id}
+        model_credentials, attempts = model_attempts(db, agent, selection_snapshot, model)
         model_tier_decision = select_model_tier(
             requested_tier=requested_model_tier,
             prompt=prompt,
             provider=model_credentials,
-            model=agent.model,
+            model=model,
         )
     except ModelProviderError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -249,18 +308,23 @@ async def stream_task(
     output_chunks = []
 
     async def event_stream():
+        if route_decision is not None:
+            yield (
+                "event: model_route\n"
+                f"data: {json.dumps(route_decision, ensure_ascii=False)}\n\n"
+            )
         yield (
             "event: model_tier\n"
             f"data: {json.dumps({'tier': model_tier_decision.tier, 'reason': model_tier_decision.reason}, ensure_ascii=False)}\n\n"
         )
         try:
-            async for chunk in chat_completion_stream(
-                model=agent.model,
+            async for chunk in chat_completion_stream_with_failover(
+                db,
+                attempts,
                 prompt=prompt,
                 system_prompt=agent.system_prompt,
                 parameters=model_parameters,
                 context=memory_context,
-                credentials=model_credentials,
             ):
                 output_chunks.append(chunk)
                 yield f"data: {chunk}\n\n"
@@ -280,7 +344,7 @@ async def stream_task(
             prompt=prompt,
             output="".join(output_chunks),
             memory_mode=agent.memory_mode,
-            model=agent.model,
+            model=model,
             credentials=model_credentials,
         )
         if agent.memory_mode == "long_term":
@@ -289,7 +353,7 @@ async def stream_task(
                     db,
                     tenant.id,
                     agent.id,
-                    agent.model,
+                    model,
                     prompt,
                     "".join(output_chunks),
                     credentials=model_credentials,
@@ -335,6 +399,9 @@ def create_task(
         _validate_coding_runtime(agent)
         _validate_coding_files(db, tenant.id, payload)
     execution_mode = "async" if backend in ("opencode", "hybrid") else payload.mode
+    provider_id, model, model_tier, route_decision = _model_selection(
+        db, agent, prompt, payload.model_tier
+    )
 
     task = Task(
         tenant_id=tenant.id,
@@ -350,10 +417,12 @@ def create_task(
             "session_id": payload.session_id,
         },
         config_snapshot={
-            "model": agent.model,
+            "model": model,
             "model_parameters": agent.model_parameters,
-            "model_tier": payload.model_tier or agent.model_tier,
+            "model_tier": model_tier,
             **provider_snapshot(agent),
+            "model_provider": provider_id,
+            "model_route": route_decision,
             "tools": agent.tools,
             "memory_mode": agent.memory_mode,
             "execution_backend": backend,

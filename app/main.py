@@ -11,7 +11,7 @@ from app.config import settings
 from app.database import get_db
 from app.observability import configure_logging, observe_request, render_prometheus
 from app.models import Agent, Task, TaskStatus, Tenant
-from app.routes import admin, agents, files, memory, models, tasks, tools
+from app.routes import admin, agents, files, memory, models, providers, tasks, tools
 from app.routes.admin import require_admin
 
 configure_logging(settings.log_format, settings.log_level)
@@ -81,6 +81,7 @@ app.add_middleware(
 
 app.include_router(models.router)
 app.include_router(agents.router)
+app.include_router(providers.router)
 app.include_router(tasks.router)
 app.include_router(admin.router)
 app.include_router(tools.router)

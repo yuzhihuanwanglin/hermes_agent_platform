@@ -8,6 +8,23 @@ from app.model_tiers import (
 from app.providers import ModelProviderError, ProviderCredentials
 
 
+# Whether a vendor accepts reasoning_effort travels with the provider row, so these two
+# fixtures are the difference between a declared row and an undeclared one.
+_DECLARED_REASONING_OPENAI = ProviderCredentials(
+    "https://api.openai.com/v1",
+    "key",
+    "openai",
+    provider_id="openai",
+    reasoning_pattern=r"^(?:o[134](?:-|$)|gpt-(?:5|6)(?:[.-]|$))",
+)
+_UNDECLARED_REASONING_DEEPSEEK = ProviderCredentials(
+    "https://api.deepseek.com/v1",
+    "key",
+    "deepseek",
+    provider_id="deepseek",
+)
+
+
 @pytest.mark.parametrize(
     ("prompt", "expected_tier"),
     [
@@ -20,20 +37,22 @@ def test_auto_selects_tier_from_prompt_complexity(prompt, expected_tier):
     decision = select_model_tier(
         requested_tier="auto",
         prompt=prompt,
-        provider=ProviderCredentials("https://api.openai.com/v1", "key", "openai"),
+        provider=_DECLARED_REASONING_OPENAI,
         model="gpt-5.2",
     )
 
     assert decision.tier == expected_tier
 
 
-def test_auto_falls_back_when_model_effort_support_is_unknown():
+@pytest.mark.parametrize(
+    "prompt",
+    ["Analyze this thoroughly", "请分析这个架构并定位根因"],
+)
+def test_auto_falls_back_when_model_effort_support_is_unknown(prompt):
     decision = select_model_tier(
         requested_tier="auto",
-        prompt="Analyze this thoroughly",
-        provider=ProviderCredentials(
-            "https://api.deepseek.com/v1", "key", "deepseek"
-        ),
+        prompt=prompt,
+        provider=_UNDECLARED_REASONING_DEEPSEEK,
         model="deepseek-chat",
     )
 
@@ -46,9 +65,7 @@ def test_manual_tier_rejects_models_without_confirmed_effort_support():
         select_model_tier(
             requested_tier="high",
             prompt="Explain this",
-            provider=ProviderCredentials(
-                "https://api.deepseek.com/v1", "key", "deepseek"
-            ),
+            provider=_UNDECLARED_REASONING_DEEPSEEK,
             model="deepseek-chat",
         )
 

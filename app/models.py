@@ -6,7 +6,9 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from pgvector.sqlalchemy import Vector
 
+from app.config import MEMORY_VECTOR_DIMENSIONS
 from app.database import Base
+from app.model_ref import compose_model_ref
 
 
 def utcnow() -> datetime:
@@ -35,7 +37,7 @@ class Agent(Base):
     description: Mapped[str | None] = mapped_column(Text)
     system_prompt: Mapped[str] = mapped_column(Text, default="")
     model: Mapped[str] = mapped_column(String(200), default="gpt-4o-mini")
-    model_provider: Mapped[str] = mapped_column(String(30), default="platform")
+    model_provider: Mapped[str] = mapped_column(String(60), default="platform")
     model_tier: Mapped[str] = mapped_column(String(20), default="auto")
     model_api_key_encrypted: Mapped[str | None] = mapped_column(Text)
     model_parameters: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -43,6 +45,43 @@ class Agent(Base):
     memory_mode: Mapped[str] = mapped_column(String(30), default="session")
     coding_workspace: Mapped[str | None] = mapped_column(String(1024))
     opencode_base_url: Mapped[str | None] = mapped_column(String(2048), unique=True, index=True)
+    enabled: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    @property
+    def model_ref(self) -> str:
+        """Unified ``<provider>/<model>`` text for this Agent.
+
+        The row keeps the provider in its own column so the fact has one home; the API
+        reads and writes the single-string form.
+        """
+        # ``model`` is the bare vendor id, which may itself contain a separator for vendors such
+        # as OpenRouter, so no segment of it is a provider here.
+        return compose_model_ref(self.model_provider, self.model, known_providers=frozenset())
+
+
+class ModelProvider(Base):
+    """Hermes Provider registry: the platform-side vendor a model call is sent to.
+
+    This is not an OpenCode Provider, which is the runtime-side ``provider.<id>``
+    entry in opencode.json; ``runtime_provider_ref`` is the only link between them
+    and it holds an opaque runtime key, never a resolved value.
+    """
+
+    __tablename__ = "model_providers"
+
+    id: Mapped[str] = mapped_column(String(60), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    base_url: Mapped[str | None] = mapped_column(String(2048))
+    protocol: Mapped[str] = mapped_column(String(60), default="openai-chat-completions")
+    api_key_encrypted: Mapped[str | None] = mapped_column(Text)
+    models: Mapped[list] = mapped_column(JSON, default=list)
+    capabilities: Mapped[list] = mapped_column(JSON, default=list)
+    reasoning_model_pattern: Mapped[str | None] = mapped_column(String(500))
+    default_model: Mapped[str | None] = mapped_column(String(200))
+    fallback_providers: Mapped[list] = mapped_column(JSON, default=list)
+    runtime_provider_ref: Mapped[str | None] = mapped_column(String(120))
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
@@ -142,7 +181,7 @@ class MemoryEntry(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str | None] = mapped_column(String(64), index=True)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536))
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(MEMORY_VECTOR_DIMENSIONS))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
     access_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -14,6 +14,7 @@ from app.providers import (
     ProviderCredentials,
     chat_completion,
     create_embedding,
+    embedding_credentials,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,10 @@ def _content_hash(content: str) -> str:
 
 
 def _create_embedding(content: str) -> list[float] | None:
-    if not settings.openai_api_key:
-        logger.warning("Skipping memory embedding because OPENAI_API_KEY is not configured")
+    if not embedding_credentials().api_key:
+        logger.warning(
+            "Skipping memory embedding because neither EMBEDDING_API_KEY nor OPENAI_API_KEY is configured"
+        )
         return None
     return create_embedding(content)
 

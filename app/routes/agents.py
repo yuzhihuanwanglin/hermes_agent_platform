@@ -6,28 +6,92 @@ from app.database import get_db
 from app.models import Agent, Tenant
 from app.credentials import CredentialEncryptionError, encrypt_credential
 from app.config import settings
-from app.providers import MODEL_PROVIDER_OPTIONS
+from app.model_ref import ModelRefError, model_segments
+from app.providers import (
+    PLATFORM_PROVIDER_ID,
+    ModelProviderError,
+    known_provider_labels,
+    model_catalog_refs,
+    provider_options,
+    resolve_provider,
+)
 from app.schemas import AgentCreate, AgentModelProviderUpdate, AgentOut, AgentUpdate
 
 router = APIRouter(prefix="/v1/agents", tags=["agents"])
 
 
+def _resolve_provider_or_422(db: Session, provider_id: str):
+    try:
+        row = resolve_provider(db, provider_id)
+    except ModelProviderError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not row.enabled:
+        raise HTTPException(status_code=422, detail=f"Model provider '{row.id}' is disabled")
+    return row
+
+
+def _normalize_model_input(
+    db: Session, value: str, default_provider: str, *, selected_provider: str | None = None
+) -> tuple[str, str]:
+    """Accept both unified forms and store the bare model id plus its provider column.
+
+    Keeping the provider in its own column avoids two stored copies of the same fact that
+    can drift apart; the unified ``<provider>/<model>`` text is what the API reads back.
+
+    The registry decides which leading segment is a provider, because vendors such as OpenRouter
+    name their models ``<namespace>/<id>`` and a positional rule cannot bind those.
+
+    ``selected_provider`` is given only where the caller states the vendor separately from the
+    model; there a recognised leading segment may agree with it but never silently replace it.
+    """
+    try:
+        segment, bare = model_segments(value, known_providers=known_provider_labels(db))
+    except ModelRefError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if selected_provider and segment and segment != selected_provider:
+        raise HTTPException(
+            status_code=422,
+            detail=f"model segment '{segment}' contradicts the selected provider '{selected_provider}'",
+        )
+    provider = _resolve_provider_or_422(db, segment or default_provider)
+    return provider.id, bare
+
+
+def _model_catalog_error(db: Session, model: str, provider_id: str) -> HTTPException | None:
+    if not settings.enforce_model_catalog:
+        return None
+    allowed = model_catalog_refs(db)
+    if any(ref.provider == provider_id and ref.model == model for ref in allowed):
+        return None
+    if not allowed:
+        return HTTPException(
+            status_code=503,
+            detail=(
+                "ENFORCE_MODEL_CATALOG is true but no enabled row in model_providers declares a "
+                "model: declare the models per provider, or set ENFORCE_MODEL_CATALOG to false"
+            ),
+        )
+    return HTTPException(
+        status_code=422,
+        detail=(
+            f"Model '{provider_id}/{model}' is not declared by an enabled row in model_providers "
+            f"(current catalog: {', '.join(ref.text for ref in allowed)})"
+        ),
+    )
+
+
 @router.get("/model-providers")
-def list_model_providers():
-    return {"providers": MODEL_PROVIDER_OPTIONS}
+def list_model_providers(db: Session = Depends(get_db)):
+    return {"providers": provider_options(db)}
 
 
 @router.post("", response_model=AgentOut, status_code=201)
 def create_agent(payload: AgentCreate, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
-    if settings.enforce_model_catalog and payload.model not in settings.model_catalog:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Model '{payload.model}' is not listed in AVAILABLE_MODELS "
-                f"(current catalog: {', '.join(settings.model_catalog) or 'empty'})"
-            ),
-        )
-    agent = Agent(tenant_id=tenant.id, **payload.model_dump())
+    provider_id, model = _normalize_model_input(db, payload.model, PLATFORM_PROVIDER_ID)
+    catalog_error = _model_catalog_error(db, model, provider_id)
+    if catalog_error is not None:
+        raise catalog_error
+    agent = Agent(tenant_id=tenant.id, **payload.model_dump(exclude={"model"}), model=model, model_provider=provider_id)
     db.add(agent)
     db.commit()
     db.refresh(agent)
@@ -63,6 +127,7 @@ def get_agent_model_provider(
         "agent_id": agent.id,
         "provider": agent.model_provider,
         "model": agent.model,
+        "model_ref": agent.model_ref,
         "model_tier": agent.model_tier,
         "api_token_configured": bool(agent.model_api_key_encrypted),
     }
@@ -82,8 +147,13 @@ def update_agent_model_provider(
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
 
+    provider_row = _resolve_provider_or_422(db, payload.provider)
+    _, model = _normalize_model_input(
+        db, payload.model, provider_row.id, selected_provider=provider_row.id
+    )
+
     encrypted_key = agent.model_api_key_encrypted
-    if payload.provider == "platform":
+    if provider_row.id == PLATFORM_PROVIDER_ID:
         if payload.api_token:
             raise HTTPException(
                 status_code=422,
@@ -91,15 +161,20 @@ def update_agent_model_provider(
             )
         encrypted_key = None
     else:
+        provider_has_token = bool(provider_row.api_key_encrypted)
         if (
             not payload.api_token
-            and (agent.model_provider != payload.provider or not encrypted_key)
+            and not provider_has_token
+            and (agent.model_provider != provider_row.id or not encrypted_key)
         ):
             raise HTTPException(
                 status_code=422,
-                detail="api_token is required when configuring a provider",
+                detail=(
+                    "api_token is required: neither this Agent nor provider "
+                    f"'{provider_row.id}' has a stored token"
+                ),
             )
-        if not settings.model_credential_encryption_key:
+        if payload.api_token and not settings.model_credential_encryption_key:
             raise HTTPException(
                 status_code=503,
                 detail="MODEL_CREDENTIAL_ENCRYPTION_KEY is not configured",
@@ -110,8 +185,12 @@ def update_agent_model_provider(
             except CredentialEncryptionError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    agent.model_provider = payload.provider
-    agent.model = payload.model
+    catalog_error = _model_catalog_error(db, model, provider_row.id)
+    if catalog_error is not None:
+        raise catalog_error
+
+    agent.model_provider = provider_row.id
+    agent.model = model
     agent.model_tier = payload.model_tier
     agent.model_api_key_encrypted = encrypted_key
     db.commit()
@@ -120,8 +199,10 @@ def update_agent_model_provider(
         "agent_id": agent.id,
         "provider": agent.model_provider,
         "model": agent.model,
+        "model_ref": agent.model_ref,
         "model_tier": agent.model_tier,
         "api_token_configured": bool(agent.model_api_key_encrypted),
+        "provider_token_configured": bool(provider_row.api_key_encrypted),
     }
 
 
@@ -130,7 +211,15 @@ def update_agent(agent_id: str, payload: AgentUpdate, db: Session = Depends(get_
     agent = db.query(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant.id).first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
-    for key, value in payload.model_dump(exclude_unset=True).items():
+    fields = payload.model_dump(exclude_unset=True)
+    if "model" in fields:
+        provider_id, model = _normalize_model_input(db, fields["model"], agent.model_provider or PLATFORM_PROVIDER_ID)
+        catalog_error = _model_catalog_error(db, model, provider_id)
+        if catalog_error is not None:
+            raise catalog_error
+        fields["model"] = model
+        fields["model_provider"] = provider_id
+    for key, value in fields.items():
         setattr(agent, key, value)
     db.commit()
     db.refresh(agent)

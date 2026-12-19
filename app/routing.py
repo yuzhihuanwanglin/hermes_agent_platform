@@ -3,6 +3,7 @@ import json
 import re
 
 from app.config import settings
+from app.providers import PROVIDER_ID_PATTERN
 
 
 _BUILTIN_PATTERNS: dict[str, str] = {
@@ -37,7 +38,9 @@ _BUILTIN_PATTERNS: dict[str, str] = {
     ),
 }
 DEFAULT_MAX_MIXED_REQUEST_STEPS = 8
-ALLOWED_RULE_KEYS = (*_BUILTIN_PATTERNS, "max_mixed_request_steps")
+MODEL_ROUTE_KEYS = ("name", "pattern", "provider", "model", "tier")
+MODEL_ROUTE_TIERS = ("auto", "standard", "high", "max")
+ALLOWED_RULE_KEYS = (*_BUILTIN_PATTERNS, "max_mixed_request_steps", "model_routes")
 
 
 def _compile_rule(name: str, pattern: str, source: str) -> re.Pattern[str]:
@@ -45,6 +48,60 @@ def _compile_rule(name: str, pattern: str, source: str) -> re.Pattern[str]:
         return re.compile(pattern, re.IGNORECASE)
     except re.error as exc:
         raise RuntimeError(f"Routing rule '{name}' in {source} is not a valid regex: {exc}") from exc
+
+
+def _compile_model_routes(value: object, source: str) -> list[dict[str, object]]:
+    """Vendor/model routing rules are ordered, and an unusable entry fails at import.
+
+    A rule that silently did nothing would send traffic to a provider nobody chose.
+    """
+    if not isinstance(value, list):
+        raise RuntimeError(f"Routing rule 'model_routes' in {source} must be a list, got {type(value).__name__}")
+    routes: list[dict[str, object]] = []
+    for index, item in enumerate(value):
+        where = f"model_routes[{index}] in {source}"
+        if not isinstance(item, dict):
+            raise RuntimeError(f"{where} must be an object, got {type(item).__name__}")
+        unknown = sorted(set(item) - set(MODEL_ROUTE_KEYS))
+        if unknown:
+            raise RuntimeError(f"{where} has unknown keys {unknown}; allowed keys are {list(MODEL_ROUTE_KEYS)}")
+        name = item.get("name")
+        pattern = item.get("pattern")
+        provider = item.get("provider")
+        if not isinstance(name, str) or not name.strip():
+            raise RuntimeError(f"{where} needs a non-empty 'name'")
+        if not isinstance(pattern, str) or not pattern.strip():
+            raise RuntimeError(f"{where} (rule '{name}') needs a non-empty 'pattern'")
+        if not isinstance(provider, str) or not PROVIDER_ID_PATTERN.fullmatch(provider.strip()):
+            raise RuntimeError(
+                f"{where} (rule '{name}') needs a 'provider' that is a valid provider id "
+                "(lowercase letters, digits, '_' or '-')"
+            )
+        for key in ("model", "tier"):
+            field_value = item.get(key)
+            if field_value is None:
+                continue
+            if not isinstance(field_value, str) or not field_value.strip():
+                raise RuntimeError(f"{where} (rule '{name}') has an empty '{key}'")
+        tier = item.get("tier")
+        if isinstance(tier, str) and tier.strip() not in MODEL_ROUTE_TIERS:
+            raise RuntimeError(
+                f"{where} (rule '{name}') has tier '{tier}'; allowed tiers are {list(MODEL_ROUTE_TIERS)}"
+            )
+        try:
+            compiled = re.compile(pattern, re.IGNORECASE)
+        except re.error as exc:
+            raise RuntimeError(f"{where} (rule '{name}') is not a valid regex: {exc}") from exc
+        routes.append(
+            {
+                "name": name.strip(),
+                "pattern": compiled,
+                "provider": provider.strip(),
+                "model": (item.get("model").strip() if isinstance(item.get("model"), str) else None),
+                "tier": (tier.strip() if isinstance(tier, str) else None),
+            }
+        )
+    return routes
 
 
 def _load_rules() -> dict[str, object]:
@@ -57,6 +114,7 @@ def _load_rules() -> dict[str, object]:
         name: _compile_rule(name, pattern, "built-in defaults") for name, pattern in _BUILTIN_PATTERNS.items()
     }
     rules["max_mixed_request_steps"] = DEFAULT_MAX_MIXED_REQUEST_STEPS
+    rules["model_routes"] = []
     path = (settings.routing_rules_file or "").strip()
     if not path:
         return rules
@@ -92,10 +150,35 @@ def _load_rules() -> dict[str, object]:
                 f"Routing rule 'max_mixed_request_steps' in {source} must be an integer >= 2, got {value!r}"
             )
         rules["max_mixed_request_steps"] = value
+    if "model_routes" in raw:
+        rules["model_routes"] = _compile_model_routes(raw["model_routes"], str(source))
     return rules
 
 
 _RULES = _load_rules()
+
+
+def select_model_route(prompt: str) -> dict[str, object] | None:
+    """First matching vendor/model rule wins; no rules configured means the Agent's own choice."""
+    normalized = (prompt or "").strip()
+    if not normalized:
+        return None
+    for route in _RULES["model_routes"]:
+        if route["pattern"].search(normalized):
+            return route
+    return None
+
+
+def model_route_rules() -> list[dict[str, object]]:
+    return [
+        {
+            "name": route["name"],
+            "provider": route["provider"],
+            "model": route["model"],
+            "tier": route["tier"],
+        }
+        for route in _RULES["model_routes"]
+    ]
 
 
 def classify_task(prompt: str) -> str:

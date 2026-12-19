@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 
-from app.providers import ModelProviderError, ProviderCredentials
+from app.providers import ModelProviderError, ProviderCredentials, supports_reasoning_effort
 
 
 _MAX_COMPLEXITY = re.compile(
@@ -17,14 +17,6 @@ _HIGH_COMPLEXITY = re.compile(
     r"分析|比较|评估|权衡|规划|分步骤|解释原因|调查|审查",
     re.IGNORECASE,
 )
-_SUPPORTED_MODEL_PATTERNS = {
-    "openai": re.compile(r"^(?:o[134](?:-|$)|gpt-(?:5|6)(?:[.-]|$))", re.IGNORECASE),
-    "qwen": re.compile(
-        r"^(?:qwen4-|qwen3\.(?:6|7|8)-)",
-        re.IGNORECASE,
-    ),
-    "deepseek": re.compile(r"^deepseek-(?:v4|flash)", re.IGNORECASE),
-}
 
 
 @dataclass(frozen=True)
@@ -47,11 +39,6 @@ def _auto_tier(prompt: str) -> ModelTierDecision:
     return ModelTierDecision("standard", "简单直接的单步任务")
 
 
-def _supports_effort(provider: str, model: str) -> bool:
-    pattern = _SUPPORTED_MODEL_PATTERNS.get(provider)
-    return bool(pattern and pattern.search(model))
-
-
 def select_model_tier(
     requested_tier: str,
     prompt: str,
@@ -65,7 +52,7 @@ def select_model_tier(
     )
     if decision.tier == "standard":
         return decision
-    if _supports_effort(provider.provider, model):
+    if supports_reasoning_effort(provider, model):
         return decision
     if requested_tier == "auto":
         return ModelTierDecision(
@@ -73,7 +60,7 @@ def select_model_tier(
             f"当前模型 {model} 未确认支持 reasoning_effort；自动退回模型默认推理档位",
         )
     raise ModelProviderError(
-        f"Model {model} on provider {provider.provider} is not known to support "
+        f"Model {model} on provider {provider.provider_id} is not known to support "
         f"the {decision.tier} reasoning_effort tier"
     )
 

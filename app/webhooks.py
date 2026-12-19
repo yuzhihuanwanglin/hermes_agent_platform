@@ -4,7 +4,7 @@ import ipaddress
 import json
 import socket
 from time import sleep
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import httpx
@@ -26,43 +26,94 @@ def _is_denied_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -
     )
 
 
-def validate_webhook_url(url: str, resolve: bool = False) -> bool:
-    """Reject non-HTTP(S) targets and internal addresses.
+class WebhookTarget(NamedTuple):
+    """Where to dial, plus what the destination expects to see on the wire."""
 
-    With ``resolve`` the hostname is looked up and every returned address must be public;
-    that variant runs in the worker, while the API accepts on the cheap checks so that no
-    unit test has to reach a resolver.
-    """
+    url: str
+    headers: dict[str, str]
+    sni_hostname: str | None
+
+
+def _parse_denied_host(url: str) -> tuple[str, int, str] | None:
+    """Cheap checks shared by both layers; returns (host, port, authority) when the URL form is allowed."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    if settings.webhook_allow_private_networks:
-        return True
+        return None
     hostname = parsed.hostname.lower().strip("[]").rstrip(".")
     if hostname == "localhost" or hostname.endswith(".localhost"):
-        return False
-    try:
-        literal = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        return not _is_denied_address(literal)
-    if not resolve:
-        return True
+        return None
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    authority = hostname if parsed.port is None else f"{hostname}:{parsed.port}"
+    return hostname, port, authority
+
+
+def _literal_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(hostname)
+    except ValueError:
+        return None
+
+
+def resolve_webhook_target(url: str) -> WebhookTarget | None:
+    """Resolve once, screen the answer, and return a target that dials that same address.
+
+    Returning the address rather than a boolean is what closes the rebinding window: the
+    worker never resolves twice, so a name that answers publicly to the checker and privately
+    to the connector cannot get through. The original hostname survives as ``Host`` plus the
+    ``sni_hostname`` extension, which is also what the certificate is verified against.
+    """
+    parsed = urlparse(url)
+    host = _parse_denied_host(url)
+    if host is None:
+        return None
+    hostname, port, authority = host
+    if settings.webhook_allow_private_networks:
+        return WebhookTarget(url, {}, None)
+    literal = _literal_address(hostname)
+    if literal is not None:
+        return None if _is_denied_address(literal) else WebhookTarget(url, {}, None)
     try:
         infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
     except (socket.gaierror, OSError):
-        return False
+        return None
     addresses = []
     for info in infos:
         try:
             addresses.append(ipaddress.ip_address(info[4][0]))
         except ValueError:
-            return False
-    if not addresses:
+            return None
+    if not addresses or any(_is_denied_address(address) for address in addresses):
+        return None
+    address = addresses[0]
+    netloc = f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
+    scheme = parsed.scheme
+    path = parsed.path or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    fragment = f"#{parsed.fragment}" if parsed.fragment else ""
+    return WebhookTarget(
+        f"{scheme}://{netloc}{path}{query}{fragment}",
+        {"Host": authority},
+        hostname if scheme == "https" else None,
+    )
+
+
+def validate_webhook_url(url: str, resolve: bool = False) -> bool:
+    """Reject non-HTTP(S) targets and internal addresses.
+
+    Address literals are screened in both layers. Hostnames are only looked up when
+    ``resolve`` is set: that variant runs in the worker and pins the connection to the
+    address it checked, while the API accepts on the cheap checks so that no unit test has
+    to reach a resolver.
+    """
+    host = _parse_denied_host(url)
+    if host is None:
         return False
-    return not any(_is_denied_address(address) for address in addresses)
+    if settings.webhook_allow_private_networks:
+        return True
+    literal = _literal_address(host[0])
+    if literal is not None:
+        return not _is_denied_address(literal)
+    return resolve_webhook_target(url) is not None if resolve else True
 
 
 def deliver_webhook(
@@ -72,17 +123,26 @@ def deliver_webhook(
     attempts: int = 3,
     resolve: bool = False,
 ) -> bool:
-    """``resolve`` re-checks the host against the resolver in the process that opens the socket."""
-    if not validate_webhook_url(url, resolve=resolve):
+    """``resolve`` dials the address the checker saw instead of resolving the name a second time."""
+    target = resolve_webhook_target(url) if resolve else None
+    if resolve and target is None:
         return False
+    if target is None:
+        if not validate_webhook_url(url):
+            return False
+        target = WebhookTarget(url, {}, None)
     body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    headers = {"Content-Type": "application/json"}
+    headers = {"Content-Type": "application/json", **target.headers}
     if secret:
         signature = hmac.new(secret.encode("utf-8"), body, sha256).hexdigest()
         headers["X-Hermes-Signature"] = f"sha256={signature}"
     for attempt in range(attempts):
         try:
-            response = httpx.post(url, content=body, headers=headers, timeout=10)
+            with httpx.Client(timeout=10, follow_redirects=False) as client:
+                request = client.build_request("POST", target.url, content=body, headers=headers)
+                if target.sni_hostname:
+                    request.extensions["sni_hostname"] = target.sni_hostname
+                response = client.send(request)
             if response.status_code < 300:
                 return True
         except httpx.RequestError:

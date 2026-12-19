@@ -17,11 +17,11 @@ from app.memory import (
 from app.model_tiers import model_parameters_for_tier, select_model_tier
 from app.config import settings
 from app.models import Agent, FileAsset, Task, utcnow
-from app.opencode import OpenCodeCancelled, opencode_completion
+from app.opencode import OpenCodeCancelled, model_reference_text, opencode_completion
 from app.providers import (
     ModelProviderError,
-    chat_completion,
-    provider_credentials,
+    chat_completion_with_failover,
+    model_attempts,
 )
 from app.routing import max_mixed_request_steps
 
@@ -97,6 +97,7 @@ def execute_task(
     task.progress = 10
     db.commit()
     tier_decisions = []
+    provider_attempts: list[dict[str, object]] = []
     logger.info(
         "Task execution started",
         extra={
@@ -109,7 +110,7 @@ def execute_task(
     )
 
     try:
-        credentials = provider_credentials(agent, task.config_snapshot)
+        credentials, attempts = model_attempts(db, agent, task.config_snapshot, model)
         prompt = str(task.input.get("prompt") or task.input.get("message") or "")
         memory_session_id = None
         if backend in ("opencode", "hybrid"):
@@ -180,6 +181,8 @@ def execute_task(
                     files=_opencode_attachments(db, task),
                     on_text_delta=persist_text_delta,
                     workspace=agent.coding_workspace,
+                    model=model,
+                    runtime_provider_ref=credentials.runtime_provider_ref,
                 )
 
             if backend == "opencode":
@@ -236,8 +239,9 @@ def execute_task(
                             model=model,
                         )
                         tier_decisions.append(tier_decision)
-                        part = chat_completion(
-                            model=model,
+                        part, step_ledger = chat_completion_with_failover(
+                            db,
+                            attempts,
                             prompt=step_prompt,
                             system_prompt=agent.system_prompt,
                             parameters=model_parameters_for_tier(
@@ -247,8 +251,8 @@ def execute_task(
                                 tier_decision,
                             ),
                             context=context,
-                            credentials=credentials,
                         )
+                        provider_attempts.extend(step_ledger.as_dict())
                     part_usage = part.get("usage")
                     if isinstance(part_usage, dict):
                         for name, value in part_usage.items():
@@ -261,7 +265,7 @@ def execute_task(
                     outputs.append(f"{label}:\n{part['output']}")
                 result = {
                     "output": "\n\n".join(outputs),
-                    "model": f"{model} + {settings.opencode_model}",
+                    "model": f"{model} + {model_reference_text(model)}",
                     "usage": usage,
                     "provider": "hybrid",
                     "cost": cost,
@@ -286,8 +290,9 @@ def execute_task(
                 session_id=str(task.input.get("session_id") or "") or None,
                 query=prompt,
             )
-            result = chat_completion(
-                model=model,
+            result, ledger = chat_completion_with_failover(
+                db,
+                attempts,
                 prompt=prompt,
                 system_prompt=agent.system_prompt,
                 parameters=model_parameters_for_tier(
@@ -297,8 +302,8 @@ def execute_task(
                     tier_decision,
                 ),
                 context=context,
-                credentials=credentials,
             )
+            provider_attempts = ledger.as_dict()
         else:
             raise ValueError(f"Unknown task execution backend: {backend}")
         db.refresh(task)
@@ -319,6 +324,8 @@ def execute_task(
                 "duration_ms": round((time.monotonic() - started_clock) * 1000),
             },
         }
+        if provider_attempts:
+            task_result["provider_attempts"] = provider_attempts
         if tier_decisions:
             if len(tier_decisions) == 1:
                 task_result["model_tier"] = tier_decisions[0].tier

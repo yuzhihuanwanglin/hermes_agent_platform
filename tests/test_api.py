@@ -36,7 +36,7 @@ def test_tenant_agent_and_sync_task():
         "usage": {"prompt_tokens": 2, "completion_tokens": 4, "total_tokens": 6},
         "provider": "openai-compatible",
     }
-    with patch("app.execution.chat_completion", return_value=provider_result) as completion:
+    with patch("app.providers.chat_completion", return_value=provider_result) as completion:
         task_response = client.post(
             "/v1/tasks",
             headers={"Authorization": "Bearer tenant-api-key-123456", "Idempotency-Key": "test-1"},
@@ -141,8 +141,11 @@ def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
         "agent_id": agent_id,
         "provider": "qwen",
         "model": "qwen-plus",
+        "model_ref": "qwen/qwen-plus",
         "model_tier": "auto",
+        # Two different tokens: the Agent's own is set, the vendor row's is not.
         "api_token_configured": True,
+        "provider_token_configured": False,
     }
     assert token not in configured.text
 
@@ -165,7 +168,7 @@ def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
     assert "qwen-plus" in qwen_options["models"]
 
     with patch(
-        "app.execution.chat_completion",
+        "app.providers.chat_completion",
         return_value={
             "output": "Hello from Qwen",
             "model": "qwen-plus",
@@ -601,7 +604,7 @@ def test_mixed_auto_route_runs_assistant_and_coding_subtasks(monkeypatch, tmp_pa
             }
 
         with patch(
-            "app.execution.chat_completion",
+            "app.providers.chat_completion",
             side_effect=[
                 {
                     "output": "Caching explained",
@@ -813,7 +816,7 @@ def test_task_route_can_explicitly_choose_hermes_for_code_like_prompt():
         "provider": "openai-compatible",
     }
 
-    with patch("app.execution.chat_completion", return_value=result):
+    with patch("app.providers.chat_completion", return_value=result):
         response = client.post(
             "/v1/tasks",
             headers={"Authorization": "Bearer route-override-key-123"},
@@ -1172,7 +1175,7 @@ def test_long_term_memory_is_extracted_after_task():
         "provider": "openai-compatible",
     }
     extraction_result = {"output": '{"memories":["The user prefers concise answers"]}'}
-    with patch("app.execution.chat_completion", return_value=task_result), patch(
+    with patch("app.providers.chat_completion", return_value=task_result), patch(
         "app.memory.chat_completion", return_value=extraction_result
     ), patch("app.memory._create_embedding", return_value=None):
         response = client.post(
@@ -1239,3 +1242,468 @@ def test_session_memory_is_summarized_and_rotated():
         db.delete(session)
         db.commit()
         db.close()
+
+
+def test_stream_surfaces_truncation_as_error_without_done_sentinel(monkeypatch):
+    from app.config import settings
+    from app.providers import ModelProviderError
+
+    monkeypatch.setattr(settings, "openai_api_key", "test-key")
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Truncated Stream Tenant", "api_key": "truncated-stream-key-123"},
+    )
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": "Bearer truncated-stream-key-123"},
+        json={"name": "Truncated Stream Agent", "memory_mode": "none"},
+    )
+    assert tenant.status_code == agent.status_code == 201
+
+    async def truncated_stream(**_kwargs):
+        yield "half an answer"
+        raise ModelProviderError(
+            "Model provider stream closed before the [DONE] sentinel; the response was truncated"
+        )
+
+    with patch("app.providers.chat_completion_stream", truncated_stream):
+        response = client.post(
+            "/v1/tasks/stream",
+            headers={"Authorization": "Bearer truncated-stream-key-123"},
+            json={
+                "agent_id": agent.json()["id"],
+                "input": {"prompt": "Say something"},
+                "route": "assistant",
+                "model_tier": "standard",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "data: half an answer" in response.text
+    assert "event: error" in response.text
+    assert "truncated" in response.text
+    assert "data: [DONE]" not in response.text
+
+
+# --------------------------------------------------------------------------- #
+# Hermes Provider registry over HTTP plus its task-level consequences: the row is
+# the only source of endpoint/token/chain, deletion is refused while anything
+# still points at it, and the task result names the vendor that actually answered.
+# --------------------------------------------------------------------------- #
+
+ADMIN_HEADER = {"Authorization": "Bearer change-me"}
+REG = "aptest"
+
+
+def _use_encryption(monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.config import settings
+
+    monkeypatch.setattr(
+        settings, "model_credential_encryption_key", Fernet.generate_key().decode("ascii")
+    )
+
+
+def _register_vendor(provider_id, **payload):
+    """Create a registry row, clearing a row an aborted run may have left behind."""
+    client.delete(f"/v1/admin/model-providers/{provider_id}", headers=ADMIN_HEADER)
+    body = {
+        "id": provider_id,
+        "name": provider_id,
+        "base_url": f"http://127.0.0.1:9/{provider_id}/v1",
+        "models": ["m1"],
+        "api_token": f"{provider_id}-token",
+    }
+    body.update(payload)
+    return client.post("/v1/admin/model-providers", headers=ADMIN_HEADER, json=body)
+
+
+def _vendor_agent(name, api_key, provider_id, model="m1"):
+    tenant = client.post(
+        "/v1/admin/tenants", headers=ADMIN_HEADER, json={"name": name, "api_key": api_key}
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"name": f"{name} Agent", "memory_mode": "none", "model": f"{provider_id}/{model}"},
+    )
+    assert agent.status_code == 201, agent.text
+    return api_key, agent.json()["id"]
+
+
+def _vendor_answer(model, text):
+    import httpx
+
+    return httpx.Response(
+        200,
+        json={"model": model, "choices": [{"message": {"content": text}}], "usage": {"total_tokens": 2}},
+        request=httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions"),
+    )
+
+
+def test_vendor_registry_crud_round_trip(monkeypatch):
+    _use_encryption(monkeypatch)
+    provider_id = f"{REG}_cr"
+    created = _register_vendor(
+        provider_id,
+        models=["m1", "m2"],
+        capabilities=["chat"],
+        default_model="m2",
+        fallback_providers=["qwen"],
+        runtime_provider_ref="oc-cr",
+    )
+    assert created.status_code == 201, created.text
+    assert created.json() == {
+        "id": provider_id,
+        "name": provider_id,
+        "base_url": f"http://127.0.0.1:9/{provider_id}/v1",
+        "protocol": "openai-chat-completions",
+        "api_token_configured": True,
+        "models": ["m1", "m2"],
+        "capabilities": ["chat"],
+        "reasoning_model_pattern": None,
+        "default_model": "m2",
+        "fallback_providers": ["qwen"],
+        "runtime_provider_ref": "oc-cr",
+        "enabled": True,
+        "builtin": False,
+    }
+    assert f"{provider_id}-token" not in created.text
+
+    listed = client.get("/v1/admin/model-providers", headers=ADMIN_HEADER).json()
+    assert [row for row in listed if row["id"] == provider_id] == [created.json()]
+
+    patched = client.patch(
+        f"/v1/admin/model-providers/{provider_id}",
+        headers=ADMIN_HEADER,
+        json={
+            "name": "Renamed vendor",
+            "models": ["m3"],
+            "fallback_providers": [],
+            "runtime_provider_ref": None,
+            "clear_api_token": True,
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["name"] == "Renamed vendor"
+    assert patched.json()["models"] == ["m3"]
+    assert patched.json()["fallback_providers"] == []
+    assert patched.json()["runtime_provider_ref"] is None
+    assert patched.json()["api_token_configured"] is False
+
+    assert client.delete(f"/v1/admin/model-providers/{provider_id}", headers=ADMIN_HEADER).status_code == 204
+    assert client.get(f"/v1/admin/model-providers/{provider_id}", headers=ADMIN_HEADER).status_code == 404
+
+
+def test_vendor_registry_writes_require_the_admin_key():
+    anonymous = client.get("/v1/admin/model-providers")
+    wrong = client.get("/v1/admin/model-providers", headers={"Authorization": "Bearer not-the-admin-key"})
+    assert (anonymous.status_code, wrong.status_code) == (401, 401)
+    refused = client.post(
+        "/v1/admin/model-providers",
+        headers={"Authorization": "Bearer not-the-admin-key"},
+        json={"id": f"{REG}_anon", "base_url": "http://127.0.0.1:9/v1"},
+    )
+    assert refused.status_code == 401
+    assert client.get(f"/v1/admin/model-providers/{REG}_anon", headers=ADMIN_HEADER).status_code == 404
+
+
+def test_vendor_registry_rejects_ids_protocols_endpoints_and_fallbacks():
+    duplicate = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": "openai", "base_url": "https://api.openai.com/v1"},
+    )
+    assert duplicate.status_code == 409
+    assert "already exists" in duplicate.json()["detail"]
+
+    protocol = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_proto", "base_url": "http://127.0.0.1:9/v1", "protocol": "gemini-generate-content"},
+    )
+    assert protocol.status_code == 422
+    assert "no registered adapter" in protocol.json()["detail"]
+
+    # The rejection above only means anything while the adapter registry is the single source of
+    # "supported". Read the same registry back so a third adapter cannot be refused by accident;
+    # both names are written literally here instead of imported from the product module.
+    listed = client.get("/v1/admin/model-providers/protocols", headers=ADMIN_HEADER).json()["protocols"]
+    assert sorted(listed) == ["anthropic-messages", "openai-chat-completions"]
+
+    scheme = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_scheme", "base_url": "ftp://models.example/v1"},
+    )
+    assert scheme.status_code == 422
+    assert "not http or https" in scheme.json()["detail"]
+
+    credentials_in_url = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_creds", "base_url": "https://user:secret@models.example/v1"},
+    )
+    assert credentials_in_url.status_code == 422
+    assert "must not embed credentials" in credentials_in_url.json()["detail"]
+
+    self_fallback = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_self", "base_url": "http://127.0.0.1:9/v1", "fallback_providers": [f"{REG}_self"]},
+    )
+    assert self_fallback.status_code == 422
+    assert "must not contain the provider itself" in self_fallback.json()["detail"]
+
+    ghost_fallback = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_ghostfb", "base_url": "http://127.0.0.1:9/v1", "fallback_providers": [f"{REG}_nobody"]},
+    )
+    assert ghost_fallback.status_code == 422
+    assert "is not a row in model_providers" in ghost_fallback.json()["detail"]
+
+    bad_regex = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_regex", "base_url": "http://127.0.0.1:9/v1", "reasoning_model_pattern": "(unclosed"},
+    )
+    assert bad_regex.status_code == 422
+    assert "not a valid regex" in bad_regex.json()["detail"]
+
+    for leftover in (f"{REG}_self", f"{REG}_ghostfb", f"{REG}_regex"):
+        client.delete(f"/v1/admin/model-providers/{leftover}", headers=ADMIN_HEADER)
+
+
+def test_protocol_catalog_follows_the_adapter_registry(monkeypatch):
+    from app import providers
+
+    baseline = client.get("/v1/admin/model-providers/protocols", headers=ADMIN_HEADER).json()
+    assert baseline["default"] == providers.DEFAULT_PROTOCOL
+    assert providers.DEFAULT_PROTOCOL in baseline["protocols"]
+
+    # A second adapter must show up without the endpoint being rewritten: this is what
+    # proves the catalog is read from the registry instead of a hardcoded list.
+    class _ScratchAdapter:
+        protocol = "aptest-scratch-protocol"
+
+        def complete(self, *args, **kwargs):
+            raise NotImplementedError
+
+    monkeypatch.setitem(providers._ADAPTERS, _ScratchAdapter.protocol, _ScratchAdapter())
+    after = client.get("/v1/admin/model-providers/protocols", headers=ADMIN_HEADER).json()
+    assert after["protocols"] == sorted([*baseline["protocols"], _ScratchAdapter.protocol])
+    assert after["default"] == baseline["default"]
+
+    # And a protocol with no adapter is refused at the write edge, not stored for later.
+    refused = client.post(
+        "/v1/admin/model-providers",
+        headers=ADMIN_HEADER,
+        json={"id": f"{REG}_nolisting", "base_url": "http://127.0.0.1:9/v1", "protocol": "aptest-unlisted"},
+    )
+    assert refused.status_code == 422
+    assert "aptest-unlisted" in refused.json()["detail"]
+    assert _ScratchAdapter.protocol in refused.json()["detail"]
+
+
+def test_builtin_vendor_is_disabled_not_deleted_and_the_platform_row_keeps_one_token_rule():
+    refused = client.delete("/v1/admin/model-providers/openai", headers=ADMIN_HEADER)
+    assert refused.status_code == 409
+    assert "built in" in refused.json()["detail"]
+
+    clear = client.patch(
+        "/v1/admin/model-providers/platform", headers=ADMIN_HEADER, json={"clear_api_token": True}
+    )
+    assert clear.status_code == 422
+    assert "OPENAI_API_KEY" in clear.json()["detail"]
+
+
+def test_vendor_in_use_cannot_be_deleted_until_agents_release_it(monkeypatch):
+    _use_encryption(monkeypatch)
+    used = f"{REG}_used"
+    assert _register_vendor(used).status_code == 201
+    api_key, agent_id = _vendor_agent("Release Vendor", f"{REG}-release-key-1", used)
+
+    blocked = client.delete(f"/v1/admin/model-providers/{used}", headers=ADMIN_HEADER)
+    assert blocked.status_code == 409
+    assert "still selected by 1 Agent(s); reassign them first" in blocked.json()["detail"]
+
+    # A second reference is reported only after the Agents are gone: the checks are
+    # ordered, so this asserts the Agent edge names every blocking column it sees.
+    # The target model has to be one the derived catalog declares: the gate is on by default,
+    # so an undeclared name here would fail as "not in catalog" instead of reaching the release.
+    reassigned = client.put(
+        f"/v1/agents/{agent_id}/model-provider",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"provider": "platform", "model": "gpt-4o-mini"},
+    )
+    assert reassigned.status_code == 200, reassigned.text
+    assert client.delete(f"/v1/admin/model-providers/{used}", headers=ADMIN_HEADER).status_code == 204
+
+
+def test_vendor_used_only_as_a_fallback_cannot_be_deleted_until_the_entry_is_removed(monkeypatch):
+    _use_encryption(monkeypatch)
+    tail = f"{REG}_tail"
+    head = f"{REG}_head"
+    assert _register_vendor(tail).status_code == 201
+    assert _register_vendor(head, fallback_providers=[tail]).status_code == 201
+
+    blocked = client.delete(f"/v1/admin/model-providers/{tail}", headers=ADMIN_HEADER)
+    assert blocked.status_code == 409
+    assert f"is a fallback for {head}; remove those entries first" in blocked.json()["detail"]
+
+    release = client.patch(
+        f"/v1/admin/model-providers/{head}", headers=ADMIN_HEADER, json={"fallback_providers": []}
+    )
+    assert release.status_code == 200
+    assert release.json()["fallback_providers"] == []
+    assert client.delete(f"/v1/admin/model-providers/{tail}", headers=ADMIN_HEADER).status_code == 204
+    client.delete(f"/v1/admin/model-providers/{head}", headers=ADMIN_HEADER)
+
+
+def test_sync_task_reports_the_answering_vendor_after_a_failover(monkeypatch):
+    import httpx
+    from app.database import SessionLocal
+    from app.models import Task
+
+    _use_encryption(monkeypatch)
+    primary = f"{REG}_chain_a"
+    backup = f"{REG}_chain_b"
+    assert _register_vendor(backup).status_code == 201
+    assert _register_vendor(primary, fallback_providers=[backup]).status_code == 201
+    api_key, agent_id = _vendor_agent("Chain Vendor", f"{REG}-chain-key-1", primary)
+
+    def fake_post(url, **kwargs):
+        if primary in url:
+            return httpx.Response(
+                500, text="vendor is down", request=httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions")
+            )
+        return _vendor_answer("m1", "answered by the backup")
+
+    with patch("app.providers.httpx.post", side_effect=fake_post) as post:
+        task = client.post(
+            "/v1/tasks",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "Hello"},
+                "route": "assistant",
+                "mode": "sync",
+                "Idempotency-Key": None,
+            },
+        )
+
+    assert task.status_code == 202, task.text
+    body = task.json()
+    assert body["status"] == "succeeded"
+    assert body["result"]["provider"] == backup
+    assert body["result"]["output"] == "answered by the backup"
+    assert body["result"]["provider_attempts"] == [
+        {
+            "provider": primary,
+            "model": "m1",
+            "outcome": "failed",
+            "detail": f"Model provider '{primary}' returned HTTP 500: vendor is down",
+        },
+        {"provider": backup, "model": "m1", "outcome": "succeeded"},
+    ]
+    assert [call.args[0] for call in post.call_args_list] == [
+        f"http://127.0.0.1:9/{primary}/v1/chat/completions",
+        f"http://127.0.0.1:9/{backup}/v1/chat/completions",
+    ]
+    assert f"{primary}-token" not in task.text
+    db = SessionLocal()
+    try:
+        assert db.query(Task).filter(Task.id == body["id"]).one().result["provider"] == backup
+    finally:
+        db.close()
+    client.delete(f"/v1/admin/model-providers/{primary}", headers=ADMIN_HEADER)
+    client.delete(f"/v1/admin/model-providers/{backup}", headers=ADMIN_HEADER)
+
+
+def test_model_route_overrides_the_agents_vendor_for_one_task(monkeypatch):
+    from app import routing as routing_module
+    from app.database import SessionLocal
+    from app.models import Task
+
+    _use_encryption(monkeypatch)
+    own = f"{REG}_own_vendor"
+    selected = f"{REG}_rule_vendor"
+    assert _register_vendor(own).status_code == 201
+    assert _register_vendor(selected, models=["m2"], default_model="m2").status_code == 201
+    api_key, agent_id = _vendor_agent("Route Override Vendor", f"{REG}-routev-key-1", own)
+
+    monkeypatch.setitem(
+        routing_module._RULES,
+        "model_routes",
+        routing_module._compile_model_routes(
+            [{"name": "aptest-rule", "pattern": "aptesttrigger", "provider": selected, "model": "m2"}],
+            "unit-test",
+        ),
+    )
+
+    with patch("app.providers.httpx.post", return_value=_vendor_answer("m2", "routed answer")) as post:
+        task = client.post(
+            "/v1/tasks",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "agent_id": agent_id,
+                "input": {"prompt": "please aptesttrigger this"},
+                "route": "assistant",
+                "mode": "sync",
+            },
+        )
+
+    assert task.status_code == 202, task.text
+    body = task.json()
+    assert body["result"]["output"] == "routed answer"
+    assert body["result"]["provider"] == selected
+    # The routing rule's vendor is dialled with its own token, never the Agent's.
+    assert post.call_args.args[0] == f"http://127.0.0.1:9/{selected}/v1/chat/completions"
+    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {selected}-token"
+    db = SessionLocal()
+    try:
+        snapshot = db.query(Task).filter(Task.id == body["id"]).one().config_snapshot
+    finally:
+        db.close()
+    assert snapshot["model_provider"] == selected
+    assert snapshot["model"] == "m2"
+    assert snapshot["model_route"] == {
+        "name": "aptest-rule",
+        "provider": selected,
+        "model": "m2",
+        "tier": None,
+    }
+    client.delete(f"/v1/admin/model-providers/{own}", headers=ADMIN_HEADER)
+    client.delete(f"/v1/admin/model-providers/{selected}", headers=ADMIN_HEADER)
+
+
+def test_task_without_any_vendor_token_is_refused_and_names_both_columns(monkeypatch):
+    _use_encryption(monkeypatch)
+    keyless = f"{REG}_keyless"
+    assert _register_vendor(keyless, api_token=None).status_code == 201
+    api_key, agent_id = _vendor_agent("Keyless Vendor", f"{REG}-keyless-key-1", keyless)
+
+    with patch("app.providers.httpx.post", side_effect=AssertionError("must not dial")) as post:
+        task = client.post(
+            "/v1/tasks",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "route": "assistant", "mode": "sync"},
+        )
+
+    # Accepted then failed in the resolution step: the missing token is named by both
+    # columns it could have come from, and nothing is dialled to find out.
+    assert task.status_code == 202, task.text
+    body = task.json()
+    assert body["status"] == "failed"
+    assert "provider_attempts" not in body["result"]
+    assert "neither the Agent token (agents.model_api_key_encrypted)" in body["error"]
+    assert "model_providers.api_key_encrypted" in body["error"]
+    assert f"'{keyless}'" in body["error"]
+    assert body["config_snapshot"]["model_provider"] == keyless
+    assert body["config_snapshot"]["model_api_key_configured"] is False
+    assert post.call_count == 0
+    client.delete(f"/v1/admin/model-providers/{keyless}", headers=ADMIN_HEADER)

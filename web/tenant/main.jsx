@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import Agents from "../src/tenant/Agents.jsx";
+import Marketplace from "../src/tenant/Marketplace.jsx";
 import Memory from "../src/tenant/Memory.jsx";
 import { KeyBar, PageShell } from "../src/shared/components/PageShell.jsx";
 import { clearTenantKey, readTenantKey, tenantApi, writeTenantKey } from "../src/shared/api/tenant.js";
@@ -56,7 +57,7 @@ function TenantApp() {
   return (
     <PageShell
       title="租户工作台"
-      audience="租户自己的工作空间：Agent 模型与 API Token、长期记忆。"
+      audience="租户自己的工作空间：Agent 模型与 API Token、长期记忆、模型广场订阅申请。"
       identityLabel="租户 API Key"
     >
       <KeyBar
@@ -82,6 +83,7 @@ function TenantApp() {
       )}
       <Agents agents={agents} reloadSeq={reloadSeq} />
       <Memory agents={agents} reloadSeq={reloadSeq} />
+      <Marketplace reloadSeq={reloadSeq} />
     </PageShell>
   );
 }

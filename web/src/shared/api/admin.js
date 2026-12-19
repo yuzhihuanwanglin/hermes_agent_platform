@@ -31,6 +31,40 @@ export const adminApi = {
   overview: () => call("/v1/admin/overview"),
   listAgents: () => call("/v1/admin/agents"),
 
+  usageOverview: ({ period, tenantId, productId }) => {
+    const query = new URLSearchParams({ period });
+    if (tenantId) query.set("tenant_id", tenantId);
+    if (productId) query.set("product_id", productId);
+    return call(`/v1/admin/marketplace/usage-overview?${query.toString()}`);
+  },
+
+  listModelProducts: () => call("/v1/admin/model-products"),
+
+  listSubscriptions: (status) =>
+    call(
+      status
+        ? `/v1/admin/marketplace/subscriptions?status=${encodeURIComponent(status)}`
+        : "/v1/admin/marketplace/subscriptions",
+    ),
+  decideSubscription: (id, decision) =>
+    call(`/v1/admin/marketplace/subscriptions/${encodeURIComponent(id)}/decision`, {
+      method: "POST",
+      body: { decision },
+    }),
+
+  listQuotas: ({ tenantId, productId }) => {
+    const query = new URLSearchParams();
+    if (tenantId) query.set("tenant_id", tenantId);
+    if (productId) query.set("product_id", productId);
+    const tail = query.toString();
+    return call(`/v1/admin/marketplace/quotas${tail ? `?${tail}` : ""}`);
+  },
+  saveQuota: (body) => call("/v1/admin/marketplace/quotas", { method: "PUT", body }),
+  removeQuota: ({ tenantId, productId, period }) => {
+    const query = new URLSearchParams({ tenant_id: tenantId, product_id: productId, period });
+    return call(`/v1/admin/marketplace/quotas?${query.toString()}`, { method: "DELETE" });
+  },
+
   listTenants: () => call("/v1/admin/tenants"),
   createTenant: (body) => call("/v1/admin/tenants", { method: "POST", body }),
   updateTenant: (id, body) =>

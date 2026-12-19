@@ -38,6 +38,11 @@ export const tenantApi = {
   listMemory: (agentId) => call(`/v1/memory?agent_id=${encodeURIComponent(agentId)}`),
   addMemory: (body) => call("/v1/memory", { method: "POST", body }),
   deleteMemory: (memoryId) => call(`/v1/memory/${encodeURIComponent(memoryId)}`, { method: "DELETE" }),
+
+  // 广场：可见范围由后端按本租户的凭据判定，页面不传租户标识
+  listOfferings: () => call("/v1/marketplace/offerings"),
+  listSubscriptions: () => call("/v1/marketplace/subscriptions"),
+  createSubscription: (body) => call("/v1/marketplace/subscriptions", { method: "POST", body }),
 };
 
 export { errorText as tenantErrorText, readJson };

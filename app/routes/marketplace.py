@@ -9,13 +9,38 @@ public, and its payload comes from the field whitelist in ``app/marketplace.py``
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
+from app.config import settings
 from app.database import get_db
-from app.marketplace import bare_model_name, catalog_entry, offering_entry, visible_products
+from app.marketplace import (
+    MarketplaceError,
+    QUOTA_PERIODS,
+    apply_subscription,
+    bare_model_name,
+    catalog_entry,
+    decide_subscription,
+    delete_quota,
+    offering_entry,
+    quota_entry,
+    quota_rows,
+    subscription_entry,
+    upsert_quota,
+    visible_products,
+)
 from app.model_ref import ModelRefError, compose_model_ref, model_segments
-from app.models import ModelProduct, ModelProvider, ProductPublication, Tenant, utcnow
+from app.models import (
+    MarketplaceSubscription,
+    ModelProduct,
+    ModelProvider,
+    ProductPublication,
+    QuotaPolicy,
+    Tenant,
+    utcnow,
+)
 from app.observability import audit
 from app.providers import (
     ModelProviderError,
@@ -30,10 +55,23 @@ from app.schemas import (
     ModelProductUpdate,
     ProductPublicationsReplace,
     PublicationOut,
+    QuotaPolicyOut,
+    QuotaPolicyUpsert,
+    SubscriptionCreate,
+    SubscriptionDecision,
+    SubscriptionOut,
 )
+from app.security import api_key_hash
 
 admin_router = APIRouter(prefix="/v1/admin/model-products", tags=["marketplace"])
+admin_marketplace_router = APIRouter(prefix="/v1/admin/marketplace", tags=["marketplace"])
 public_router = APIRouter(prefix="/v1/marketplace", tags=["marketplace"])
+
+SUBSCRIPTION_STATUSES = (
+    MarketplaceSubscription.STATUS_PENDING,
+    MarketplaceSubscription.STATUS_APPROVED,
+    MarketplaceSubscription.STATUS_REJECTED,
+)
 
 ANONYMOUS_VISIBILITY_RULE = "listed here means: product enabled + vendor enabled + published to all tenants"
 TENANT_VISIBILITY_RULE = (
@@ -275,3 +313,201 @@ def tenant_offerings(db: Session = Depends(get_db), tenant: Tenant = Depends(get
         "count": len(products),
         "visibility_rule": TENANT_VISIBILITY_RULE,
     }
+
+
+def _admin_principal() -> str:
+    """A stable non-secret identifier for the administrator key that decides an application.
+
+    The key itself must never reach a row, so the fingerprint of its hash is stored instead;
+    it changes whenever the administrator key is rotated.
+    """
+    return f"admin:{api_key_hash(settings.admin_api_key)[:12]}"
+
+
+def _subscription_rows(db: Session, rows: list[MarketplaceSubscription]) -> list[dict[str, Any]]:
+    products = {
+        row.id: row
+        for row in db.query(ModelProduct).filter(ModelProduct.id.in_({r.product_id for r in rows})).all()
+    }
+    return [subscription_entry(row, products.get(row.product_id)) for row in rows]
+
+
+@public_router.post("/subscriptions", response_model=SubscriptionOut)
+def create_subscription(
+    payload: SubscriptionCreate,
+    db: Session = Depends(get_db),
+    tenant: Tenant = Depends(get_tenant),
+):
+    """Apply for one product; the caller's tenant comes from the key, never the body."""
+    try:
+        row, outcome = apply_subscription(
+            db,
+            tenant_id=tenant.id,
+            product_id=payload.product_id,
+            requested_reason=payload.requested_reason.strip(),
+        )
+    except MarketplaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    audit(
+        f"marketplace_subscription_{outcome}",
+        subscription_id=row.id,
+        tenant_id=row.tenant_id,
+        product_id=row.product_id,
+        status=row.status,
+    )
+    return JSONResponse(
+        status_code=201 if outcome == "created" else 200,
+        content=jsonable_encoder(subscription_entry(row, db.get(ModelProduct, row.product_id))),
+    )
+
+
+@public_router.get("/subscriptions", response_model=list[SubscriptionOut])
+def read_my_subscriptions(db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
+    rows = (
+        db.query(MarketplaceSubscription)
+        .filter(MarketplaceSubscription.tenant_id == tenant.id)
+        .order_by(MarketplaceSubscription.created_at.asc(), MarketplaceSubscription.id.asc())
+        .all()
+    )
+    return _subscription_rows(db, rows)
+
+
+@admin_marketplace_router.get("/subscriptions", response_model=list[SubscriptionOut])
+def read_subscriptions(
+    status: str | None = None,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    require_admin(authorization)
+    query = db.query(MarketplaceSubscription)
+    if status is not None:
+        if status not in SUBSCRIPTION_STATUSES:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"'{status}' is not a subscription status; "
+                    f"filter with one of: {', '.join(SUBSCRIPTION_STATUSES)}"
+                ),
+            )
+        query = query.filter(MarketplaceSubscription.status == status)
+    rows = query.order_by(
+        MarketplaceSubscription.created_at.asc(), MarketplaceSubscription.id.asc()
+    ).all()
+    return _subscription_rows(db, rows)
+
+
+@admin_marketplace_router.post("/subscriptions/{subscription_id}/decision", response_model=SubscriptionOut)
+def decide_subscription_request(
+    subscription_id: str,
+    payload: SubscriptionDecision,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    require_admin(authorization)
+    try:
+        row = decide_subscription(
+            db,
+            subscription_id=subscription_id,
+            decision=payload.decision,
+            principal=_admin_principal(),
+        )
+    except MarketplaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    audit(
+        "marketplace_subscription_decided",
+        subscription_id=row.id,
+        tenant_id=row.tenant_id,
+        product_id=row.product_id,
+        decision=row.status,
+        decided_by=row.decided_by,
+    )
+    return subscription_entry(row, db.get(ModelProduct, row.product_id))
+
+
+def _quota_entries(db: Session, rows: list[QuotaPolicy]) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    products = {
+        row.id: row
+        for row in db.query(ModelProduct).filter(ModelProduct.id.in_({r.product_id for r in rows})).all()
+    }
+    return [quota_entry(row, products.get(row.product_id)) for row in rows]
+
+
+@admin_marketplace_router.put("/quotas", response_model=QuotaPolicyOut)
+def put_quota(
+    payload: QuotaPolicyUpsert,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    """One ceiling per (tenant, product, period); a second write edits the row the first made."""
+    require_admin(authorization)
+    limits = {
+        name: value
+        for name, value in payload.model_dump(exclude_unset=True).items()
+        if name.startswith("max_")
+    }
+    try:
+        row, outcome = upsert_quota(
+            db,
+            tenant_id=payload.tenant_id,
+            product_id=payload.product_id,
+            period=payload.period,
+            limits=limits,
+        )
+    except MarketplaceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    audit(
+        f"marketplace_quota_{outcome}",
+        quota_policy_id=row.id,
+        tenant_id=row.tenant_id,
+        product_id=row.product_id,
+        period=row.period,
+        max_requests=row.max_requests,
+        max_total_tokens=row.max_total_tokens,
+        max_cost_minor_units=row.max_cost_minor_units,
+    )
+    entry = quota_entry(row, db.get(ModelProduct, row.product_id))
+    return JSONResponse(status_code=201 if outcome == "created" else 200, content=jsonable_encoder(entry))
+
+
+@admin_marketplace_router.get("/quotas", response_model=list[QuotaPolicyOut])
+def read_quotas(
+    tenant_id: str | None = None,
+    product_id: str | None = None,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    require_admin(authorization)
+    return _quota_entries(db, quota_rows(db, tenant_id=tenant_id, product_id=product_id))
+
+
+@admin_marketplace_router.delete("/quotas", status_code=204)
+def remove_quota(
+    tenant_id: str,
+    product_id: str,
+    period: str,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    """Withdraw one ceiling; with no row left the window is open again for that dimension set."""
+    require_admin(authorization)
+    if period not in QUOTA_PERIODS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'{period}' is not a quota period; use one of: {', '.join(QUOTA_PERIODS)}",
+        )
+    if not delete_quota(db, tenant_id=tenant_id, product_id=product_id, period=period):
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "no row in quota_policies caps tenant "
+                f"'{tenant_id}' on product '{product_id}' for the '{period}' window"
+            ),
+        )
+    audit(
+        "marketplace_quota_deleted",
+        tenant_id=tenant_id,
+        product_id=product_id,
+        period=period,
+    )

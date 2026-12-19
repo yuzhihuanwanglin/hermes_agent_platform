@@ -13,6 +13,7 @@ from app.auth import get_tenant
 from app.config import settings
 from app.database import SessionLocal, get_db
 from app.execution import execute_task
+from app.marketplace import ADMISSION_PRODUCT_KEY, MarketplaceError, enforce_call_gate
 from app.memory import (
     build_memory_context,
     extract_long_term_memories,
@@ -21,6 +22,7 @@ from app.memory import (
 from app.model_ref import ModelRefError, model_segments
 from app.model_tiers import model_parameters_for_tier, select_model_tier
 from app.models import Agent, FileAsset, Task, Tenant, utcnow
+from app.observability import audit
 from app.opencode import OpenCodeError, opencode_interrupt
 from app.providers import (
     PLATFORM_PROVIDER_ID,
@@ -32,12 +34,45 @@ from app.providers import (
     resolve_provider,
 )
 from app.routing import classify_task, decompose_mixed_request, select_model_route
+from app.usage import record_call_usage
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.webhooks import validate_webhook_url
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 logger = logging.getLogger(__name__)
+
+
+def _marketplace_gate(db: Session, tenant: Tenant, provider_id: str, model: str) -> dict:
+    """Refuse a call the marketplace has not opened for this tenant, before anything is booked.
+
+    One gate function serves every entry point here; a refusal emits an audit event and nothing
+    else, so no task row or ledger row exists for a call that never started.
+    """
+    try:
+        return enforce_call_gate(db, tenant_id=tenant.id, provider_id=provider_id, model_ref=model)
+    except MarketplaceError as exc:
+        audit(
+            "marketplace_call_denied",
+            tenant_id=tenant.id,
+            provider_id=provider_id,
+            model_ref=str(model)[:200],
+            status_code=exc.status_code,
+            detail=exc.detail,
+        )
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+def _admit_task_call(db: Session, tenant: Tenant, provider_id: str, model: str) -> dict:
+    """``_marketplace_gate`` for a call that creates a task row in this same transaction.
+
+    The ceiling is compared against booked rows plus the task rows already in flight, so the read
+    and the row that makes this call visible have to be atomic. Locking the tenant row holds the
+    reading until the insert commits; a second submission for this tenant then judges itself
+    against a window that already contains the first call.
+    """
+    db.query(Tenant).filter(Tenant.id == tenant.id).with_for_update().first()
+    return _marketplace_gate(db, tenant, provider_id, model)
 
 
 def _validate_coding_runtime(agent: Agent) -> None:
@@ -185,6 +220,7 @@ async def stream_task(
         ).count()
         if running >= tenant.concurrency_limit:
             raise HTTPException(status_code=429, detail="Tenant concurrency limit exceeded")
+        verdict = _admit_task_call(db, tenant, agent.model_provider or PLATFORM_PROVIDER_ID, agent.model)
         task = Task(
             tenant_id=tenant.id,
             agent_id=agent.id,
@@ -201,6 +237,7 @@ async def stream_task(
                 "model": agent.model,
                 "model_parameters": agent.model_parameters,
                 "model_tier": payload.model_tier or agent.model_tier,
+                ADMISSION_PRODUCT_KEY: verdict["product_id"],
                 **provider_snapshot(agent),
                 "tools": agent.tools,
                 "memory_mode": agent.memory_mode,
@@ -288,6 +325,7 @@ async def stream_task(
     provider_id, model, requested_model_tier, route_decision = _model_selection(
         db, agent, prompt, payload.model_tier
     )
+    _marketplace_gate(db, tenant, provider_id, model)
     try:
         # The routing rule may name a provider other than the Agent's own, so the vendor is
         # resolved from the request's selection; an Agent-level token only follows its own vendor.
@@ -306,6 +344,13 @@ async def stream_task(
         model_tier_decision,
     )
     output_chunks = []
+    stream_started = time.monotonic()
+    streamed_attempts: list[dict] = []
+
+    def capture_attempt_ledger(ledger) -> None:
+        # the callback runs once per failover and once more on success, so the last snapshot is
+        # the whole chain; replacing beats appending a second copy of the earlier attempts
+        streamed_attempts[:] = ledger.as_dict()
 
     async def event_stream():
         if route_decision is not None:
@@ -325,6 +370,7 @@ async def stream_task(
                 system_prompt=agent.system_prompt,
                 parameters=model_parameters,
                 context=memory_context,
+                on_attempt=capture_attempt_ledger,
             ):
                 output_chunks.append(chunk)
                 yield f"data: {chunk}\n\n"
@@ -347,6 +393,17 @@ async def stream_task(
             model=model,
             credentials=model_credentials,
         )
+        record_call_usage(
+            db,
+            tenant_id=tenant.id,
+            task_id=None,
+            reported_provider=model_credentials.provider_id,
+            model_ref=model,
+            usage=None,
+            provider_attempts=streamed_attempts,
+            duration_ms=round((time.monotonic() - stream_started) * 1000),
+        )
+        db.commit()
         if agent.memory_mode == "long_term":
             try:
                 extract_long_term_memories(
@@ -402,6 +459,7 @@ def create_task(
     provider_id, model, model_tier, route_decision = _model_selection(
         db, agent, prompt, payload.model_tier
     )
+    verdict = _admit_task_call(db, tenant, provider_id, model)
 
     task = Task(
         tenant_id=tenant.id,
@@ -422,6 +480,7 @@ def create_task(
             "model_tier": model_tier,
             **provider_snapshot(agent),
             "model_provider": provider_id,
+            ADMISSION_PRODUCT_KEY: verdict["product_id"],
             "model_route": route_decision,
             "tools": agent.tools,
             "memory_mode": agent.memory_mode,

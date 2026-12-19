@@ -185,13 +185,106 @@ class ProductPublication(Base):
     )
 
 
+class MarketplaceSubscription(Base):
+    """One tenant's application to one product: one row per pair, decided in place.
+
+    A rejected row goes back to ``pending`` when the same tenant applies again, so the
+    pair never gains a second row. There is no ``expired`` value because nothing in this
+    theme defines a validity period that could produce one.
+    """
+
+    __tablename__ = "marketplace_subscriptions"
+
+    STATUS_PENDING = "pending"
+    STATUS_APPROVED = "approved"
+    STATUS_REJECTED = "rejected"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    product_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("model_products.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default=STATUS_PENDING, index=True)
+    requested_reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    decided_by: Mapped[str | None] = mapped_column(String(60))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "product_id", name="uq_marketplace_subscriptions_tenant_product"),
+        CheckConstraint(
+            f"status in ('{STATUS_PENDING}', '{STATUS_APPROVED}', '{STATUS_REJECTED}')",
+            name="ck_marketplace_subscriptions_status",
+        ),
+        CheckConstraint(
+            f"(status = '{STATUS_PENDING}' AND decided_at IS NULL AND decided_by IS NULL) "
+            f"OR (status in ('{STATUS_APPROVED}', '{STATUS_REJECTED}') "
+            "AND decided_at IS NOT NULL AND decided_by IS NOT NULL)",
+            name="ck_marketplace_subscriptions_decision_shape",
+        ),
+        Index("ix_marketplace_subscriptions_product_created", "product_id", "created_at"),
+    )
+
+
+class QuotaPolicy(Base):
+    """One tenant's ceiling on one product for one calendar window.
+
+    Every dimension is nullable on purpose and a null means that dimension is unlimited, never
+    zero: an unset policy must not read as a blanket refusal. ``max_requests`` of 0 is a real
+    value that blocks every submission, which is what makes the limit falsifiable.
+    """
+
+    __tablename__ = "quota_policies"
+
+    PERIOD_DAY = "day"
+    PERIOD_MONTH = "month"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    product_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("model_products.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    period: Mapped[str] = mapped_column(String(10), nullable=False, default=PERIOD_DAY)
+    max_requests: Mapped[int | None] = mapped_column(Integer)
+    max_total_tokens: Mapped[int | None] = mapped_column(Integer)
+    max_cost_minor_units: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "product_id", "period", name="uq_quota_policies_tenant_product_period"
+        ),
+        CheckConstraint(
+            f"period in ('{PERIOD_DAY}', '{PERIOD_MONTH}')", name="ck_quota_policies_period"
+        ),
+        CheckConstraint(
+            "max_requests is null or max_requests >= 0", name="ck_quota_policies_requests_non_negative"
+        ),
+        CheckConstraint(
+            "max_total_tokens is null or max_total_tokens >= 0", name="ck_quota_policies_tokens_non_negative"
+        ),
+        CheckConstraint(
+            "max_cost_minor_units is null or max_cost_minor_units >= 0",
+            name="ck_quota_policies_cost_non_negative",
+        ),
+    )
+
+
 class UsageEvent(Base):
     """Usage ledger: one append-only row per billed model call.
 
     ``tasks.result.usage`` stays the per-task answer payload; this table is the only
-    queryable history the marketplace will meter and quota against, so no second
-    usage source may be introduced. ``product_id`` is filled only once the execution
-    layer can name a product for a call, so it carries no foreign key yet.
+    queryable record of what a call consumed, so no second metering source may be introduced.
+    A quota reading may add admitted-but-unbooked task rows on top of it, which count calls
+    in flight and meter nothing. ``product_id`` names the product the answering vendor
+    and model map to, and is null for a call no listing covers; it carries no foreign key
+    because the ledger is append-only and a product row may be deleted later.
     """
 
     __tablename__ = "usage_events"

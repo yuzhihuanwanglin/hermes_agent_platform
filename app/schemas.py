@@ -68,7 +68,7 @@ class AgentUpdate(BaseModel):
 class AgentModelProviderUpdate(BaseModel):
     provider: str = Field(min_length=1, max_length=60)
     model: str = Field(min_length=1, max_length=200)
-    model_tier: Literal["auto", "standard", "high", "max"] = "auto"
+    model_tier: Literal["auto", "standard", "high", "max"] | None = None
     api_token: str | None = Field(default=None, min_length=1, max_length=4096)
 
     @field_validator("model")
@@ -261,6 +261,35 @@ class ProductPublicationsReplace(BaseModel):
     targets: list[PublicationTarget] = Field(default_factory=list)
 
 
+class SubscriptionCreate(BaseModel):
+    product_id: str = Field(min_length=1, max_length=60)
+    requested_reason: str = Field(default="", max_length=1000)
+
+
+class SubscriptionDecision(BaseModel):
+    """No free-text note: the subscription table has no decision-comment column and this
+    batch does not add one."""
+
+    decision: Literal["approve", "reject"]
+
+
+class SubscriptionOut(BaseModel):
+    id: str
+    tenant_id: str
+    product_id: str
+    status: str
+    requested_reason: str
+    decided_by: str | None
+    decided_at: datetime | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    display_name: str
+    model_name: str
+    category: str
+    currency: str
+    priced: bool
+
+
 class MarketplaceEntryOut(BaseModel):
     """The anonymous listing payload: display copy and price only."""
 
@@ -275,3 +304,46 @@ class MarketplaceEntryOut(BaseModel):
     currency: str
     price_unit: int
     priced: bool
+
+
+class QuotaPolicyUpsert(BaseModel):
+    """A ceiling is sent whole: an omitted dimension is left as it stands, a null clears it.
+
+    0 and null are different answers here, so the model keeps nulls instead of dropping them.
+    """
+
+    tenant_id: str = Field(min_length=1, max_length=36)
+    product_id: str = Field(min_length=1, max_length=36)
+    period: Literal["day", "month"]
+    max_requests: int | None = Field(default=None, ge=0)
+    max_total_tokens: int | None = Field(default=None, ge=0)
+    max_cost_minor_units: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _at_least_one_dimension(self) -> "QuotaPolicyUpsert":
+        if all(
+            value is None
+            for name, value in self.model_dump().items()
+            if name.startswith("max_")
+        ):
+            raise ValueError(
+                "no dimension was given: send at least one of max_requests, max_total_tokens, "
+                "max_cost_minor_units (null means that dimension is unlimited, so a row that "
+                "caps nothing should be deleted instead)"
+            )
+        return self
+
+
+class QuotaPolicyOut(BaseModel):
+    id: str
+    tenant_id: str
+    product_id: str
+    period: str
+    max_requests: int | None
+    max_total_tokens: int | None
+    max_cost_minor_units: int | None
+    display_name: str
+    model_name: str
+    currency: str
+    created_at: datetime | None
+    updated_at: datetime | None

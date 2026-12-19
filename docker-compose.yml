@@ -83,6 +83,7 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-text}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-true}
+      MARKETPLACE_GATE_ENABLED: ${MARKETPLACE_GATE_ENABLED:-false}
       ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}
     ports:
       - "${API_BIND_IP:-127.0.0.1}:${API_PORT:-8000}:8000"
@@ -140,6 +141,7 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-text}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-true}
+      MARKETPLACE_GATE_ENABLED: ${MARKETPLACE_GATE_ENABLED:-false}
       ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
     volumes:

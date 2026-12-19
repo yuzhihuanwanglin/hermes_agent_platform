@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     file_storage_root: str = "./storage"
     file_max_size_bytes: int = 25 * 1024 * 1024
     enforce_model_catalog: bool = True
+    # The marketplace gate (subscription + quota) refuses calls that hit a listed product. One
+    # switch for the whole gate: set it false to stand the refusals down without a rebuild.
+    marketplace_gate_enabled: bool = True
     webhook_allow_private_networks: bool = False
     routing_rules_file: str | None = None
 

@@ -16,10 +16,9 @@ function priceNote(row) {
     : `该产品未配单价（priced 为 false）：调用照常放行，但用量看板的金额列会把这笔记成「未记账」，不代表免费。`;
 }
 
-export default function Subscriptions({ reloadSeq, onMutated }) {
+export default function Subscriptions({ reloadSeq, tenants, onMutated }) {
   const [status, setStatus] = useState("pending");
   const [rows, setRows] = useState([]);
-  const [tenants, setTenants] = useState([]);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState("");
@@ -41,23 +40,9 @@ export default function Subscriptions({ reloadSeq, onMutated }) {
     }
   }
 
-  async function loadTenants() {
-    try {
-      const response = await adminApi.listTenants();
-      const data = response.ok ? await response.json() : [];
-      setTenants(Array.isArray(data) ? data : []);
-    } catch (requestError) {
-      setTenants([]);
-    }
-  }
-
   useEffect(() => {
     load();
   }, [reloadSeq, status]);
-
-  useEffect(() => {
-    loadTenants();
-  }, [reloadSeq]);
 
   function tenantName(id) {
     const hit = tenants.find((item) => item.id === id);

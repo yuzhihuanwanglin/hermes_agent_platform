@@ -32,10 +32,9 @@ function parseCeiling(raw) {
   return { state: "ok", value: num };
 }
 
-export default function Quotas({ reloadSeq, onMutated }) {
+export default function Quotas({ reloadSeq, tenants, onMutated }) {
   const [rows, setRows] = useState([]);
   const [products, setProducts] = useState([]);
-  const [tenants, setTenants] = useState([]);
   const [filterTenant, setFilterTenant] = useState("");
   const [filterProduct, setFilterProduct] = useState("");
   const [error, setError] = useState("");
@@ -63,17 +62,11 @@ export default function Quotas({ reloadSeq, onMutated }) {
 
   async function loadOptions() {
     try {
-      const [productResponse, tenantResponse] = await Promise.all([
-        adminApi.listModelProducts(),
-        adminApi.listTenants(),
-      ]);
-      const productData = productResponse.ok ? await productResponse.json() : [];
-      const tenantData = tenantResponse.ok ? await tenantResponse.json() : [];
-      setProducts(Array.isArray(productData) ? productData : []);
-      setTenants(Array.isArray(tenantData) ? tenantData : []);
+      const response = await adminApi.listModelProducts();
+      const data = response.ok ? await response.json() : [];
+      setProducts(Array.isArray(data) ? data : []);
     } catch (requestError) {
       setProducts([]);
-      setTenants([]);
     }
   }
 

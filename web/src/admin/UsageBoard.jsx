@@ -43,11 +43,10 @@ function CellList({ cell, mixed }) {
   );
 }
 
-export default function UsageBoard({ reloadSeq }) {
+export default function UsageBoard({ reloadSeq, tenants }) {
   const [period, setPeriod] = useState("day");
   const [tenantId, setTenantId] = useState("");
   const [board, setBoard] = useState(null);
-  const [tenants, setTenants] = useState([]);
   const [error, setError] = useState("");
 
   async function load() {
@@ -66,23 +65,9 @@ export default function UsageBoard({ reloadSeq }) {
     }
   }
 
-  async function loadTenants() {
-    try {
-      const response = await adminApi.listTenants();
-      const data = response.ok ? await response.json() : [];
-      setTenants(Array.isArray(data) ? data : []);
-    } catch (requestError) {
-      setTenants([]);
-    }
-  }
-
   useEffect(() => {
     load();
   }, [reloadSeq, period, tenantId]);
-
-  useEffect(() => {
-    loadTenants();
-  }, [reloadSeq]);
 
   return (
     <section style={PAGE.section}>

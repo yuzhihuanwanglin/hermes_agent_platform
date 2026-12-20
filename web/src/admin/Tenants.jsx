@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { adminApi, adminErrorText } from "../shared/api/admin.js";
 import {
   TENANT_DEPENDENT_LABELS,
@@ -10,9 +10,7 @@ import {
 } from "./labels.js";
 import { PAGE, TONE } from "../shared/ui.jsx";
 
-export default function Tenants({ reloadSeq, onMutated }) {
-  const [tenants, setTenants] = useState([]);
-  const [error, setError] = useState("");
+export default function Tenants({ tenants, tenantsError, onMutated, onReloadTenants }) {
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState(null);
@@ -20,27 +18,6 @@ export default function Tenants({ reloadSeq, onMutated }) {
   const [ack, setAck] = useState(false);
   const [blockers, setBlockers] = useState(null);
   const [createdTenant, setCreatedTenant] = useState(null);
-
-  async function load() {
-    try {
-      const response = await adminApi.listTenants();
-      if (!response.ok) {
-        setTenants([]);
-        setError(await adminErrorText(response, "读取租户列表"));
-        return;
-      }
-      const data = await response.json();
-      setTenants(Array.isArray(data) ? data : []);
-      setError("");
-    } catch (requestError) {
-      setTenants([]);
-      setError(requestError.message || "读取租户列表失败");
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, [reloadSeq]);
 
   function resetConfirm() {
     setConfirmId("");
@@ -120,7 +97,6 @@ export default function Tenants({ reloadSeq, onMutated }) {
         return;
       }
       const saved = await response.json();
-      await load();
       onMutated();
       if (creating) {
         setCreatedTenant({ id: saved.id, name: saved.name, apiKey: saved.api_key });
@@ -152,7 +128,7 @@ export default function Tenants({ reloadSeq, onMutated }) {
         return;
       }
       const saved = await response.json();
-      await load();
+      onReloadTenants();
       setMessage(
         suspending
           ? `租户「${saved.name}」已停用：该密钥再调租户接口会返回 401；管理员后台本来就不能代打租户接口（一律 403），停用可逆，点「启用」即恢复。`
@@ -197,7 +173,6 @@ export default function Tenants({ reloadSeq, onMutated }) {
       }
       resetConfirm();
       if (form?.mode === "edit" && form.tenantId === row.id) closeForm();
-      await load();
       onMutated();
       setMessage(
         `租户「${row.name}」（标识 ${row.id}）已删除：删除时该租户名下没有任何记录，此操作不可逆，列表与总览已刷新。`,
@@ -217,14 +192,14 @@ export default function Tenants({ reloadSeq, onMutated }) {
         API Key，不需要任何租户自己的密钥。新建时这把租户密钥由管理员自己填，创建成功后明文只在该页面显示一次，之后所有接口只返回它的哈希前缀，后端也不提供改密钥的入口。
       </p>
       <div style={{ ...PAGE.row, marginBottom: 12 }}>
-        <button type="button" onClick={load} disabled={saving}>
+        <button type="button" onClick={onReloadTenants} disabled={saving}>
           刷新租户列表
         </button>
         <button type="button" onClick={openCreateForm} disabled={saving}>
           新建租户
         </button>
       </div>
-      <p style={{ color: error ? TONE.danger : TONE.muted }}>
+      <p style={{ color: tenantsError ? TONE.danger : TONE.muted }}>
         租户清单：当前读到 {tenants.length} 个。
         {tenants.length === 0 &&
           " 0 表示没有从 /v1/admin/tenants 读到任何行（管理员 Key 无效、请求失败或库里确实还没有租户都会显示成 0，看下方的红色提示区分前两种）。"}
@@ -233,7 +208,7 @@ export default function Tenants({ reloadSeq, onMutated }) {
             tenants.filter((row) => row.status !== "active").length
           } 个。后端按创建时间倒序返回，但列表接口不回创建时间字段，所以这里不显示时间。`}
       </p>
-      {error && <p style={{ color: TONE.danger }}>租户列表读取错误：{error}</p>}
+      {tenantsError && <p style={{ color: TONE.danger }}>租户列表读取错误：{tenantsError}</p>}
       {message && <p role="status">{message}</p>}
       {createdTenant && (
         <article style={PAGE.cardOk}>

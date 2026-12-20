@@ -23,8 +23,13 @@ export function clearAdminKey() {
   writeAdminKey("");
 }
 
+export const ADMIN_KEY_MISSING_MESSAGE =
+  "这一节没有发送任何请求：页面里还没有管理员 API Key。空着提交只会让后端把这台机器记成失败认证，攒够上限就整档限流，所以在页面就拦下。请填入 Key 后点顶部的「查询」。";
+
 function call(path, options) {
-  return send(path, { ...options, token: readAdminKey() });
+  const token = readAdminKey();
+  if (!token) return Promise.reject(new Error(ADMIN_KEY_MISSING_MESSAGE));
+  return send(path, { ...options, token });
 }
 
 export const adminApi = {

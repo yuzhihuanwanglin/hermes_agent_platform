@@ -183,6 +183,11 @@ def env(tmp_path, monkeypatch):
     stub = StubVendor()
     monkeypatch.setattr(settings, "model_credential_encryption_key", Fernet.generate_key().decode("ascii"))
     monkeypatch.setattr(settings, "enforce_model_catalog", True)
+    # The stub below is a live loopback server, so this suite is exactly the "deliberately
+    # internal vendor" case MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS exists for. The refusal
+    # itself is exercised in tests/test_api.py, which registers vendors on a host that
+    # cannot resolve and therefore cannot reach a real vendor either.
+    monkeypatch.setattr(settings, "model_provider_allow_private_networks", True)
     app.dependency_overrides[get_db] = lambda: session
     try:
         client = TestClient(app)

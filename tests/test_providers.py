@@ -18,6 +18,7 @@ from app.database import SessionLocal
 from app.models import Agent, ModelProvider, Tenant
 from app.providers import (
     DEFAULT_PROTOCOL,
+    SPEND_UNKNOWN,
     ModelProviderError,
     ProviderCredentials,
     attempt_chain,
@@ -950,3 +951,107 @@ def test_chain_switch_never_dials_a_capability_mismatch(vendor_stub, db):
 
     assert len(refusing.requests) == 1
     assert silent.requests == []
+
+
+def test_unknown_spend_attempt_withholds_the_next_vendor(vendor_stub, db, caplog):
+    """The other half of the rule the 529 case above grades: a maybe-served call is never re-dialled.
+
+    ``test_chain_still_uses_a_fallback_that_declares_chat`` reads HTTP 529 as provably unbilled and
+    dials the fallback. Same harness, code 408 -- "I may have been working on it" -- and the fallback
+    must stay undialled, because dialling it would pay twice for one prompt.
+    """
+    stalled = vendor_stub(_json_reply({"error": {"message": "response timeout"}}, status=408))
+    waiting = vendor_stub(_json_reply({"content": [{"type": "text", "text": "must not be dialled"}], "usage": {}}))
+    _vendor(db, f"{TEST_VENDOR}stalled", protocol=MESSAGES_PROTOCOL, base_url=stalled.base_url,
+            api_key_encrypted=encrypt_credential("stall-token"), models=["claude-sonnet-x"],
+            capabilities=["chat"], fallback_providers=[f"{TEST_VENDOR}waiting"])
+    _vendor(db, f"{TEST_VENDOR}waiting", protocol=MESSAGES_PROTOCOL, base_url=waiting.base_url,
+            api_key_encrypted=encrypt_credential("wait-token"), models=["claude-sonnet-x"],
+            capabilities=["chat"])
+    chain = attempt_chain(
+        db, credentials_for_row(db, db.get(ModelProvider, f"{TEST_VENDOR}stalled")), "claude-sonnet-x"
+    )
+    assert [attempt.outcome for attempt in chain] == ["pending", "pending"]
+
+    with caplog.at_level(logging.INFO, logger="hermes.audit"), pytest.raises(ModelProviderError) as raised:
+        chat_completion_with_failover(db, chain, prompt="hello")
+
+    assert raised.value.spend == SPEND_UNKNOWN
+    assert "ended with an unknown outcome" in str(raised.value)
+    assert [attempt.outcome for attempt in chain] == ["unknown", "pending"]
+    assert len(stalled.requests) == 1
+    assert waiting.requests == []
+    stopped = [r for r in caplog.records if getattr(r, "audit_event", "") == "model_provider_failover_stopped"]
+    assert [r.withheld for r in stopped] == [f"{TEST_VENDOR}waiting"]
+
+
+def _drain_chain(db, chain):
+    """Stream a failover chain to the end, keeping both the chunks and the refusal it stops on."""
+
+    async def consume():
+        chunks = []
+        try:
+            async for chunk in chat_completion_stream_with_failover(db, chain, prompt="hello"):
+                chunks.append(chunk)
+        except ModelProviderError as exc:
+            return chunks, exc
+        return chunks, None
+
+    return asyncio.run(consume())
+
+
+def test_stream_chain_also_withholds_the_next_vendor_on_an_unknown_spend(vendor_stub, db, caplog):
+    """K1 on the streamed leg, plus the second reason a stream may not switch.
+
+    A 408 before any chunk mirrors the non-stream case above. A stream that emits text and then
+    truncates is the other reason: the caller already holds a partial answer, so a second vendor
+    would interleave two replies in one response even if the spend were known.
+    """
+    stalled = vendor_stub(_json_reply({"error": {"message": "response timeout"}}, status=408))
+    waiting = vendor_stub(_json_reply({"content": [{"type": "text", "text": "must not be dialled"}], "usage": {}}))
+    _vendor(db, f"{TEST_VENDOR}sstall", protocol=MESSAGES_PROTOCOL, base_url=stalled.base_url,
+            api_key_encrypted=encrypt_credential("sstall-token"), models=["claude-sonnet-x"],
+            capabilities=["chat"], fallback_providers=[f"{TEST_VENDOR}swait"])
+    _vendor(db, f"{TEST_VENDOR}swait", protocol=MESSAGES_PROTOCOL, base_url=waiting.base_url,
+            api_key_encrypted=encrypt_credential("swait-token"), models=["claude-sonnet-x"],
+            capabilities=["chat"])
+    chain = attempt_chain(
+        db, credentials_for_row(db, db.get(ModelProvider, f"{TEST_VENDOR}sstall")), "claude-sonnet-x"
+    )
+
+    with caplog.at_level(logging.INFO, logger="hermes.audit"):
+        chunks, raised = _drain_chain(db, chain)
+
+    assert chunks == []
+    assert isinstance(raised, ModelProviderError)
+    assert raised.spend == SPEND_UNKNOWN
+    assert "no further provider was dialled" in str(raised)
+    assert [attempt.outcome for attempt in chain] == ["unknown", "pending"]
+    assert len(stalled.requests) == 1
+    assert waiting.requests == []
+    stopped = [r for r in caplog.records if getattr(r, "audit_event", "") == "model_provider_failover_stopped"]
+    assert [r.withheld for r in stopped] == [f"{TEST_VENDOR}swait"]
+
+    cut = vendor_stub(_sse_reply([
+        ("message_start", {"type": "message_start"}),
+        ("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": "half"}}),
+    ]))
+    interleaved = vendor_stub(_json_reply({"content": [{"type": "text", "text": "must not be interleaved"}], "usage": {}}))
+    _vendor(db, f"{TEST_VENDOR}scut", protocol=MESSAGES_PROTOCOL, base_url=cut.base_url,
+            api_key_encrypted=encrypt_credential("scut-token"), models=["claude-sonnet-x"],
+            capabilities=["chat"], fallback_providers=[f"{TEST_VENDOR}sinter"])
+    _vendor(db, f"{TEST_VENDOR}sinter", protocol=MESSAGES_PROTOCOL, base_url=interleaved.base_url,
+            api_key_encrypted=encrypt_credential("sinter-token"), models=["claude-sonnet-x"],
+            capabilities=["chat"])
+    cut_chain = attempt_chain(
+        db, credentials_for_row(db, db.get(ModelProvider, f"{TEST_VENDOR}scut")), "claude-sonnet-x"
+    )
+    cut_chunks, cut_raised = _drain_chain(db, cut_chain)
+
+    assert cut_chunks == ["half"], "the partial answer had already reached the caller"
+    assert isinstance(cut_raised, ModelProviderError)
+    assert "output was already streamed" in str(cut_raised)
+    assert len(cut.requests) == 1
+    assert interleaved.requests == []
+    # The emitted case stops for the streaming reason, not the spend reason: no second stop event.
+    assert len([r for r in caplog.records if getattr(r, "audit_event", "") == "model_provider_failover_stopped"]) == 1

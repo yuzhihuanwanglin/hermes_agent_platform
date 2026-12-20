@@ -40,7 +40,7 @@ def _vendor(provider_id: str, models: list[str] | None = None) -> str:
         json={
             "id": provider_id,
             "name": f"{provider_id} 内部名",
-            "base_url": "http://127.0.0.1:8099/v1",
+            "base_url": "http://vendor.invalid:8099/v1",
             "models": models if models is not None else [PROBE_MODEL],
             "enabled": True,
         },

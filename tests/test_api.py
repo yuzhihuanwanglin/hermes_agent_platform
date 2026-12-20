@@ -1322,7 +1322,7 @@ def _register_vendor(provider_id, **payload):
     body = {
         "id": provider_id,
         "name": provider_id,
-        "base_url": f"http://127.0.0.1:9/{provider_id}/v1",
+        "base_url": f"http://vendor.invalid:9/{provider_id}/v1",
         "models": ["m1"],
         "api_token": f"{provider_id}-token",
     }
@@ -1350,7 +1350,7 @@ def _vendor_answer(model, text):
     return httpx.Response(
         200,
         json={"model": model, "choices": [{"message": {"content": text}}], "usage": {"total_tokens": 2}},
-        request=httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions"),
+        request=httpx.Request("POST", "http://vendor.invalid:9/v1/chat/completions"),
     )
 
 
@@ -1369,7 +1369,7 @@ def test_vendor_registry_crud_round_trip(monkeypatch):
     assert created.json() == {
         "id": provider_id,
         "name": provider_id,
-        "base_url": f"http://127.0.0.1:9/{provider_id}/v1",
+        "base_url": f"http://vendor.invalid:9/{provider_id}/v1",
         "protocol": "openai-chat-completions",
         "api_token_configured": True,
         "models": ["m1", "m2"],
@@ -1415,7 +1415,7 @@ def test_vendor_registry_writes_require_the_admin_key():
     refused = client.post(
         "/v1/admin/model-providers",
         headers={"Authorization": "Bearer not-the-admin-key"},
-        json={"id": f"{REG}_anon", "base_url": "http://127.0.0.1:9/v1"},
+        json={"id": f"{REG}_anon", "base_url": "http://vendor.invalid:9/v1"},
     )
     assert refused.status_code == 401
     assert client.get(f"/v1/admin/model-providers/{REG}_anon", headers=ADMIN_HEADER).status_code == 404
@@ -1433,7 +1433,7 @@ def test_vendor_registry_rejects_ids_protocols_endpoints_and_fallbacks():
     protocol = client.post(
         "/v1/admin/model-providers",
         headers=ADMIN_HEADER,
-        json={"id": f"{REG}_proto", "base_url": "http://127.0.0.1:9/v1", "protocol": "gemini-generate-content"},
+        json={"id": f"{REG}_proto", "base_url": "http://vendor.invalid:9/v1", "protocol": "gemini-generate-content"},
     )
     assert protocol.status_code == 422
     assert "no registered adapter" in protocol.json()["detail"]
@@ -1463,7 +1463,7 @@ def test_vendor_registry_rejects_ids_protocols_endpoints_and_fallbacks():
     self_fallback = client.post(
         "/v1/admin/model-providers",
         headers=ADMIN_HEADER,
-        json={"id": f"{REG}_self", "base_url": "http://127.0.0.1:9/v1", "fallback_providers": [f"{REG}_self"]},
+        json={"id": f"{REG}_self", "base_url": "http://vendor.invalid:9/v1", "fallback_providers": [f"{REG}_self"]},
     )
     assert self_fallback.status_code == 422
     assert "must not contain the provider itself" in self_fallback.json()["detail"]
@@ -1471,7 +1471,7 @@ def test_vendor_registry_rejects_ids_protocols_endpoints_and_fallbacks():
     ghost_fallback = client.post(
         "/v1/admin/model-providers",
         headers=ADMIN_HEADER,
-        json={"id": f"{REG}_ghostfb", "base_url": "http://127.0.0.1:9/v1", "fallback_providers": [f"{REG}_nobody"]},
+        json={"id": f"{REG}_ghostfb", "base_url": "http://vendor.invalid:9/v1", "fallback_providers": [f"{REG}_nobody"]},
     )
     assert ghost_fallback.status_code == 422
     assert "is not a row in model_providers" in ghost_fallback.json()["detail"]
@@ -1479,7 +1479,7 @@ def test_vendor_registry_rejects_ids_protocols_endpoints_and_fallbacks():
     bad_regex = client.post(
         "/v1/admin/model-providers",
         headers=ADMIN_HEADER,
-        json={"id": f"{REG}_regex", "base_url": "http://127.0.0.1:9/v1", "reasoning_model_pattern": "(unclosed"},
+        json={"id": f"{REG}_regex", "base_url": "http://vendor.invalid:9/v1", "reasoning_model_pattern": "(unclosed"},
     )
     assert bad_regex.status_code == 422
     assert "not a valid regex" in bad_regex.json()["detail"]
@@ -1512,7 +1512,7 @@ def test_protocol_catalog_follows_the_adapter_registry(monkeypatch):
     refused = client.post(
         "/v1/admin/model-providers",
         headers=ADMIN_HEADER,
-        json={"id": f"{REG}_nolisting", "base_url": "http://127.0.0.1:9/v1", "protocol": "aptest-unlisted"},
+        json={"id": f"{REG}_nolisting", "base_url": "http://vendor.invalid:9/v1", "protocol": "aptest-unlisted"},
     )
     assert refused.status_code == 422
     assert "aptest-unlisted" in refused.json()["detail"]
@@ -1589,7 +1589,7 @@ def test_sync_task_reports_the_answering_vendor_after_a_failover(monkeypatch):
     def fake_post(url, **kwargs):
         if primary in url:
             return httpx.Response(
-                500, text="vendor is down", request=httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions")
+                500, text="vendor is down", request=httpx.Request("POST", "http://vendor.invalid:9/v1/chat/completions")
             )
         return _vendor_answer("m1", "answered by the backup")
 
@@ -1621,8 +1621,8 @@ def test_sync_task_reports_the_answering_vendor_after_a_failover(monkeypatch):
         {"provider": backup, "model": "m1", "outcome": "succeeded"},
     ]
     assert [call.args[0] for call in post.call_args_list] == [
-        f"http://127.0.0.1:9/{primary}/v1/chat/completions",
-        f"http://127.0.0.1:9/{backup}/v1/chat/completions",
+        f"http://vendor.invalid:9/{primary}/v1/chat/completions",
+        f"http://vendor.invalid:9/{backup}/v1/chat/completions",
     ]
     assert f"{primary}-token" not in task.text
     db = SessionLocal()
@@ -1672,7 +1672,7 @@ def test_model_route_overrides_the_agents_vendor_for_one_task(monkeypatch):
     assert body["result"]["output"] == "routed answer"
     assert body["result"]["provider"] == selected
     # The routing rule's vendor is dialled with its own token, never the Agent's.
-    assert post.call_args.args[0] == f"http://127.0.0.1:9/{selected}/v1/chat/completions"
+    assert post.call_args.args[0] == f"http://vendor.invalid:9/{selected}/v1/chat/completions"
     assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {selected}-token"
     db = SessionLocal()
     try:
@@ -1717,3 +1717,67 @@ def test_task_without_any_vendor_token_is_refused_and_names_both_columns(monkeyp
     assert body["config_snapshot"]["model_api_key_configured"] is False
     assert post.call_count == 0
     client.delete(f"/v1/admin/model-providers/{keyless}", headers=ADMIN_HEADER)
+
+
+def test_registering_a_vendor_inside_the_network_is_refused(monkeypatch):
+    """The K4 screen's refusal direction: an endpoint that points back inside is not registrable.
+
+    Every other case in this section registers on a host that cannot resolve, which passes the
+    screen; none of them proved the screen says no. This one says no, then opens the documented
+    escape hatch on the same payload so the refusal is attributable to the rule and not to the URL.
+    """
+    from app.config import settings
+
+    _use_encryption(monkeypatch)
+    private = f"{REG}_loopback"
+    refused = _register_vendor(private, base_url="http://127.0.0.1:9/v1")
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert "resolves inside this network" in detail
+    assert "MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS" in detail
+    # Refused means not written: the row must not exist under either read shape.
+    assert client.get(f"/v1/admin/model-providers/{private}", headers=ADMIN_HEADER).status_code == 404
+    assert private not in [row["id"] for row in client.get(
+        "/v1/admin/model-providers", headers=ADMIN_HEADER).json()]
+
+    monkeypatch.setattr(settings, "model_provider_allow_private_networks", True)
+    allowed = _register_vendor(private, base_url="http://127.0.0.1:9/v1")
+    assert allowed.status_code == 201, allowed.text
+    assert allowed.json()["base_url"] == "http://127.0.0.1:9/v1"
+    client.delete(f"/v1/admin/model-providers/{private}", headers=ADMIN_HEADER)
+
+
+def test_the_private_network_screen_refuses_every_internal_spelling_it_can_read(monkeypatch):
+    """K4's second refusal direction: the screen reads the string, and refuses each internal form.
+
+    ``url_is_publicly_routable`` deliberately never runs a resolver, so a domain that happens to
+    answer with an internal address is not this rule's to catch -- that shape belongs to the
+    dial-time pinning registered as N-7. What registration *can* decide from the text alone is an
+    address literal in a denied range or a reserved ``localhost`` name, so those are enumerated
+    here rather than one loopback literal standing in for all of them. Each refusal must also
+    leave no row behind, and the two public shapes prove the screen is not refusing everything.
+    """
+    _use_encryption(monkeypatch)
+
+    refused_shapes = {
+        "loopback-name": "http://localhost:9/v1",
+        "subdomain-of-localhost": "http://vendor.localhost/v1",
+        "ipv6-loopback-literal": "http://[::1]:9/v1",
+        "private-range-literal": "http://10.0.0.5:9/v1",
+        "metadata-literal": "http://169.254.169.254/latest/meta-data",
+    }
+    for label, base_url in refused_shapes.items():
+        provider_id = f"{REG}_k4_{label}"
+        response = _register_vendor(provider_id, base_url=base_url)
+        assert response.status_code == 422, f"{label}: {response.text}"
+        assert "MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS" in response.json()["detail"], label
+        assert client.get(f"/v1/admin/model-providers/{provider_id}", headers=ADMIN_HEADER).status_code == 404
+
+    for label, base_url in {
+        "public-name": f"http://{REG}.vendor.example.invalid:9/v1",
+        "public-literal": "http://93.184.216.34:9/v1",
+    }.items():
+        provider_id = f"{REG}_k4_{label}"
+        allowed = _register_vendor(provider_id, base_url=base_url)
+        assert allowed.status_code == 201, f"{label}: {allowed.text}"
+        client.delete(f"/v1/admin/model-providers/{provider_id}", headers=ADMIN_HEADER)

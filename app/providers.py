@@ -571,12 +571,6 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
     }
 
 
-def _anthropic_refusal(credentials: ProviderCredentials, status: int, body: str) -> ModelProviderError:
-    return ModelProviderError(
-        f"Model provider '{credentials.provider_id}' returned HTTP {status}: {body[:500]}"
-    )
-
-
 def _anthropic_chat(
     model: str,
     prompt: str,
@@ -602,15 +596,9 @@ def _anthropic_chat(
         )
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        raise _anthropic_refusal(credentials, exc.response.status_code, exc.response.text) from exc
-    except httpx.TimeoutException as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request timed out"
-        ) from exc
+        raise _provider_refusal(credentials, exc.response.status_code, exc.response.text) from exc
     except httpx.RequestError as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request failed: {exc}"
-        ) from exc
+        raise _transport_failure(credentials, exc) from exc
 
     data = response.json()
     content = _anthropic_text(data.get("content"))
@@ -653,7 +641,7 @@ async def _anthropic_stream(
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")
-                    raise _anthropic_refusal(credentials, response.status_code, body)
+                    raise _provider_refusal(credentials, response.status_code, body)
                 event = ""
                 async for line in response.aiter_lines():
                     line = line.strip()
@@ -700,14 +688,8 @@ async def _anthropic_stream(
                         f"'{credentials.protocol}' closed before the message_stop event; "
                         "the response was truncated"
                     )
-    except httpx.TimeoutException as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request timed out"
-        ) from exc
     except httpx.RequestError as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request failed: {exc}"
-        ) from exc
+        raise _transport_failure(credentials, exc) from exc
 
 
 def _anthropic_embedding(

@@ -2812,3 +2812,80 @@ auto 命中高复杂度但不支持推理时退 standard 并记原因、规则�
 11. **回滚依据**＝两份长期档本轮写入前的 0444 副本落在仓外 `~/backups/`（文件名带 `before-k-batch` 与时间戳）；产品代码与部署件在工作树，未提交，回滚由业主按文件处置；新建件共 4 份（`app/redact.py`、`scripts/rotate_credential_key.py`、`migrations/versions/20261220_019_credential_key_version.py`、以及本节的台账位），删除即回到改前态。四份探针与三份 SQLite 库文件已按常例随本轮清理。
 
 12. **落档后盘面更正（12-20 15:0x，只增不改）**＝本节写入前一分钟，业主已把本批九项连同前几轮改动合并提交进版本库（同轮只读 `git status`／`git log` 实读＝除两份长期档外工作树无待提交改动，`app/redact.py`、`app/throttle.py`、`scripts/rotate_credential_key.py`、迁移 `20261220_019` 均已在索引中）。因此本节标题与第 11 档的「改动全在工作树、未提交」自本条起按「已由业主提交」读取，方案件 §11 v46 行同此不回改；本侧版本库写入仍为 0 次，提交动作由业主执行，提交号不入本台账。现役装载状态不因该提交改变＝现役容器仍是改前镜像代，K1～K9 对现役未生效，迁移 019 对生产库仍未执行，第 9 档的未执行清单照旧成立。
+
+### 21.47 组一测试同步轮（业主 12-20 15:0x 原样回贴 §21.46 那句「改夹具 → 跑 pytest → 跑门禁 → 报读数 → 回写台账」并加「执行」＝该项点名授权）
+
+1. **点名内容与实际动作**＝改夹具、跑一次全量 pytest、跑一次门禁对账、报原始读数、回写本台账；额外做了两项：一次性 `/tmp` 探针（为 §21.46 之外新改动取差分）与 `ruff check` 的基线对撞。**版本库写入 0 次**（含推送）——上一次的提交是业主单独点名的一次特例，本轮未获点名，改动全在工作树。
+
+2. **改前基线（同轮实测，不是推断）**＝`pytest tests -q`＝**72 红／218 过／9 跳**，按文件＝`tests/test_marketplace_quotas.py` 34、`tests/test_marketplace_catalog.py` 10、`tests/test_marketplace_subscriptions.py` 9、`tests/test_phase_b_e2e.py` 8、`tests/test_api.py` 8、`tests/test_catalog_derive.py` 2、`tests/test_providers.py` 1。失败签名分组＝69 条同一句「Provider base_url '127.0.0.1' resolves inside this network」（§21.46 第 7 档登记的「14 处静态推断」低估了覆盖面，根因＝`_vendor()` 是各文件共享夹具，一处命中打红整档）、2 条 `KeyError: 'enforced'`／`'data'`（K7 无钥 `/v1/models` 改出 401 后取不到 body 键）、1 条「HTTP 529 …ended with an unknown outcome」（见第 4 档）。
+
+3. **同步动作（每行改动数＝`git diff --numstat` 机读值）**
+   - `tests/test_api.py` 13 增／13 删＝13 处 `http://127.0.0.1:9` 一律改 `http://vendor.invalid:9`（`.invalid` 是 RFC 6761 保留域，永不解析，故既过 K4 的屏幕又保证万一没被替身接住也只能得到 DNS 失败）；注册体与断言里的拨号串同批替换，两侧仍逐字等值。
+   - 三份市场档各 1 增／1 删＝`http://127.0.0.1:8099/v1` 改 `http://vendor.invalid:8099/v1`。这三份的厂商调用全部走替身（`app.providers.chat_completion`／`chat_completion_stream`），端点只是元数据，不会真拨。
+   - `tests/test_phase_b_e2e.py` 5 增／0 删＝在 `env` 夹具内 `monkeypatch.setattr(settings, "model_provider_allow_private_networks", True)` 加四行说明。该档真起一台本机回环桩厂商并拨它，属该开关的既定用途（换域名会把「端点打不通」那一格一起改坏，那格需要的正是连不上的回环端口）。
+   - `tests/test_catalog_derive.py` 2 增／2 删＝两处 `/v1/models` 补 `headers=TENANT`（夹具本就用 `TENANT_KEY` 建了租户，`TENANT` 常量在册）。
+   - `tests/test_marketplace_quotas.py` 7 增／5 删＝三处替身异常补 `spend=SPEND_NONE` 加一行 import。理由＝K1 之后只有「可证明未计费」的主厂商失败才允许降级，而这三格讲的是「主厂商没拨通」，正属该档；断言与被测语义均未改。
+
+4. **本轮新发现并已修的两处产品缺口（属 K1／K3 自身接线，不扩射程）**
+   - Messages（Anthropic 报文协议）适配器的失败出口此前没走共用助手＝`app/providers.py` 删 `_anthropic_refusal`，两处厂商回包改 `_provider_refusal`、两处传输异常改 `_transport_failure`（`httpx.TimeoutException` 是 `RequestError` 子类，重复分支一并合掉）。该协议此前把厂商正文 `body[:500]` 原文塞进错误消息＝K3 的一个漏口；且花费标记恒取默认的「未知」，导致 529／连接被拒这类可证明未计费的失败也不再降级到备厂商。改动数＝4 增／22 删。
+   - 脱敏规则此前漏掉带连字符的厂商密钥形状＝`app/redact.py:26-31` 增一枚多段式模式。`sk-ant-`／`sk-proj-` 的第二段只有三四个字符，旧规则 `(?:sk|key|ghp|github_pat|AIza)[-_][A-Za-z0-9]{6,}` 在其上直接走空。改动数＝5 增／1 删。
+
+5. **尺子有效性（差分，全部同轮实测）**＝① K1 的 Messages 腿：同一条用例 `tests/test_providers.py::test_chain_still_uses_a_fallback_that_declares_chat`（主厂商 HTTP 529 后应由备厂商应答）在本轮改动前红、改动后绿，是同一棵树的真实状态差，不是另建副本；② 脱敏新规则：只拿旧规则检索 `sk-ant-` 加 28 字符＝0 命中（证该尺非恒真），新规则命中；同时五段普通散文（含「the payload must be a key-value pair」「the sk hypothesis is unrelated」「run 1a2b3c failed」与一条不含长 token 的 URL）逐字放行，证未放宽成恒掩；③ 一次性探针 24 项／0 红＝三枚密钥形状被掩、`vendor_body` 仍留 `bad_key`、Messages 两腿在 529／读超时／连接被拒／空正文／截断流／流内错误帧六种情形下的花费标记逐一命中。
+
+6. **改后读数**＝全量 pytest **290 过／9 跳／0 红／31.61 秒**（节点数与改前同为 299，本轮 0 新建用例）；门禁对账 `scripts/check_catalog_gate.py` **PASS：all 12 switch(es) reconcile across 7 homes／退出码 0**；改动面（`git diff --numstat` 机读）＝8 份件共 38 增／45 删。
+
+7. **lint 口径（同规则集对撞）**＝把 HEAD 版同七份件复制到 `$HOME/kchk`（带仓根 `pyproject.toml`）跑 `ruff check`＝**基线 19 条**，改后＝**11 条**；按「文件＋规则码＋消息」求差集＝**本轮 0 新增**（减少 8 条系被改到的函数内导入块顺带归位，非本轮有意整改）。一次作废入账＝首轮把 HEAD 副本放在 `/tmp` 下跑 ruff 得到「All checks passed」，实为 snap 版 ruff 受沙箱限制读不到 `/tmp`（报 `E902 No such file or directory`），该读数作废并换目录重跑；`--config pyproject.toml` 那次同样作废（仓根 `pyproject.toml` 内无 ruff 段，规则集由 ruff 默认给出）。
+
+8. **本轮新登记的测试面缺口（只登记不实施，需另次点名）**＝**K1 的花费契约在 `tests/` 内 0 引用**（全仓测试无一处出现 `SPEND_NONE`／`SPEND_UNKNOWN`／`spend=`），即「未知即停」这条绝不双扣的闸在仓内没有用例；K4 的拒绝方向（私网字面量应 422）与 K7 的拒绝方向（无钥 `/v1/models` 应 401）同样 0 用例——本轮只把既有夹具挪出拒绝范围，未新增任何反向断言。补这三类用例属测试代码新建。
+
+9. **未执行（NOT EXECUTED，不得当已通过引用）**＝迁移 `20261220_019` 对生产库 0 次、现役容器重建／重启 0 次（现役仍是改前镜像代，§21.46 与本节的产品改动对现役均未生效）、`scripts/rotate_credential_key.py` 0 次、真实厂商请求 0 次、版本库写入 0 次、PostgreSQL 档本机 0 跑（9 跳即该腿缺引擎）、前端 0 改动。
+
+10. **遗留事项四类归档**＝暂不实施：第 8 档三类反向用例、N-7 拨号期钉 IP、N-8 双键分桶、K8 启动期硬断言。独立问题：`AgentCreate` 无厂商字段而上送被静默忽略。后续阶段事项：现役装载（九项代码＋凭证两列＋本轮 Messages 腿与脱敏修正，一起进下一次计划内重建）、轮换工具干跑与 `--apply`。尚未验证：其他厂商的密钥形状未穷举（本轮只测三枚）、PostgreSQL 腿只在 CI 侧。
+
+11. **清理**＝一次性探针 `/tmp/n47_anthropic_probe.py`、其 SQLite `/tmp/n47_probe.db`、输出 `/tmp/n47_out.txt`、lint 基线目录 `$HOME/kchk` 已随本轮物理清除（复测残留 0）。
+12. **复测补记（同轮第二次全量跑，只增不改）**＝第 6 档的 31.61 秒为该次实跑值；本轮收口前又跑一次全量，读数＝**290 过／9 跳／0 红／31.91 秒**（计数与第 6 档逐格相同，仅墙钟时间不同）。改动面在回写两份长档后由 `git diff --numstat` 机读为 **10 份件共 70 增／45 删**（＝第 6 档那 8 份代码与测试件 38 增／45 删，加本台账 31 行与方案件 1 行的写入本体）。
+
+### 21.48 三类反向用例补仓轮（业主 12-20 16:1x 原样回贴 §21.47 的待裁那句并加「执行」＝点名补 §21.47 第 8 档登记的三类用例）
+
+1. **点名内容**＝新建三枚反向用例（K1 未知花费即停不降级、K4 私网端点注册应 422、K7 无钥 `/v1/models` 应 401）＝测试代码新建。**产品代码 0 行改动**，本轮只写测试；**版本库写入 0 次**（含推送）。
+
+2. **三枚新节点的落点与判据**
+   - `tests/test_providers.py::test_unknown_spend_attempt_withholds_the_next_vendor`（33 行新增，文件末尾）＝主厂商回 HTTP 408（`_spend_for_status` 把 408／425 划入「可能已服务」），备厂商是真起的本机回环桩。断言＝抛出件的 `spend == SPEND_UNKNOWN`、文案含「ended with an unknown outcome」、链内结果 `["unknown", "pending"]`、主厂商被拨 1 次而备厂商 `requests == []`、审计事件 `model_provider_failover_stopped` 的 `withheld` 字段等于备厂商 id。与既存的 529 用例（该降级并确实降级）在同一套夹具里构成两档读数＝尺子两侧都有数。
+   - `tests/test_api.py::test_registering_a_vendor_inside_the_network_is_refused`（28 行新增）＝`POST /v1/admin/model-providers` 带 `http://127.0.0.1:9/v1` 应 422，且明细同时点名 `resolves inside this network` 与开关名 `MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS`；再断该行两种读法都不在册（按 id 单读 404、清单无该 id＝拒绝确实未落库）；最后在同一负载上打开开关得 201＝证明拒绝归因于该规则而非该 URL。
+   - `tests/test_catalog_derive.py::test_models_endpoint_refuses_a_caller_without_a_tenant_key`（26 行新增）＝无头 401「Bearer API key required」、未知 Key 401「Invalid API key」（两条不同分支分开点名，不合并成「未授权」）、管理员 Key 403「cannot act as a tenant key」（该路由的第二条拒绝分支）、带租户 Key 200 且 `data` 非空＝正面控制，证路由本身仍在服务而非恒拒。
+
+3. **反证（每枚新节点各一次「把规则拿掉」的变异，三枚全部转红＝尺子非恒真）**＝① 把 `app/providers._spend_for_status` 替成恒返回 `SPEND_NONE` → K1 节点红（审计记成 `model_provider_failover`、备厂商被拨）；② 把 `settings.model_provider_allow_private_networks` 置 `True` → K4 节点红（首段 422 变 201）；③ 以 `dependency_overrides` 摘掉 `/v1/models` 的 `get_tenant` → K7 节点红（无头得 200）。三次变异都走一次性 pytest 插件件（`/tmp/n48_mut_k1.py`／`_k4.py`／`_k7.py`），仓内产品件 0 改动；插件与其 `__pycache__` 已随本轮物理清除（复测 `/tmp` 内 `n48*` 残留 0）。两次作废入账＝首轮把 K1 节点名少写一个后缀，pytest 报「no match in any of」，该轮未产出读数；首轮对 K4／K7 用 `-x` 加整文件选择，跑成了整文件（K4 那次顺带得到「开关全开时其余 36 条仍过」的旁证，K7 那次在无关用例处早停），已改回逐节点选择重跑取到上面三条读数。
+
+4. **读数**＝全量 pytest **293 过／9 跳／0 红／33.44 秒**（节点 302＝改前 299＋本轮新建 3；三枚节点单跑亦 3 过／0 红）；门禁对账 `scripts/check_catalog_gate.py` **PASS：all 12 switch(es) reconcile across 7 homes／退出码 0**（本轮 0 新键，门禁读数与 §21.47 同）；改动面（`git diff --numstat` 相对 §21.47 回写后）＝3 份测试件共 **87 增／0 删**（`tests/test_providers.py` 33、`tests/test_api.py` 28、`tests/test_catalog_derive.py` 26）。
+
+5. **lint 口径（同规则集对撞）**＝以 HEAD 版同三份件为基线跑 `ruff check`＝**基线 9 条**，改后＝**9 条**，按「文件＋规则码＋消息」差集＝**本轮 0 新增**。当场修掉本轮自己引入的两处＝`SIM117`（嵌套 `with` 改单条多上下文）、`I001`（`SPEND_UNKNOWN` 按 ruff 的大小写序应紧跟 `DEFAULT_PROTOCOL`，初版误放在 `ProviderCredentials` 之后）；两处都在改后回到 9 条时确认已消除。
+
+6. **§21.47 第 8 档三条缺口的现状（现值同轮实测）**＝K1 花费契约：`SPEND_UNKNOWN` 在 `tests/` 内由 0 → 1 处引用，「未知即停」这一侧现有用例；**仍未覆盖**＝流式链的同一分支（`chat_completion_stream_with_failover` 的 unknown 停链）与 `worker` 侧「未知花费不重试」那道闸。K4：拒绝方向已覆盖；**另一形状未覆盖**＝域名解析到内网地址（本轮用的是回环字面量）。K7：拒绝方向已覆盖；`X-Hermes-Reason: credential_rejections_exceeded` 的 429 表头仍 0 用例（现值＝全仓测试对 `X-Hermes-Reason` 0 引用）。
+
+7. **未执行（NOT EXECUTED，不得当已通过引用）**＝现役容器重建／重启 0 次（§21.46 与 §21.47 的产品改动对现役仍未生效）、迁移 `20261220_019` 对生产库 0 次、`scripts/rotate_credential_key.py` 0 次、真实厂商请求 0 次、版本库写入与推送各 0 次（工作树现 11 份改动件）、PostgreSQL 档本机 0 跑（9 跳即该腿缺引擎）、前端 0 改动。
+
+8. **遗留事项四类归档**＝暂不实施：流式链 unknown 分支用例、`worker` 不重试用例、429 机器可读表头用例、域名解析到内网形状的 K4 变体用例、N-7 拨号期钉 IP、N-8 双键分桶、K8 启动期硬断言。独立问题：`AgentCreate` 无厂商字段而上送被静默忽略。后续阶段事项：现役装载（九项代码＋凭证两列＋Messages 腿＋脱敏修正，一起进下一次计划内重建）、轮换工具干跑与 `--apply`。尚未验证：PostgreSQL 腿只在 CI 侧；本轮三枚用例只在 SQLite 档跑过。
+
+### 21.49 四枚缺口用例补完轮（业主 12-20 16:4x 回贴 §21.48 的下一步那句、经选项确认「按序全做」并加「执行」＝点名补第 6 档剩余四项，随后提交，随后一次合并重建）
+
+1. **点名内容与实际动作**＝按序三档：① 补 §21.48 第 6 档登记的剩余四项测试缺口（流式链 unknown 分支、`worker` 未知花费不重试、域名解析到内网的 K4 变体、429 的 `X-Hermes-Reason` 表头）；② 把工作树改动提交一次；③ 执行一次合并重建，把全部改动装进现役并让迁移 `20261220_019` 对生产库跑一次。本节只记第 ① 档，第 ②③ 档各另节登记。产品代码本轮 0 行改动，推送未获点名＝0 次。
+
+2. **四枚新节点（每枚都有把规则拿掉的变异反证）**＝
+   * `tests/test_providers.py::test_stream_chain_also_withholds_the_next_vendor_on_an_unknown_spend`——流式链的两个形状分开钉：主厂商在首字之前因 408 失败（尚未吐出任何正文）时链必须停在第二厂商之前，备厂商回环桩 0 请求、吐出的分片为空、链结果 `[unknown, pending]`、审计 `model_provider_failover_stopped` 点名被扣住的厂商；主厂商已吐出一段正文后断流时，错误消息必须说「output was already streamed」且第三家不得被拨，同一条用例里 `stopped` 审计计数只允许 1 条，证明两处走的是不同分支而非同一条兜底。
+   * `tests/test_usage_events.py::test_an_unknown_spend_attempt_settles_the_row_instead_of_re_dialling`——异步任务两腿对照：未知花费腿＝拨号 1 次、重试未被调用、任务行落 `failed` 且有完成时刻、审计 `task_retry_suppressed_unknown_spend` 出现 1 次；可证明未计费腿＝同样拨号 1 次但重试被调用 1 次、任务行仍 `running`（留给排定的重试）、该抑制审计计数不增。两腿同一夹具、只差错误携带的花费档。
+   * `tests/test_api.py::test_the_private_network_screen_refuses_every_internal_spelling_it_can_read`——注册期能从字面判出的五种内部拼写（`localhost` 名、`*.localhost` 子域、`[::1]` 字面量、`10.0.0.5` 私网段、`169.254.169.254` 元数据地址）逐条得 422、明细点名开关名、按 id 与按列表两种读法都不在册＝未落库；两条公网形状（不解析的域名与公网地址字面量）得 201 作正面控制。
+   * `tests/test_auth_throttle.py::test_the_block_names_its_reason_and_budget_in_headers_on_the_tenant_side`——租户面两次 401（这两次一条限流表头都不带）后第三次得 429，逐项断 `X-Hermes-Reason: credential_rejections_exceeded`、`X-RateLimit-Limit=2`、`X-RateLimit-Remaining=0`、`0 < X-RateLimit-Reset <= 60`、`Retry-After` 与 `X-RateLimit-Reset` 同值、审计 `auth_throttled` 恰 1 条且 `surface` 为 `tenant`；被封锁地址再上管理员 Key 仍是 429（该形状在闸前本该是 403），证明拒绝发生在比对之前；同窗口的干净地址不受牵连。
+
+3. **两处口径更正（实测推翻了 §21.48 登记的原设想）**＝
+   * 「域名解析到内网的 K4 变体」按注册期断言不成立：`url_is_publicly_routable`（`app/webhooks.py:119`）按设计不跑解析器，能判的只有地址字面量与 `localhost` 名；「域名改指内网地址」属拨号期规则 `resolve_webhook_target`＝已登记的 N-7。本轮因此改成枚举注册期可见的形状，未伪造一条解析器用例。
+   * 任务重试那双腿最初期待 Celery 抛 `Retry`，实测不抛：Celery 5.7.0 的 `Task.retry` 在 `request.called_directly` 为真时只重抛原异常，既不排重试也不重入任务体（插桩读数＝任务体进入 1 次、拨号 1 次、逃逸异常类型 `ModelProviderError`、行状态 `running`）。直接调用任务的写法在这一点上与真 worker 不等价，所以断言改落在「`self.retry` 有没有被调用」这个分支事实上，不落在消息投递语义上；两次作废的插桩件（含一处误引不存在的 `app.models.TaskAttempt`）已同轮删除。
+
+4. **读数**＝全量 pytest **297 过／9 跳／0 红／退出码 0／33.28 秒**（节点 306＝§21.48 的 302＋本轮新建 4）；门禁对账 `scripts/check_catalog_gate.py` **PASS：all 12 switch(es) reconcile across 7 homes／退出码 0**（本轮 0 新键，读数与 §21.48 同）；`ruff check` 以 HEAD 副本与工作树逐文件对撞（同一份配置经标准输入喂入，避免上一轮的 `/tmp` 不可读形状），11 份改动件按（文件, 规则号, 讯息）差集 **0 新增**，当场自修 2 处＝`tests/test_usage_events.py` 的嵌套 `with`（`SIM117`）与局部导入块缺空行（`I001`）；改动面＝本轮只动 4 份测试件，新增 **234 行／删 0 行**（`tests/test_providers.py` 72、`tests/test_api.py` 36、`tests/test_usage_events.py` 82、`tests/test_auth_throttle.py` 44）；这 234 行与相对 HEAD 的 numstat 自洽（该四份件 105／77／82／44 增，其中 33 与 28 属 §21.48、13 属 §21.47 的原地替换）。
+
+5. **变异反证 6 次全部转红**＝取证在 `/tmp/redctl4/` 的符号链接副本内改产品件（该副本里 `app/` 是真实拷贝、其余指回主树），主树 0 写；跑完把三枚被改件从主树重拷回去并逐枚 `sha256` 对撞同值（`app/worker.py` `1c6cd9d4…`、`app/webhooks.py` `40de083d…`、`app/throttle.py` `e481a1bf…`、`app/providers.py` `9dad567e…`）。逐次落点＝流式链的未知花费停链条件改假 → 红在 `[unknown, unknown] == [unknown, pending]`；`app/worker.py:152` 的花费档判定改成可证明未计费 → 红在未知花费腿逃逸出 `Retry`；`app/worker.py:176` 的重试条件由小于改成等于 → 红在「DID NOT RAISE celery.exceptions.Retry」；`_is_denied_address` 去掉私网段 → 红在 `private-range-literal` 得 201；删掉 `X-Hermes-Reason` 那一行 → 红在该表头缺失；把 `X-RateLimit-Remaining` 改填上限 → 红在该值不为 0。
+
+6. **缺口现值（本轮补完后）**＝`X-Hermes-Reason` 在 `tests/` 由 0 → 1 处引用；流式链与 `worker` 闸两侧各有正反两腿；K4 注册期可见形状齐。仍未覆盖＝N-7 的拨号期钉 IP（域名指向内网这一形状在注册期不可断）、真实消息通道下的重试投递与去重语义（本轮断的是分支调用）、管理面 429 的机器可读表头（现有管理面用例只断 `Retry-After` 与明细文字）。
+
+7. **未执行（NOT EXECUTED，不得当已通过引用）**＝现役容器重建／重启 0 次（第 ③ 档未开工）、迁移 `20261220_019` 对生产库 0 次、`scripts/rotate_credential_key.py` 0 次、真实厂商请求 0 次、PostgreSQL 档本机 0 跑（9 跳即该腿缺引擎）、前端 0 改动、推送 0 次；版本库写入在本节写回之前为 0 次，业主点名的那次提交登记在 §21.50，合并重建登记在 §21.51。
+
+8. **遗留事项四类归档（裁定时点＝2026-12-21 01:5x）**＝暂不实施：管理面 429 表头用例、真实消息通道下的重试投递用例、N-7 拨号期钉 IP、N-8 双键分桶、K8 启动期硬断言。独立问题：`AgentCreate` 无厂商字段而上送被静默忽略；`app/throttle.py:77-78` 的同一个滑动窗口赋值重复写了两行（纯观感，未改）。后续阶段事项：第 ③ 档合并重建（§21.46 的九项代码＋凭证两列＋Messages 腿＋脱敏修正一起进，本轮四枚用例不涉及运行时）。尚未验证：本轮四枚用例只在 SQLite 档跑过，PostgreSQL 腿未跑。

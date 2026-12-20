@@ -577,3 +577,85 @@ def test_the_task_path_publishes_both_counter_families_and_the_type_headers():
     body = client.get("/metrics", headers={"Authorization": "Bearer change-me"}).text
     assert "# TYPE hermes_usage_tokens_total counter" in body
     assert "# TYPE hermes_usage_cost_minor_units_total counter" in body
+
+
+def test_an_unknown_spend_attempt_settles_the_row_instead_of_re_dialling(monkeypatch, caplog):
+    """K1's worker-side half: an unknown outcome must not buy a second dial for one prompt.
+
+    The attempt budget is three here, so a retry is genuinely available; what decides the branch is
+    the spend class carried by the error. The control leg books a provably-unbilled failure on a
+    second task and reads the opposite -- Celery is asked to retry and the row stays open -- so a
+    green above cannot come from a worker that never retries anything.
+    """
+    import logging
+
+    from celery.exceptions import Retry
+
+    from app.config import settings
+    from app.worker import execute_task_by_id as worker_execute
+
+    api_key = "usage-spend-split-key-1"
+    agent_id = _seed_tenant_and_agent(api_key, "Spend Split Tenant")
+    monkeypatch.setattr(settings, "task_retry_limit", 3)
+
+    def queue(idempotency: str) -> str:
+        with patch("app.routes.tasks.execute_task_by_id.apply_async"):
+            created = client.post(
+                "/v1/tasks",
+                headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": idempotency},
+                json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "mode": "async"},
+            )
+        assert created.status_code == 202, created.text
+        return created.json()["id"]
+
+    def row(task_id: str) -> Task:
+        db = SessionLocal()
+        try:
+            return db.query(Task).filter(Task.id == task_id).one()
+        finally:
+            db.close()
+
+    # `self.retry()` publishes to a broker, which a direct call has no business doing: the recorder
+    # replaces it so the assertion covers the branch the worker takes, not Celery's eager semantics.
+    retries: list[str] = []
+
+    def record_retry(*_args, **_kwargs):
+        retries.append("scheduled")
+        raise Retry("retry scheduled")
+
+    monkeypatch.setattr(worker_execute, "retry", record_retry)
+    caplog.set_level(logging.INFO, logger="hermes.audit")
+
+    unknown_task = queue("spend-split-unknown")
+    unknown_dials: list[str] = []
+
+    def unknown_spend(**_kwargs):
+        unknown_dials.append("dialed")
+        raise ModelProviderError("upstream stalled after accepting the request", spend="unknown")
+
+    with patch("app.providers.chat_completion", side_effect=unknown_spend):
+        worker_execute(unknown_task)
+
+    settled = row(unknown_task)
+    assert unknown_dials == ["dialed"], "an unknown spend must not re-dial the same prompt"
+    assert retries == [], "an unknown spend must not schedule a retry"
+    assert settled.status == "failed", settled.error
+    assert settled.completed_at is not None
+    events = [getattr(record, "audit_event", "") for record in caplog.records]
+    assert "task_retry_suppressed_unknown_spend" in events
+
+    unbilled_task = queue("spend-split-unbilled")
+    unbilled_dials: list[str] = []
+
+    def unbilled(**_kwargs):
+        unbilled_dials.append("dialed")
+        raise ModelProviderError("upstream refused before serving", spend="no_spend")
+
+    with patch("app.providers.chat_completion", side_effect=unbilled), pytest.raises(Retry):
+        worker_execute(unbilled_task)
+
+    assert unbilled_dials == ["dialed"], "one vendor call per task run"
+    assert retries == ["scheduled"], "a provably unbilled failure takes the retry path"
+    assert row(unbilled_task).status == "running", "the row stays open for the scheduled retry"
+    events = [getattr(record, "audit_event", "") for record in caplog.records]
+    assert events.count("task_retry_suppressed_unknown_spend") == 1, events

@@ -23,7 +23,11 @@ _PATTERNS: tuple[re.Pattern[str], ...] = (
         r"|secret|token|password)\b(\"?\s*[:=]\s*\"?)([^\"',\s}\]]+)"
     ),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{6,}"),
-    # The vendor key formats seen in this deployment family: sk-…, key-…, ghp_…, AIza…
+    # The vendor key formats seen in this deployment family: sk-…, sk-ant-…, sk-proj-…, key-…,
+    # ghp_…, AIza…. The multi-segment alternative is what catches the Anthropic and OpenAI project
+    # formats, whose second segment ("ant", "proj") is short enough that a single-segment rule
+    # walks straight past the whole key.
+    re.compile(r"\b(?:sk|key|ghp|github_pat|AIza)(?:[-_][A-Za-z0-9]{3,}){2,}\b"),
     re.compile(r"\b(?:sk|key|ghp|github_pat|AIza)[-_][A-Za-z0-9]{6,}"),
     # Long opaque runs are echoed identifiers, never prose worth returning to a caller.
     re.compile(r"\b[0-9a-fA-F]{24,}\b"),

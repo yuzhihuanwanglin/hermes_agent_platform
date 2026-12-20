@@ -64,7 +64,7 @@ def catalog(db: Session) -> set[str]:
 
 
 def endpoint_chat_refs(env: Env) -> set[str]:
-    body = env.client.get("/v1/models").json()
+    body = env.client.get("/v1/models", headers=TENANT).json()
     return {e["model_ref"] for e in body["data"] if e["capabilities"] == ["chat"]}
 
 
@@ -212,7 +212,7 @@ def test_vendor_row_edit_moves_the_catalog_in_the_same_round(env: Env):
 def test_models_endpoint_is_enforced_and_keeps_the_embedding_entry(env: Env):
     seed_production_shape(env.db)
 
-    body = env.client.get("/v1/models").json()
+    body = env.client.get("/v1/models", headers=TENANT).json()
     assert body["enforced"] is True
     assert endpoint_chat_refs(env) == catalog(env.db)
     chat_providers = {e["provider"] for e in body["data"] if e["capabilities"] == ["chat"]}
@@ -336,3 +336,29 @@ def test_switch_off_admits_the_same_empty_catalog_shape(env: Env, monkeypatch):
                                      "model": "probev/m2", "memory_mode": "none"})
     assert admitted.status_code == 201, admitted.text
     env.client.delete(f"/v1/agents/{admitted.json()['id']}", headers=TENANT)
+
+
+def test_models_endpoint_refuses_a_caller_without_a_tenant_key(env):
+    """The K7 gate's refusal direction: the catalog is no longer a public vendor listing.
+
+    Every other case in this file reads ``/v1/models`` with the tenant key attached, so none of
+    them could tell a gate from an open route. Two refusal shapes are named separately because
+    they come from two different branches, and the keyed call is kept as the control that the
+    route still serves at all.
+    """
+    anonymous = env.client.get("/v1/models")
+    assert anonymous.status_code == 401, anonymous.text
+    assert anonymous.json()["detail"] == "Bearer API key required"
+
+    unknown_key = env.client.get("/v1/models", headers={"Authorization": "Bearer no-such-key-0123456789"})
+    assert unknown_key.status_code == 401, unknown_key.text
+    assert unknown_key.json()["detail"] == "Invalid API key"
+
+    # The administrator key is a second refusal branch: it authenticates, but carries no tenant.
+    as_admin = env.client.get("/v1/models", headers=ADMIN)
+    assert as_admin.status_code == 403, as_admin.text
+    assert "cannot act as a tenant key" in as_admin.json()["detail"]
+
+    keyed = env.client.get("/v1/models", headers=TENANT)
+    assert keyed.status_code == 200, keyed.text
+    assert keyed.json()["data"]

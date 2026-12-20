@@ -19,7 +19,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.main import app
 from app.models import ModelProduct, QuotaPolicy, Task, UsageEvent, utcnow
-from app.providers import ModelProviderError
+from app.providers import SPEND_NONE, ModelProviderError
 from app.schemas import TaskOut
 
 client = TestClient(app)
@@ -54,7 +54,7 @@ def _vendor(vendor_id: str, models: list[str] | None = None) -> str:
         json={
             "id": vendor_id,
             "name": f"{vendor_id} 内部名",
-            "base_url": "http://127.0.0.1:8099/v1",
+            "base_url": "http://vendor.invalid:8099/v1",
             "models": list(models or [PROBE_MODEL]),
             "api_token": "mkt4-vendor-token",
             "enabled": True,
@@ -1090,7 +1090,9 @@ def _book_row(world: dict, *, product_id: str, charged: str | None, vendor_id: s
 def test_a_failover_answer_is_charged_to_the_product_the_gate_judged():
     world = _with_fallback("foattr", in_price=3_000_000, out_price=4_000_000)
 
-    with patch("app.providers.chat_completion", side_effect=[ModelProviderError("primary is down"), _answer(world)]):
+    # spend=SPEND_NONE: since ledger §21.46 K1 only a provably unbilled primary failure may fail
+    # over, and "the primary was never reached" is the scenario these three cases describe.
+    with patch("app.providers.chat_completion", side_effect=[ModelProviderError("primary is down", spend=SPEND_NONE), _answer(world)]):
         response = _post_task(world)
 
     assert response.status_code == ACCEPTED, _detail(response)
@@ -1152,7 +1154,7 @@ def test_a_streamed_failover_books_the_judged_product_once():
     async def answer(**_kwargs):
         calls.append(_kwargs.get("credentials").provider_id)
         if len(calls) == 1:
-            raise ModelProviderError("primary streamed nothing")
+            raise ModelProviderError("primary streamed nothing", spend=SPEND_NONE)
             yield ""
         yield "fallback answer"
 
@@ -1199,7 +1201,7 @@ def test_a_product_withdrawn_mid_call_keeps_the_attribution_the_gate_stamped():
                 db.commit()
             finally:
                 db.close()
-            raise ModelProviderError("primary is down")
+            raise ModelProviderError("primary is down", spend=SPEND_NONE)
         return _answer(world)
 
     with patch("app.providers.chat_completion", side_effect=fake):

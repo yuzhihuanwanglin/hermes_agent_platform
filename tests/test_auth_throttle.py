@@ -180,3 +180,47 @@ def test_guard_raises_the_http_refusal_directly(monkeypatch):
     assert raised.value.status_code == 429
     assert int(raised.value.headers["Retry-After"]) >= 1, raised.value.headers
     assert time.monotonic() - started < 1, "the guard must answer from the bucket, not by sleeping"
+
+
+def test_the_block_names_its_reason_and_budget_in_headers_on_the_tenant_side(monkeypatch, caplog):
+    """Prose is not a contract: a blocked tenant caller must be able to read the budget off headers.
+
+    The two refusal shapes are kept apart deliberately. A 401 comes from the key check and carries
+    no rate-limit headers at all; a 429 comes from the guard and must name the rule, the limit, and
+    that nothing is left. The administrator key is then offered on a tenant route from the blocked
+    address: it would otherwise answer 403, so a 429 there is the evidence that the guard speaks
+    before any key is looked at.
+    """
+    import logging
+
+    monkeypatch.setattr(settings, "auth_tenant_fail_limit", 2)
+    monkeypatch.setattr(settings, "auth_admin_fail_limit", 5)
+    monkeypatch.setattr(settings, "auth_fail_window_seconds", 60)
+    monkeypatch.setattr(settings, "trust_forwarded_for", True)
+    address = "203.0.113.41"
+
+    for _ in range(2):
+        refused = client.get(TENANT_URL, headers=headers_from(address, WRONG_TENANT))
+        assert refused.status_code == 401, refused.text
+        assert "x-hermes-reason" not in {k.lower() for k in refused.headers}, dict(refused.headers)
+        assert "x-ratelimit-limit" not in {k.lower() for k in refused.headers}, dict(refused.headers)
+
+    caplog.set_level(logging.INFO, logger="hermes.audit")
+    blocked = client.get(TENANT_URL, headers=headers_from(address, WRONG_TENANT))
+    assert blocked.status_code == 429, blocked.text
+    assert blocked.headers["X-Hermes-Reason"] == "credential_rejections_exceeded", dict(blocked.headers)
+    assert blocked.headers["X-RateLimit-Limit"] == "2", blocked.headers["X-RateLimit-Limit"]
+    assert blocked.headers["X-RateLimit-Remaining"] == "0", blocked.headers["X-RateLimit-Remaining"]
+    reset = int(blocked.headers["X-RateLimit-Reset"])
+    assert 0 < reset <= 60, blocked.headers["X-RateLimit-Reset"]
+    assert int(blocked.headers["Retry-After"]) == reset, dict(blocked.headers)
+    events = [getattr(record, "audit_event", "") for record in caplog.records]
+    assert events.count("auth_throttled") == 1, events
+    assert [getattr(record, "surface", "") for record in caplog.records if getattr(record, "audit_event", "") == "auth_throttled"] == ["tenant"]
+
+    # Blocked means blocked: a key that would get a different answer is still turned away here.
+    admin_key_on_tenant_route = client.get(TENANT_URL, headers=headers_from(address, RIGHT_ADMIN))
+    assert admin_key_on_tenant_route.status_code == 429, admin_key_on_tenant_route.text
+    # The budget is per address, so a clean client is untouched by this one's sentence.
+    clean = client.get(TENANT_URL, headers=headers_from("198.51.100.41", WRONG_TENANT))
+    assert clean.status_code == 401, clean.text

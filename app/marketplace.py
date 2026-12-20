@@ -13,10 +13,11 @@ from datetime import datetime, timedelta, timezone
 from math import ceil
 from typing import Any
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import and_, case, func, or_
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.observability import audit
 from app.model_ref import model_segments
 from app.models import (
     MarketplaceSubscription,
@@ -117,12 +118,23 @@ def offering_entry(product: ModelProduct, tenant_scoped: bool) -> dict[str, Any]
 
 
 class MarketplaceError(Exception):
-    """A subscription rule refusal, carrying the status the route must answer with."""
+    """A subscription rule refusal, carrying the status the route must answer with.
 
-    def __init__(self, status_code: int, detail: str) -> None:
+    ``verdict`` is the full ``evaluate_call_gate`` reading, not just its sentence: a caller that has
+    been refused needs to know which rule spoke (``reason``), which policy row capped it, and when the
+    window reopens. A route that only wants the human sentence ignores it, so the refusals written
+    before this field existed read identically.
+    """
+
+    def __init__(self, status_code: int, detail: str, *, verdict: dict[str, Any] | None = None) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+        self.verdict = verdict or {}
+
+    @property
+    def reason(self) -> str:
+        return str(self.verdict.get("reason") or "")
 
 
 def application_gates(db: Session, product_id: str, tenant_id: str) -> list[str]:
@@ -361,6 +373,51 @@ def open_calls_in_window(
     )
 
 
+def reap_stale_open_calls(db: Session, *, now: datetime | None = None) -> int:
+    """Settle task rows no live worker can still be running, so they stop spending the ceiling.
+
+    A queued row gets the whole attempt budget from creation; a running row gets the same budget
+    from its last start, because each attempt re-stamps ``started_at``. Both bounds come from
+    ``Settings``, which derives them from the Celery time limits, so a live worker cannot be reaped
+    while it still holds the row and the rule cannot drift from the limits it is meant to track.
+    ``timed_out`` is the status the worker already uses for a row that ran past its limit, so no
+    new task state is introduced here.
+
+    Runs only on the admission path, under the tenant row lock, and never from a read endpoint.
+    """
+    moment = now or utcnow()
+    budget = timedelta(seconds=settings.task_max_attempts_seconds)
+    stale = db.query(Task).filter(
+        Task.tenant_id.is_not(None),
+        Task.status.in_(OPEN_CALL_STATUSES),
+        or_(
+            and_(Task.status == "queued", Task.created_at < moment - budget),
+            and_(Task.status == "running", Task.started_at.is_not(None), Task.started_at < moment - budget),
+            # A queued row that was stamped running but never picked up keeps started_at empty.
+            and_(Task.status == "running", Task.started_at.is_(None), Task.created_at < moment - budget),
+        ),
+    ).all()
+    for task in stale:
+        prior = task.status
+        task.status = "timed_out"
+        task.completed_at = moment
+        task.error = (
+            f"Task row was still {prior} after its {budget.total_seconds():.0f}s Celery "
+            "budget expired; settled by the admission sweep"
+        )
+        audit(
+            "task_row_reaped",
+            task_id=task.id,
+            tenant_id=task.tenant_id,
+            agent_id=task.agent_id,
+            stale_status=prior,
+            budget_seconds=int(budget.total_seconds()),
+        )
+    if stale:
+        db.commit()
+    return len(stale)
+
+
 def usage_in_window(
     db: Session,
     *,
@@ -376,9 +433,15 @@ def usage_in_window(
     compared against. The token and cost dimensions read booked rows only, because an in-flight
     call has not reported usage yet and a guessed figure would book a number the vendor never
     sent. ``events_without_cost`` counts rows whose cost was never booked, so an aggregate that
-    reads low because of unpriced history is visible instead of silent.
+    reads low because of unpriced history is visible instead of silent. Booked rows are grouped by
+    the product they were charged to, not by the vendor that answered, so fallback traffic cannot
+    spend a ceiling the tenant never asked to use.
     """
     start, end, label = window_bounds(period, now)
+    # A failover answers on another vendor's product, but the ceiling was judged against the
+    # requested one, so the window charges ``charged_product_id``; rows the gate never attributed
+    # (switched off, or a call that was never listed) keep falling back to the answering product.
+    charged = func.coalesce(UsageEvent.charged_product_id, UsageEvent.product_id)
     requests, tokens, cost, uncosted = (
         db.query(
             func.count(UsageEvent.id),
@@ -388,7 +451,7 @@ def usage_in_window(
         )
         .filter(
             UsageEvent.tenant_id == tenant_id,
-            UsageEvent.product_id == product.id,
+            charged == product.id,
             UsageEvent.created_at >= start,
             UsageEvent.created_at < end,
         )
@@ -410,6 +473,265 @@ def usage_in_window(
         "cost_minor_units": int(cost or 0),
         "events_without_cost": int(uncosted or 0),
     }
+
+
+def _nearest_rank(values: list[int], fraction: float) -> int:
+    """The cell's own sorted latencies read at ``fraction``: nearest rank, not an interpolation.
+
+    Nearest rank is what lets a reviewer re-derive the number from the rows by hand, and it never
+    reports a duration no call actually took. An empty cell reads 0 because there is nothing to rank.
+    """
+    if not values:
+        return 0
+    ordered = sorted(values)
+    rank = max(ceil(fraction * len(ordered)), 1)
+    return ordered[min(rank, len(ordered)) - 1]
+
+
+USAGE_CELL_FIELDS = (
+    "product_id",
+    "product_name",
+    "currency",
+    "tenant_id",
+    "tenant_name",
+    "calls",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "priced_calls",
+    "calls_without_cost",
+    "cost_minor_units",
+    "tokens_without_cost",
+    "fallback_attempts",
+    "calls_with_fallback",
+    "answered_by_other_product",
+    "avg_latency_ms",
+    "p50_latency_ms",
+    "p95_latency_ms",
+)
+
+
+def _new_usage_cell(product_id: str | None, tenant_id: str | None) -> dict[str, Any]:
+    """One board cell with every dimension at zero, so a new dimension is added in exactly one place."""
+    return {
+        "product_id": product_id,
+        "tenant_id": tenant_id,
+        "calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "priced_calls": 0,
+        "calls_without_cost": 0,
+        "cost_minor_units": 0,
+        "tokens_without_cost": 0,
+        "fallback_attempts": 0,
+        "calls_with_fallback": 0,
+        "answered_by_other_product": 0,
+        "latencies": [],
+    }
+
+
+def _add_usage_row(
+    cell: dict[str, Any],
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    total_tokens: int,
+    cost: int | None,
+    latency_ms: int,
+    attempts: int,
+    answered_elsewhere: bool,
+) -> None:
+    """Folds one ledger row into a cell; the totals row is folded by the same code path.
+
+    A row with no booked cost moves its tokens to ``tokens_without_cost`` instead of adding 0 to the
+    money column, because an unpriced product and a free call must not read the same on the board.
+    """
+    cell["calls"] += 1
+    cell["input_tokens"] += input_tokens
+    cell["output_tokens"] += output_tokens
+    cell["total_tokens"] += total_tokens
+    cell["latencies"].append(latency_ms)
+    if cost is None:
+        cell["calls_without_cost"] += 1
+        cell["tokens_without_cost"] += total_tokens
+    else:
+        cell["priced_calls"] += 1
+        cell["cost_minor_units"] += cost
+    retries = max(attempts - 1, 0)
+    if retries:
+        cell["fallback_attempts"] += retries
+        cell["calls_with_fallback"] += 1
+    if answered_elsewhere:
+        cell["answered_by_other_product"] += 1
+
+
+def _publish_usage_cell(
+    cell: dict[str, Any], product_info: dict[str, tuple[str, str]], tenant_names: dict[str, str]
+) -> dict[str, Any]:
+    """Reads the accumulated cell out in the published field order, with the two name columns."""
+    latencies = cell.pop("latencies")
+    calls = cell["calls"]
+    cell["avg_latency_ms"] = round(sum(latencies) / calls) if calls else 0
+    cell["p50_latency_ms"] = _nearest_rank(latencies, 0.5)
+    cell["p95_latency_ms"] = _nearest_rank(latencies, 0.95)
+    info = product_info.get(cell["product_id"]) if cell["product_id"] else None
+    cell["product_name"] = info[0] if info else None
+    # The currency comes from the product row, not the ledger: a money column without its unit is a
+    # number an operator cannot read. A deleted product leaves it null instead of guessing.
+    cell["currency"] = info[1] if info else None
+    cell["tenant_name"] = tenant_names.get(cell["tenant_id"]) if cell["tenant_id"] else None
+    return {name: cell[name] for name in USAGE_CELL_FIELDS}
+
+
+def usage_overview(
+    db: Session,
+    *,
+    period: str = QuotaPolicy.PERIOD_DAY,
+    product_id: str | None = None,
+    tenant_id: str | None = None,
+    rolling_days: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """The administrator's usage board: per product and per tenant, read from ``usage_events`` alone.
+
+    Every figure in a cell is reduced by this one function, so the board and a hand-written aggregate
+    over the same table cannot drift apart, which is what the 看板 has to be checkable against. A cell
+    is keyed by the product the call was charged to -- the same attribution the quota window
+    decrements -- and ``answered_by_other_product`` says how often that differs from the answering
+    product, so a failover is visible instead of silently moving traffic to another row. Rows the
+    admission gate never attributed (switched off, or a call no listing covers) fall back to the
+    answering product exactly as ``usage_in_window`` does, and a null key means the call was billed to
+    no product at all.
+
+    Money covers priced calls only: ``priced_calls`` and ``cost_minor_units`` read the rows the ledger
+    booked a cost for, while ``calls_without_cost`` and ``tokens_without_cost`` report the rows that
+    have none, so an amount column that reads low is stated rather than implied. ``fallback_attempts``
+    is the extra vendor dials across the cell's calls (``attempt_count`` minus the call they belong
+    to), so one call that failed over stays one call and only its retries move this figure.
+
+    ``rolling_days`` replaces the calendar window with a trailing one of that many days, which is what
+    the tenant-side reading asks for alongside the current period; every figure is folded by the same
+    code either way.
+    """
+    if rolling_days is None:
+        start, end, label = window_bounds(period, now)
+    else:
+        end = now if now is not None else utcnow()
+        start = end - timedelta(days=rolling_days)
+        label = f"{start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC (trailing)"
+    period_out = period if rolling_days is None else f"last_{rolling_days}_days"
+    charged = func.coalesce(UsageEvent.charged_product_id, UsageEvent.product_id)
+    query = db.query(
+        UsageEvent.tenant_id,
+        charged,
+        UsageEvent.charged_product_id,
+        UsageEvent.product_id,
+        UsageEvent.input_tokens,
+        UsageEvent.output_tokens,
+        UsageEvent.total_tokens,
+        UsageEvent.cost_minor_units,
+        UsageEvent.latency_ms,
+        UsageEvent.attempt_count,
+    ).filter(UsageEvent.created_at >= start, UsageEvent.created_at < end)
+    if product_id is not None:
+        query = query.filter(charged == product_id)
+    if tenant_id is not None:
+        query = query.filter(UsageEvent.tenant_id == tenant_id)
+
+    cells: dict[tuple[str | None, str | None], dict[str, Any]] = {}
+    totals = _new_usage_cell(None, None)
+    for (
+        event_tenant,
+        charged_for,
+        charged_id,
+        answered_id,
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        cost,
+        latency_ms,
+        attempts,
+    ) in query.all():
+        key = (charged_for, event_tenant)
+        if key not in cells:
+            cells[key] = _new_usage_cell(*key)
+        row = {
+            "input_tokens": int(input_tokens or 0),
+            "output_tokens": int(output_tokens or 0),
+            "total_tokens": int(total_tokens or 0),
+            "cost": int(cost) if cost is not None else None,
+            "latency_ms": int(latency_ms or 0),
+            "attempts": int(attempts or 0),
+            "answered_elsewhere": bool(charged_id and answered_id and charged_id != answered_id),
+        }
+        _add_usage_row(cells[key], **row)
+        _add_usage_row(totals, **row)
+
+    charged_ids = {key[0] for key in cells if key[0]}
+    product_info = (
+        {
+            product_row[0]: (product_row[1] or product_row[2], product_row[3])
+            for product_row in db.query(
+                ModelProduct.id,
+                ModelProduct.display_name,
+                ModelProduct.model_ref,
+                ModelProduct.currency,
+            )
+            .filter(ModelProduct.id.in_(charged_ids))
+            .all()
+        }
+        if charged_ids
+        else {}
+    )
+    event_tenants = {key[1] for key in cells if key[1]}
+    tenant_names = (
+        {
+            tenant_row[0]: tenant_row[1]
+            for tenant_row in db.query(Tenant.id, Tenant.name).filter(Tenant.id.in_(event_tenants)).all()
+        }
+        if event_tenants
+        else {}
+    )
+
+    cells_out = sorted(
+        (_publish_usage_cell(cell, product_info, tenant_names) for cell in cells.values()),
+        key=lambda c: (
+            -c["calls"],
+            c["product_name"] or c["product_id"] or "",
+            c["tenant_name"] or c["tenant_id"] or "",
+        ),
+    )
+    return {
+        "period": period_out,
+        "window_start": start,
+        "window_end": end,
+        "window_label": label,
+        "filters": {"product_id": product_id, "tenant_id": tenant_id},
+        "cells": cells_out,
+        "totals": _publish_usage_cell(totals, product_info, tenant_names),
+    }
+
+
+def usage_counter_series(db: Session) -> list[tuple[dict[str, str], int, int]]:
+    """The two ``/metrics`` usage counters read back out of the ledger itself.
+
+    The meter lives where the rows live: a call booked by the worker process is visible to whoever serves
+    ``/metrics``, and a container restart cannot reset a figure the ledger still holds. The grouping key is
+    the board's -- the product the admission gate charged, falling back to the product that answered -- so
+    one call reads the same number on the counter, the board, and the quota window it decremented. Money
+    adds priced rows only, so an unpriced call moves tokens and leaves the amount alone.
+    """
+    charged = func.coalesce(UsageEvent.charged_product_id, UsageEvent.product_id)
+    return [
+        ({"provider": provider, "product": product or "unlisted"}, int(tokens), int(cost))
+        for provider, product, tokens, cost in db.query(
+            UsageEvent.provider_name,
+            charged,
+            func.coalesce(func.sum(UsageEvent.total_tokens), 0),
+            func.coalesce(func.sum(UsageEvent.cost_minor_units), 0),
+        ).group_by(UsageEvent.provider_name, charged).all()
+    ]
 
 
 def quota_rows(
@@ -657,5 +979,5 @@ def enforce_call_gate(
         db, tenant_id=tenant_id, provider_id=provider_id, model_ref=model_ref, now=now
     )
     if verdict["decision"] == "deny":
-        raise MarketplaceError(verdict["status_code"], verdict["detail"])
+        raise MarketplaceError(verdict["status_code"], verdict["detail"], verdict=verdict)
     return verdict

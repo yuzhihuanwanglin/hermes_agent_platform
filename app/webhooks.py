@@ -116,6 +116,22 @@ def validate_webhook_url(url: str, resolve: bool = False) -> bool:
     return resolve_webhook_target(url) is not None if resolve else True
 
 
+def url_is_publicly_routable(url: str) -> bool:
+    """The resolver-free half of the webhook screen, exported for the other outbound dial sites.
+
+    A model provider endpoint is screened the same way a webhook is: the platform must not be
+    talked into dialling its own network or a cloud metadata address. This variant only rejects
+    what is provably internal from the text alone -- an address literal in a private range, or a
+    ``localhost`` name -- because the caller that stores the URL has no business running a
+    resolver. ``resolve_webhook_target`` remains the dial-time check that pins the answer.
+    """
+    host = _parse_denied_host(url)
+    if host is None:
+        return False
+    literal = _literal_address(host[0])
+    return literal is None or not _is_denied_address(literal)
+
+
 def deliver_webhook(
     url: str,
     payload: dict[str, Any],

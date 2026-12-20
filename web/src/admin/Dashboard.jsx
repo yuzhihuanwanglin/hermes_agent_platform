@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { adminApi, adminErrorText } from "../shared/api/admin.js";
 import { OVERVIEW_HINTS, OVERVIEW_LABELS } from "./labels.js";
-import { TONE } from "../shared/ui.jsx";
+import { PAGE, SectionTitle, TONE } from "../shared/ui.jsx";
 
 export default function Dashboard({ reloadSeq }) {
   const [overview, setOverview] = useState(null);
@@ -38,18 +38,31 @@ export default function Dashboard({ reloadSeq }) {
         </p>
       )}
       {overview && (
-        <section style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 16 }}>
-          {Object.entries(overview)
-            .filter(([, value]) => typeof value === "number" || typeof value === "string")
-            .map(([label, value]) => (
-              <article key={label} style={{ border: "1px solid #ddd", borderRadius: 10, padding: 20 }}>
-                <div style={{ color: TONE.muted }}>{OVERVIEW_LABELS[label] || label}</div>
-                <strong style={{ fontSize: 28 }}>{value}</strong>
-                {OVERVIEW_HINTS[label] && (
-                  <div style={{ color: TONE.faint, fontSize: 12, marginTop: 6 }}>{OVERVIEW_HINTS[label]}</div>
-                )}
-              </article>
-            ))}
+        <section style={PAGE.section}>
+          <SectionTitle
+            title="系统总览"
+            intro="一次 GET /v1/admin/overview 的读数：每格是返回体里的一个键，有说明的键会在格子下方写清这一格的读法。"
+          />
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))",
+              gap: 16,
+              marginTop: 14,
+            }}
+          >
+            {Object.entries(overview)
+              .filter(([, value]) => typeof value === "number" || typeof value === "string")
+              .map(([label, value]) => (
+                <article key={label} style={PAGE.card}>
+                  <div style={{ color: TONE.muted, fontSize: 13 }}>{OVERVIEW_LABELS[label] || label}</div>
+                  <strong style={{ ...PAGE.num, display: "block", fontSize: 30, lineHeight: 1.25 }}>{value}</strong>
+                  {OVERVIEW_HINTS[label] && (
+                    <div style={{ color: TONE.faint, fontSize: 12, marginTop: 6 }}>{OVERVIEW_HINTS[label]}</div>
+                  )}
+                </article>
+              ))}
+          </div>
         </section>
       )}
       {overview && (

@@ -1,25 +1,25 @@
 // 生成件，请勿手改；重跑 tools/extract_docs.py 覆盖
 window.HERMES_SNAPSHOT = {
- "generatedAt": "2026-12-19 07:37:52",
+ "generatedAt": "2026-12-19 13:26:02",
  "note": "本快照由 tools/extract_docs.py 从两份 markdown 逐行抽取生成；状态值一律取文档原词，抽取不到状态的条目为「文档未标注」，看板不推断、不改写、不合并冲突读数。",
  "sources": [
   {
    "key": "plan",
    "label": "阶段B 方案件",
    "path": "docs/phase-b-plan.md",
-   "line_count": 686,
-   "bytes": 166627,
-   "sha16": "50a39bec19ab29fe",
-   "mtime": "2026-12-19 07:37:23"
+   "line_count": 929,
+   "bytes": 225003,
+   "sha16": "672d28f9716144ab",
+   "mtime": "2026-12-19 12:56:41"
   },
   {
    "key": "ledger",
    "label": "未完成需求清单（台账）",
    "path": "docs/opencode-integration-checklist.md",
-   "line_count": 2236,
-   "bytes": 399104,
-   "sha16": "a9d1de50d1f17bdd",
-   "mtime": "2026-12-19 07:37:47"
+   "line_count": 2507,
+   "bytes": 471216,
+   "sha16": "6769ebc34c32f251",
+   "mtime": "2026-12-19 13:24:51"
   }
  ],
  "rules": {
@@ -98,31 +98,31 @@ window.HERMES_SNAPSHOT = {
    },
    {
     "file": "ledger",
-    "table": 139,
+    "table": 148,
     "rows": 7,
     "category": "阶段A逐项实测"
    },
    {
     "file": "ledger",
-    "table": 834,
+    "table": 844,
     "rows": 6,
     "category": "业主验收条"
    },
    {
     "file": "ledger",
-    "table": 1113,
+    "table": 1123,
     "rows": 7,
     "category": "架构层差距"
    },
    {
     "file": "ledger",
-    "table": 1185,
+    "table": 1195,
     "rows": 8,
     "category": "C项裁定"
    },
    {
     "file": "ledger",
-    "table": 1428,
+    "table": 1438,
     "rows": 5,
     "category": "状态五分（另侧）"
    }
@@ -251,273 +251,322 @@ window.HERMES_SNAPSHOT = {
     "file": "plan",
     "line": 522,
     "header": "版本 / 日期 / 变更",
-    "rows": 26,
+    "rows": 38,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 575,
+    "line": 581,
     "header": "号 / 项目 / 业主口径（原样收录） / 本侧补充事实（06:1x～06:3x 只读实测）",
     "rows": 11,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 606,
+    "line": 612,
     "header": "号 / 前置项 / 现况读数（本轮实测） / 发布前必须由业主裁的问题",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 619,
+    "line": 625,
     "header": "号 / 事项 / 已完成的半边 / 缺的证据 / 责任方",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 650,
+    "line": 656,
     "header": "功能 / 裁定",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 673,
+    "line": 679,
     "header": "功能项 / 后端接口与位置 / 复核到的行为事实 / 实施状态",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
+    "file": "plan",
+    "line": 701,
+    "header": "功能（§12.7 编号沿用） / 页面落点 / 可见判据 / 本轮状态",
+    "rows": 6,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
+    "file": "plan",
+    "line": 742,
+    "header": "核对项 / 本轮实读结果 / 时刻",
+    "rows": 5,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
+    "file": "plan",
+    "line": 801,
+    "header": "件 / 状态 / 内容要点",
+    "rows": 5,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
+    "file": "plan",
+    "line": 870,
+    "header": "落点 / 动作 / 要点",
+    "rows": 11,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
+    "file": "plan",
+    "line": 886,
+    "header": "组合 / 改动后 / 改动前现役镜像",
+    "rows": 5,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
+    "file": "plan",
+    "line": 898,
+    "header": "功能区 / 入口 / 读数",
+    "rows": 6,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
     "file": "ledger",
-    "line": 153,
+    "line": 162,
     "header": "读数 / legacy `POST /session/{id}/message`（正控制） / v2 `POST /api/session/{id}/prompt`（`delivery:\"queue\"`）",
     "rows": 9,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 174,
+    "line": 183,
     "header": "读数 / 值",
     "rows": 7,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 311,
+    "line": 320,
     "header": "取法 / 发出的路径与查询串 / 返回条数",
     "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 765,
+    "line": 774,
     "header": "改动 / 正文要点 / 与本轮结论的关系",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 902,
+    "line": 912,
     "header": "档位 / 内容",
     "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 928,
+    "line": 938,
     "header": "件 / 行位（当轮实测） / 内容",
     "rows": 4,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 945,
+    "line": 955,
     "header": "场景 / 重试次数设值 / 实际提交 / 读数",
     "rows": 4,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 954,
+    "line": 964,
     "header": "检查 / 命令 / 结果",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 965,
+    "line": 975,
     "header": "用例 / 现象 / 归因",
     "rows": 2,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 982,
+    "line": 992,
     "header": "用例 / 改法 / 当轮行位",
     "rows": 2,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 997,
+    "line": 1007,
     "header": "项 / 改前（14:34 实测） / 改后",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1014,
+    "line": 1024,
     "header": "对象 / `app/opencode.py` sha256 前 16 / 冷启动键",
     "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1024,
+    "line": 1034,
     "header": "# / 取数方式 / 通过判据",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1045,
+    "line": 1055,
     "header": "序 / 命令要点 / 退出码 / 结果",
     "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1057,
+    "line": 1067,
     "header": "# / 通过判据 / 实测读数 / 结论",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1125,
+    "line": 1135,
     "header": "状态 / 本层成员 / 判定证据",
     "rows": 4,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1140,
+    "line": 1150,
     "header": "分组 / 成员 / 为什么可以／不可以并行",
     "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1198,
+    "line": 1208,
     "header": "件 / 变化 / 写前副本",
     "rows": 8,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1282,
+    "line": 1292,
     "header": "文件 / 过 / 红",
     "rows": 7,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1326,
+    "line": 1336,
     "header": "件 / sha256 前 16",
     "rows": 14,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1380,
+    "line": 1390,
     "header": "件 / 变化 / 写前副本（0444）",
     "rows": 2,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1486,
+    "line": 1496,
     "header": "变异 / 锚点（产品件） / 目标节点 / 结果 / 未打红原因／备注 / 原始日志行",
     "rows": 18,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1541,
+    "line": 1551,
     "header": "件 / 变化 / 写前副本与自证",
     "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1723,
+    "line": 1733,
     "header": "类别 / 事项",
     "rows": 4,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1738,
+    "line": 1748,
     "header": "事项 / 业主裁定",
     "rows": 9,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1796,
+    "line": 1806,
     "header": "场景（registry 起始态） / 侧 / 读后行数 / 读取期间 `model_providers` 写语句 / 整库 dump 是否变 / 派生目录条数",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1834,
+    "line": 1844,
     "header": "项 / 05:1x 读数 / 说明",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1853,
+    "line": 1863,
     "header": "选项 / 动作 / 出口判据",
     "rows": 2,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1896,
+    "line": 1906,
     "header": "项 / 落点（当轮实测行号） / 取证",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1912,
+    "line": 1922,
     "header": "件 / 本批动作 / 当轮取证",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 1969,
+    "line": 1979,
     "header": "号 / 动作 / 前置 / 申请口径 / 出口判据",
     "rows": 8,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 2011,
+    "line": 2021,
     "header": "时点 / 取法 / 读数 / 树态自证",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "ledger",
-    "line": 2172,
+    "line": 2189,
     "header": "功能 / 裁定",
     "rows": 6,
+    "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
+   },
+   {
+    "file": "ledger",
+    "line": 2461,
+    "header": "路由（行内声明值） / PUT 实际送出的串 / 绑定 / 任务号 / 终态 / 厂商返回 / `duration_ms`",
+    "rows": 3,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    }
   ],
@@ -537,8 +586,10 @@ window.HERMES_SNAPSHOT = {
    "待重议",
    "冻结",
    "未执行",
+   "已执行",
    "未验证",
    "未修",
+   "已修",
    "待点名",
    "待业主",
    "PENDING",
@@ -547,14 +598,18 @@ window.HERMES_SNAPSHOT = {
    "PASS",
    "FAIL",
    "DONE",
-   "待办"
+   "待办",
+   "未落地",
+   "未开始",
+   "部分完成",
+   "已首跑"
   ],
   "notes": [
-   "有「状态／结论／判定」列的表按该列取状态；无状态列的表按行内嵌标记命中，命中不到即留空。",
+   "有「状态／结论／判定」列的表按该列取状态；无状态列的表按行内嵌标记命中（先第 2 格起、再兜底第 1 格编号），命中不到即留空。",
    "§11 版本记录整表不入条目：它是文档自身的变更日志，不是项目事项。",
    "汇报档／五分档标签只在文档某档成员格里点名到该条目编号时才挂，未点名留空。",
    "冲突读数（如「仍有 8 红」与「95 过／0 红」）各自成条并列显示，不择一。",
-   "有状态列的表：标签＝该列首句截断（≤26 字），句子中段出现的 PASS／FAIL 不参与归类，避免把「不能标记测试 PASS」读成 PASS；无状态列的表：取行内词表标记；两处都取不到＝未标注。",
+   "有状态列的表：标签＝该列首句截断（≤26 字），句子中段出现的 PASS／FAIL 不参与归类，避免把「不能标记测试 PASS」读成 PASS；无状态列的表：先取第 2 格起的行内词表标记，取不到再兜底取第 1 格（编号格）；两处都取不到＝未标注。",
    "筛选用的「状态归类」只看标签句首字（已／未／待／部分／不／成立…），归类映射在本看板图例内公开。"
   ]
  },
@@ -913,9 +968,9 @@ window.HERMES_SNAPSHOT = {
    "key": "B-09",
    "title": "租户管理界面",
    "category": "阶段B需求",
-   "status": "未实现（业主 12-19 07:0x 裁定纳入后台必",
-   "statusRaw": "未实现（业主 12-19 07:0x 裁定纳入后台必需范围，登记见 §12.7）",
-   "bucket": "句首「未」",
+   "status": "已实施（12-19 07:1x 点名落页面并跑过 5",
+   "statusRaw": "已实施（12-19 07:1x 点名落页面并跑过 52 格断言，08:0x 在真实后端上复核 39 过／1 红，08:2x 裁定通道 B 后经独立静态服务装载进现役容器、访问复测 42 过／1 红；落点见 §12.8，通道缺口与真实后端复核见 §12.9，装载见 §12.10）",
+   "bucket": "句首「已」",
    "statusFrom": "取状态列第 6 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "plan",
@@ -925,10 +980,12 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 1. 需求清单（Owner 原文收录）"
    },
    "docTime": null,
-   "raw": "B-09 | 租户管理界面 | 后台提供租户列表／新建（密钥由管理员自填）／编辑名称与并发限额／停用／删除前依赖检查／带明确确认的删除，共六项功能 | 无 | 无（后端 4 条接口已在 app/routes/admin.py，缺页面入口） | 未实现（业主 12-19 07:0x 裁定纳入后台必需范围，登记见 §12.7）",
+   "raw": "B-09 | 租户管理界面 | 后台提供租户列表／新建（密钥由管理员自填）／编辑名称与并发限额／停用／删除前依赖检查／带明确确认的删除，共六项功能 | 无 | 无（后端 4 条接口已在 app/routes/admin.py，缺页面入口） | 已实施（12-19 07:1x 点名落页面并跑过 52 格断言，08:0x 在真实后端上复核 39 过／1 红，08:2x 裁定通道 B 后经独立静态服务装载进现役容器、访问复测 42 过／1 红；落点见 §12.8，通道缺口与真实后端复核见 §12.9，装载见 §12.10）",
    "deps": [],
    "ownerGate": false,
-   "layers": [],
+   "layers": [
+    "现役容器"
+   ],
    "desc": "后台提供租户列表／新建（密钥由管理员自填）／编辑名称与并发限额／停用／删除前依赖检查／带明确确认的删除，共六项功能",
    "evidence": null,
    "anchor": null,
@@ -1067,12 +1124,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:149:1",
    "key": null,
-   "title": "两卷 opencode.json",
+   "title": "两卷 opencode.json（12-19 12:1x 只读复核：已落地，两卷仍 603 字节／8695a05b480c87a8）",
    "category": "现况读数",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已落地",
+   "statusRaw": "两卷 opencode.json（12-19 12:1x 只读复核：已落地，两卷仍 603 字节／8695a05b480c87a8）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已落地」",
    "source": {
     "file": "plan",
     "line": 150,
@@ -1081,7 +1138,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 2. 现状列实测更正（12-18 13:4x，只读；原表四格与仓内不符）"
    },
    "docTime": "2026-12-18 17:5x",
-   "raw": "两卷 opencode.json | 均 603 字节、sha256 前 16 位 8695a05b480c87a8、models = ['gpt-4.1','gpt-4o-mini'] | 容器内 cat ＋ 宿主 python3 解析",
+   "raw": "两卷 opencode.json（12-19 12:1x 只读复核：已落地，两卷仍 603 字节／8695a05b480c87a8） | 均 603 字节、sha256 前 16 位 8695a05b480c87a8、models = ['gpt-4.1','gpt-4o-mini'] | 容器内 cat ＋ 宿主 python3 解析",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1093,12 +1150,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:149:2",
    "key": null,
-   "title": "两运行时装载视图",
+   "title": "两运行时装载视图（12-19 12:1x 只读复核：已落地，两运行时 /config 各含 gpt-4.1／gpt-4o-mini）",
    "category": "现况读数",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已落地",
+   "statusRaw": "两运行时装载视图（12-19 12:1x 只读复核：已落地，两运行时 /config 各含 gpt-4.1／gpt-4o-mini）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已落地」",
    "source": {
     "file": "plan",
     "line": 151,
@@ -1107,7 +1164,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 2. 现状列实测更正（12-18 13:4x，只读；原表四格与仓内不符）"
    },
    "docTime": "2026-12-18 17:5x",
-   "raw": "两运行时装载视图 | GET /config 的 provider.hermes.models 同含两型号（重启已发生，非仅盘上落件） | api 容器内 urllib 带 Basic Auth 实取，两主机各 200",
+   "raw": "两运行时装载视图（12-19 12:1x 只读复核：已落地，两运行时 /config 各含 gpt-4.1／gpt-4o-mini） | GET /config 的 provider.hermes.models 同含两型号（重启已发生，非仅盘上落件） | api 容器内 urllib 带 Basic Auth 实取，两主机各 200",
    "deps": [],
    "ownerGate": false,
    "layers": [
@@ -1121,12 +1178,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:149:3",
    "key": "N-3",
-   "title": "N-3 冷启动重试",
+   "title": "N-3 冷启动重试（12-19 12:1x 只读复核：已落地，现役 api 进程 opencode_cold_start_retries=2／_seconds=8，宿主与两容器 app/opencode.py 同值 6d2d5bce247a…",
    "category": "现况读数",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已落地",
+   "statusRaw": "N-3 冷启动重试（12-19 12:1x 只读复核：已落地，现役 api 进程 opencode_cold_start_retries=2／_seconds=8，宿主与两容器 app/opencode.py 同值 6d2d5bce247ae030）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已落地」",
    "source": {
     "file": "plan",
     "line": 152,
@@ -1135,7 +1192,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 2. 现状列实测更正（12-18 13:4x，只读；原表四格与仓内不符）"
    },
    "docTime": "2026-12-18 17:5x",
-   "raw": "N-3 冷启动重试 | 现役 api 进程内 retries=2／seconds=8；容器内 /app/app/opencode.py 334cffe71ccfd204 ＝ 宿主同值 | docker exec hermes-oc-api-1 python3 -c \"from app.config import settings…\" ＋ 两侧 sha256sum",
+   "raw": "N-3 冷启动重试（12-19 12:1x 只读复核：已落地，现役 api 进程 opencode_cold_start_retries=2／_seconds=8，宿主与两容器 app/opencode.py 同值 6d2d5bce247ae030） | 现役 api 进程内 retries=2／seconds=8；容器内 /app/app/opencode.py 334cffe71ccfd204 ＝ 宿主同值 | docker exec hermes-oc-api-1 python3 -c \"from app.config import settings…\" ＋ 两侧 sha256sum",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1147,12 +1204,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:149:4",
    "key": null,
-   "title": "死注入",
+   "title": "死注入（12-19 12:1x 只读复核：已落地，两运行时 OPENCODE_CONFIG_CONTENT 仍 absent）",
    "category": "现况读数",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已落地",
+   "statusRaw": "死注入（12-19 12:1x 只读复核：已落地，两运行时 OPENCODE_CONFIG_CONTENT 仍 absent）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已落地」",
    "source": {
     "file": "plan",
     "line": 153,
@@ -1161,10 +1218,12 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 2. 现状列实测更正（12-18 13:4x，只读；原表四格与仓内不符）"
    },
    "docTime": "2026-12-18 17:5x",
-   "raw": "死注入 | 四容器 OPENCODE_CONFIG_CONTENT 全部 absent | 容器内逐容器取变量",
+   "raw": "死注入（12-19 12:1x 只读复核：已落地，两运行时 OPENCODE_CONFIG_CONTENT 仍 absent） | 四容器 OPENCODE_CONFIG_CONTENT 全部 absent | 容器内逐容器取变量",
    "deps": [],
    "ownerGate": false,
-   "layers": [],
+   "layers": [
+    "两运行时"
+   ],
    "desc": null,
    "evidence": "容器内逐容器取变量",
    "anchor": null,
@@ -1175,10 +1234,10 @@ window.HERMES_SNAPSHOT = {
    "key": null,
    "title": "仍未落地＝厂商分离",
    "category": "现况读数",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未落地",
+   "statusRaw": "仍未落地＝厂商分离",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未落地」",
    "source": {
     "file": "plan",
     "line": 154,
@@ -1199,12 +1258,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:149:6",
    "key": null,
-   "title": "出网",
+   "title": "出网（12-19 12:1x 只读复核：未修，容器内 api.openai.com 解析仍落 199.59.149.244）",
    "category": "现况读数",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未修",
+   "statusRaw": "出网（12-19 12:1x 只读复核：未修，容器内 api.openai.com 解析仍落 199.59.149.244）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未修」",
    "source": {
     "file": "plan",
     "line": 155,
@@ -1213,7 +1272,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 2. 现状列实测更正（12-18 13:4x，只读；原表四格与仓内不符）"
    },
    "docTime": "2026-12-18 17:5x",
-   "raw": "出网 | 容器内 api.openai.com 解析仍落非 OpenAI 段（17:41 另轮已记，本轮不重复取） | 台账 §20.10",
+   "raw": "出网（12-19 12:1x 只读复核：未修，容器内 api.openai.com 解析仍落 199.59.149.244） | 容器内 api.openai.com 解析仍落非 OpenAI 段（17:41 另轮已记，本轮不重复取） | 台账 §20.10",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1225,12 +1284,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:1",
    "key": "B-01-a",
-   "title": "B-01-a",
+   "title": "B-01-a（12-19 12:1x 复测：未执行，运行时A 内 OPENAI_API_KEY 长度仍 33＝假值）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-01-a（12-19 12:1x 复测：未执行，运行时A 内 OPENAI_API_KEY 长度仍 33＝假值）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 276,
@@ -1239,7 +1298,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-01-a | 千问 Key 注入部署环境 | ~/.hermes-oc/deploy.env → ECS 侧等价件 | 宿主（喂给运行时A） | 运行时A 内 OPENAI_API_KEY 长度＝预期且不等于 33（现役假值长度） | 业主给 Key",
+   "raw": "B-01-a（12-19 12:1x 复测：未执行，运行时A 内 OPENAI_API_KEY 长度仍 33＝假值） | 千问 Key 注入部署环境 | ~/.hermes-oc/deploy.env → ECS 侧等价件 | 宿主（喂给运行时A） | 运行时A 内 OPENAI_API_KEY 长度＝预期且不等于 33（现役假值长度） | 业主给 Key",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1251,12 +1310,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:2",
    "key": "B-01-b",
-   "title": "B-01-b",
+   "title": "B-01-b（12-19 12:1x 复测：未执行，运行时B 内同 33 位假值，仓外 deploy.env 该项长度亦 33）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-01-b（12-19 12:1x 复测：未执行，运行时B 内同 33 位假值，仓外 deploy.env 该项长度亦 33）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 277,
@@ -1265,7 +1324,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-01-b | OpenAI Key 注入部署环境 | 同上 | 宿主（喂给运行时B） | 运行时B 内同判据；两容器值互不相同（只比长度与前后缀指纹） | 业主给 Key",
+   "raw": "B-01-b（12-19 12:1x 复测：未执行，运行时B 内同 33 位假值，仓外 deploy.env 该项长度亦 33） | OpenAI Key 注入部署环境 | 同上 | 宿主（喂给运行时B） | 运行时B 内同判据；两容器值互不相同（只比长度与前后缀指纹） | 业主给 Key",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1277,12 +1336,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:3",
    "key": "B-01-c",
-   "title": "B-01-c",
+   "title": "B-01-c（12-19 12:1x 复测：未完成，deploy/ 只有 opencode.provider.example.json，千问第二份件不存在）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未完成",
+   "statusRaw": "B-01-c（12-19 12:1x 复测：未完成，deploy/ 只有 opencode.provider.example.json，千问第二份件不存在）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未完成」",
    "source": {
     "file": "plan",
     "line": 278,
@@ -1291,7 +1350,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-01-c | 两份 OpenCode Provider 模板拆分并入库 | deploy/opencode.provider.example.json、新增 deploy/opencode.provider.qwen.example.json | 无（版本库件） | 两份件的 api 各自指向 DashScope／api.openai.com，models 各含目标型号；git status 中不再是 ?? | B-04-a",
+   "raw": "B-01-c（12-19 12:1x 复测：未完成，deploy/ 只有 opencode.provider.example.json，千问第二份件不存在） | 两份 OpenCode Provider 模板拆分并入库 | deploy/opencode.provider.example.json、新增 deploy/opencode.provider.qwen.example.json | 无（版本库件） | 两份件的 api 各自指向 DashScope／api.openai.com，models 各含目标型号；git status 中不再是 ?? | B-04-a",
    "deps": [
     "B-04-a"
    ],
@@ -1309,10 +1368,10 @@ window.HERMES_SNAPSHOT = {
    "key": "B-02-a",
    "title": "B-02-a（已完成：14:3x 已写，models 增 gpt-4o-mini；api 未指 DashScope＝未完成部分）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-02-a（已完成：14:3x 已写，models 增 gpt-4o-mini；api 未指 DashScope＝未完成部分）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 279,
@@ -1337,12 +1396,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:5",
    "key": "B-02-b",
-   "title": "B-02-b",
+   "title": "B-02-b（12-19 12:1x 只读实读：未执行，绑 http://opencode:4096 的 Agent 现值 gpt-4o-mini，非 qwen-plus）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-02-b（12-19 12:1x 只读实读：未执行，绑 http://opencode:4096 的 Agent 现值 gpt-4o-mini，非 qwen-plus）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 280,
@@ -1351,7 +1410,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-02-b | Agent 1 模型业务配置 | 库内 agents.model | postgres | select model from agents where opencode_base_url like '%opencode:4096' 返回 qwen-plus | 无",
+   "raw": "B-02-b（12-19 12:1x 只读实读：未执行，绑 http://opencode:4096 的 Agent 现值 gpt-4o-mini，非 qwen-plus） | Agent 1 模型业务配置 | 库内 agents.model | postgres | select model from agents where opencode_base_url like '%opencode:4096' 返回 qwen-plus | 无",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1365,10 +1424,10 @@ window.HERMES_SNAPSHOT = {
    "key": "B-02-c",
    "title": "B-02-c（已完成：14:52 合并重建后 /config 实测含两型号）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-02-c（已完成：14:52 合并重建后 /config 实测含两型号）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 281,
@@ -1393,10 +1452,10 @@ window.HERMES_SNAPSHOT = {
    "key": "B-02-d",
    "title": "B-02-d（未执行：真 Key 未投递＋容器出网仍被 DNS 污染，两道前置）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-02-d（未执行：真 Key 未投递＋容器出网仍被 DNS 污染，两道前置）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 282,
@@ -1421,10 +1480,10 @@ window.HERMES_SNAPSHOT = {
    "key": "B-03-a",
    "title": "B-03-a（已完成：卷内哈希＝拟落件哈希 8695a05b…，实测 models = ['gpt-4.1','gpt-4o-mini']）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-03-a（已完成：卷内哈希＝拟落件哈希 8695a05b…，实测 models = ['gpt-4.1','gpt-4o-mini']）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 283,
@@ -1449,12 +1508,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:9",
    "key": "B-03-b",
-   "title": "B-03-b",
+   "title": "B-03-b（12-19 12:1x 只读实读：已完成，绑 http://opencode-agent-2:4096 的 Agent 现值即 gpt-4o-mini）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-03-b（12-19 12:1x 只读实读：已完成，绑 http://opencode-agent-2:4096 的 Agent 现值即 gpt-4o-mini）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 284,
@@ -1463,7 +1522,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-03-b | Agent 2 模型业务配置 | 库内 agents.model（现值 gpt-4o-mini） | postgres | 保持 gpt-4o-mini，无需改；改判据为「卷内已声明即可用」 | B-03-a",
+   "raw": "B-03-b（12-19 12:1x 只读实读：已完成，绑 http://opencode-agent-2:4096 的 Agent 现值即 gpt-4o-mini） | Agent 2 模型业务配置 | 库内 agents.model（现值 gpt-4o-mini） | postgres | 保持 gpt-4o-mini，无需改；改判据为「卷内已声明即可用」 | B-03-a",
    "deps": [
     "B-03-a"
    ],
@@ -1479,10 +1538,10 @@ window.HERMES_SNAPSHOT = {
    "key": "B-03-c",
    "title": "B-03-c（已完成：同 B-02-c 读数）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-03-c（已完成：同 B-02-c 读数）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 285,
@@ -1507,10 +1566,10 @@ window.HERMES_SNAPSHOT = {
    "key": "B-03-d",
    "title": "B-03-d（未执行：同 B-02-d）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-03-d（未执行：同 B-02-d）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 286,
@@ -1533,12 +1592,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:12",
    "key": "B-04-a",
-   "title": "B-04-a",
+   "title": "B-04-a（12-19 12:1x 复测：已完成，业主已提交至 85ce44b；AI 侧版本库写入 0 次）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-04-a（12-19 12:1x 复测：已完成，业主已提交至 85ce44b；AI 侧版本库写入 0 次）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 287,
@@ -1547,7 +1606,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-04-a | 提交本轮改动（18 项） | 版本库 | 无 | git status --porcelain 干净；由业主执行（AI 侧 Git 写入 0 次） | 无",
+   "raw": "B-04-a（12-19 12:1x 复测：已完成，业主已提交至 85ce44b；AI 侧版本库写入 0 次） | 提交本轮改动（18 项） | 版本库 | 无 | git status --porcelain 干净；由业主执行（AI 侧 Git 写入 0 次） | 无",
    "deps": [],
    "ownerGate": true,
    "layers": [],
@@ -1559,12 +1618,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:13",
    "key": "B-04-b",
-   "title": "B-04-b",
+   "title": "B-04-b（12-19 12:1x 复测：未完成，远端 hermes-opencode 停在 d75e8e1，本地领先 3 提交未推送）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未完成",
+   "statusRaw": "B-04-b（12-19 12:1x 复测：未完成，远端 hermes-opencode 停在 d75e8e1，本地领先 3 提交未推送）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未完成」",
    "source": {
     "file": "plan",
     "line": 288,
@@ -1573,7 +1632,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-04-b | 推送 hermes-opencode（含 2 个未推送提交） | origin（SSH） | 无 | git ls-remote --heads origin 的该分支 SHA＝本地 HEAD | B-04-a",
+   "raw": "B-04-b（12-19 12:1x 复测：未完成，远端 hermes-opencode 停在 d75e8e1，本地领先 3 提交未推送） | 推送 hermes-opencode（含 2 个未推送提交） | origin（SSH） | 无 | git ls-remote --heads origin 的该分支 SHA＝本地 HEAD | B-04-a",
    "deps": [
     "B-04-a"
    ],
@@ -1587,12 +1646,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:14",
    "key": "B-05-a",
-   "title": "B-05-a",
+   "title": "B-05-a（12-19 12:1x 复测：已完成，.github/workflows/image.yml 已入库）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已完成",
+   "statusRaw": "B-05-a（12-19 12:1x 复测：已完成，.github/workflows/image.yml 已入库）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已完成」",
    "source": {
     "file": "plan",
     "line": 289,
@@ -1601,7 +1660,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-05-a | 新增镜像构建发布工作流 | .github/workflows/image.yml | 无（Actions runner） | 工作流文件通过 actionlint 或至少 yamllint；permissions 含 packages: write | B-04-b",
+   "raw": "B-05-a（12-19 12:1x 复测：已完成，.github/workflows/image.yml 已入库） | 新增镜像构建发布工作流 | .github/workflows/image.yml | 无（Actions runner） | 工作流文件通过 actionlint 或至少 yamllint；permissions 含 packages: write | B-04-b",
    "deps": [
     "B-04-b"
    ],
@@ -1615,12 +1674,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:15",
    "key": "B-05-b",
-   "title": "B-05-b",
+   "title": "B-05-b（12-19 12:1x 复测：已首跑，sha-d75e8e1 于 08:1x～08:4x 曾公开可读；本轮匿名 tags/list 回 401＝现况读数不可得）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已首跑",
+   "statusRaw": "B-05-b（12-19 12:1x 复测：已首跑，sha-d75e8e1 于 08:1x～08:4x 曾公开可读；本轮匿名 tags/list 回 401＝现况读数不可得）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已首跑」",
    "source": {
     "file": "plan",
     "line": 290,
@@ -1629,7 +1688,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-05-b | 首跑取镜像 | ghcr | 无 | ghcr 上出现 git SHA 标签且指向当前提交；latest 只在默认分支出现 | B-05-a",
+   "raw": "B-05-b（12-19 12:1x 复测：已首跑，sha-d75e8e1 于 08:1x～08:4x 曾公开可读；本轮匿名 tags/list 回 401＝现况读数不可得） | 首跑取镜像 | ghcr | 无 | ghcr 上出现 git SHA 标签且指向当前提交；latest 只在默认分支出现 | B-05-a",
    "deps": [
     "B-05-a"
    ],
@@ -1643,12 +1702,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:16",
    "key": "B-05-c",
-   "title": "B-05-c",
+   "title": "B-05-c（12-19 12:1x 复测：未执行，目标机未定＝§6 第 4 行待业主）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-05-c（12-19 12:1x 复测：未执行，目标机未定＝§6 第 4 行待业主）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 291,
@@ -1657,11 +1716,11 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-05-c | ECS 侧引用镜像 | deploy/docker-compose.ecs.yml | api／worker | ECS docker compose pull 后 image ID 与 ghcr 一致 | B-05-b",
+   "raw": "B-05-c（12-19 12:1x 复测：未执行，目标机未定＝§6 第 4 行待业主） | ECS 侧引用镜像 | deploy/docker-compose.ecs.yml | api／worker | ECS docker compose pull 后 image ID 与 ghcr 一致 | B-05-b",
    "deps": [
     "B-05-b"
    ],
-   "ownerGate": false,
+   "ownerGate": true,
    "layers": [],
    "desc": "ECS 侧引用镜像",
    "evidence": null,
@@ -1671,12 +1730,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:17",
    "key": "B-06-a",
-   "title": "B-06-a",
+   "title": "B-06-a（暂缓：业主 12-19 08:2x 裁前端装载走通道 B＝独立静态服务、公网不开放，Vercel 关联未做）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "暂缓",
+   "statusRaw": "B-06-a（暂缓：业主 12-19 08:2x 裁前端装载走通道 B＝独立静态服务、公网不开放，Vercel 关联未做）",
+   "bucket": "词表 暂缓",
+   "statusFrom": "第 1 格（编号格）内嵌标记「暂缓」",
    "source": {
     "file": "plan",
     "line": 292,
@@ -1685,7 +1744,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-06-a | Vercel 项目关联仓库 | Vercel 控制台（仓外） | 无 | 项目 Git 集成页显示 hermes-opencode／main 两分支 | 业主授权建仓关联",
+   "raw": "B-06-a（暂缓：业主 12-19 08:2x 裁前端装载走通道 B＝独立静态服务、公网不开放，Vercel 关联未做） | Vercel 项目关联仓库 | Vercel 控制台（仓外） | 无 | 项目 Git 集成页显示 hermes-opencode／main 两分支 | 业主授权建仓关联",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -1697,12 +1756,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:18",
    "key": "B-06-b",
-   "title": "B-06-b",
+   "title": "B-06-b（暂缓：同上，VITE_API_URL 未设生产值）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "暂缓",
+   "statusRaw": "B-06-b（暂缓：同上，VITE_API_URL 未设生产值）",
+   "bucket": "词表 暂缓",
+   "statusFrom": "第 1 格（编号格）内嵌标记「暂缓」",
    "source": {
     "file": "plan",
     "line": 293,
@@ -1711,7 +1770,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-06-b | Root Directory 与环境变量 | Vercel 项目设置 | 无 | 构建日志出现 vite build 且产物目录 dist；VITE_API_URL 已设生产 | B-06-a、B-07-c",
+   "raw": "B-06-b（暂缓：同上，VITE_API_URL 未设生产值） | Root Directory 与环境变量 | Vercel 项目设置 | 无 | 构建日志出现 vite build 且产物目录 dist；VITE_API_URL 已设生产 | B-06-a、B-07-c",
    "deps": [
     "B-06-a",
     "B-07-c"
@@ -1726,12 +1785,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:19",
    "key": "B-06-c",
-   "title": "B-06-c",
+   "title": "B-06-c（暂缓：等价验证由 §11 v34 轮的独立静态服务交付，公网发布未执行）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "暂缓",
+   "statusRaw": "B-06-c（暂缓：等价验证由 §11 v34 轮的独立静态服务交付，公网发布未执行）",
+   "bucket": "词表 暂缓",
+   "statusFrom": "第 1 格（编号格）内嵌标记「暂缓」",
    "source": {
     "file": "plan",
     "line": 294,
@@ -1740,7 +1799,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-06-c | 首发布与判据 | 同上 | 无 | §5.6 四条判据齐（含产物内 API 地址字面检索命中） | B-06-b",
+   "raw": "B-06-c（暂缓：等价验证由 §11 v34 轮的独立静态服务交付，公网发布未执行） | 首发布与判据 | 同上 | 无 | §5.6 四条判据齐（含产物内 API 地址字面检索命中） | B-06-b",
    "deps": [
     "B-06-b"
    ],
@@ -1754,12 +1813,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:20",
    "key": "B-07-a",
-   "title": "B-07-a",
+   "title": "B-07-a（未开始：机器、域名与 TLS 待业主，见 §6 第 4 行）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未开始",
+   "statusRaw": "B-07-a（未开始：机器、域名与 TLS 待业主，见 §6 第 4 行）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未开始」",
    "source": {
     "file": "plan",
     "line": 295,
@@ -1768,7 +1827,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-07-a | ECS 机器、域名与 TLS | ECS 宿主 | 无 | 证书链有效、到期时间已登记 | 业主提供机器",
+   "raw": "B-07-a（未开始：机器、域名与 TLS 待业主，见 §6 第 4 行） | ECS 机器、域名与 TLS | ECS 宿主 | 无 | 证书链有效、到期时间已登记 | 业主提供机器",
    "deps": [],
    "ownerGate": true,
    "layers": [],
@@ -1780,12 +1839,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:21",
    "key": "B-07-b",
-   "title": "B-07-b",
+   "title": "B-07-b（未验证：deploy/docker-compose.ecs.yml 已在库，但未在目标机实测＝§9 第 6 项仍记 PENDING）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未验证",
+   "statusRaw": "B-07-b（未验证：deploy/docker-compose.ecs.yml 已在库，但未在目标机实测＝§9 第 6 项仍记 PENDING）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未验证」",
    "source": {
     "file": "plan",
     "line": 296,
@@ -1794,7 +1853,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-07-b | 写 ECS 覆盖件 | deploy/docker-compose.ecs.yml | postgres／redis（去发布端口） | docker compose -f … config 渲染结果内 postgres／redis 无 published 字段 | B-07-a",
+   "raw": "B-07-b（未验证：deploy/docker-compose.ecs.yml 已在库，但未在目标机实测＝§9 第 6 项仍记 PENDING） | 写 ECS 覆盖件 | deploy/docker-compose.ecs.yml | postgres／redis（去发布端口） | docker compose -f … config 渲染结果内 postgres／redis 无 published 字段 | B-07-a",
    "deps": [
     "B-07-a"
    ],
@@ -1808,12 +1867,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:22",
    "key": "B-07-c",
-   "title": "B-07-c",
+   "title": "B-07-c（未执行：无目标机）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-07-c（未执行：无目标机）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 297,
@@ -1822,7 +1881,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-07-c | 首次起栈 | ECS 宿主 | 六容器 | §5.7 五条判据齐，其中 ss -ltn 公网侧库端口 0 命中为硬闸 | B-07-b、B-05-c",
+   "raw": "B-07-c（未执行：无目标机） | 首次起栈 | ECS 宿主 | 六容器 | §5.7 五条判据齐，其中 ss -ltn 公网侧库端口 0 命中为硬闸 | B-07-b、B-05-c",
    "deps": [
     "B-07-b",
     "B-05-c"
@@ -1865,12 +1924,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:24",
    "key": "B-08-b",
-   "title": "B-08-b",
+   "title": "B-08-b（已实现（工作树）：tests/test_phase_b_e2e.py 561 行三枚节点，点名跑 2 过／1 跳／0 红；真实厂商线缺省跳过＝未验证）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已实现（工作树）",
+   "statusRaw": "B-08-b（已实现（工作树）：tests/test_phase_b_e2e.py 561 行三枚节点，点名跑 2 过／1 跳／0 红；真实厂商线缺省跳过＝未验证）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已实现（工作树）」",
    "source": {
     "file": "plan",
     "line": 299,
@@ -1879,7 +1938,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-08-b | 端到端联调测试 | 新增 tests/test_phase_b_e2e.py（测试代码，需业主点名） | 平台＋两运行时 | 用例覆盖两条真实链，且反证＝断掉 Key 时该用例必红 | B-08-a、B-02-d、B-03-d",
+   "raw": "B-08-b（已实现（工作树）：tests/test_phase_b_e2e.py 561 行三枚节点，点名跑 2 过／1 跳／0 红；真实厂商线缺省跳过＝未验证） | 端到端联调测试 | 新增 tests/test_phase_b_e2e.py（测试代码，需业主点名） | 平台＋两运行时 | 用例覆盖两条真实链，且反证＝断掉 Key 时该用例必红 | B-08-a、B-02-d、B-03-d",
    "deps": [
     "B-08-a",
     "B-02-d",
@@ -1897,12 +1956,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:275:25",
    "key": "B-08-c",
-   "title": "B-08-c",
+   "title": "B-08-c（已执行：最新全套入账 231 过／3 跳／0 红＝12-19 12:01，见 docs/model-marketplace-plan.md §16；本轮 0 次重跑）",
    "category": "实施子任务",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已执行",
+   "statusRaw": "B-08-c（已执行：最新全套入账 231 过／3 跳／0 红＝12-19 12:01，见 docs/model-marketplace-plan.md §16；本轮 0 次重跑）",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已执行」",
    "source": {
     "file": "plan",
     "line": 300,
@@ -1911,7 +1970,7 @@ window.HERMES_SNAPSHOT = {
     "section": "5. 实施方案（逐需求：文件路径＋改动点） › 5.9 任务拆分与依赖映射（子任务级，含容器归属与验证判据）"
    },
    "docTime": null,
-   "raw": "B-08-c | 全量测试与门禁执行 | pyproject.toml（testpaths = [\"tests\"]） | 无 | 执行记录＋通过数（现存量：12-18 14:1x 全量 94 过／0 红，出处＝台账 §18 末段；此前 92 过／2 红的两红已由业主点名改断言消除） | 业主点名",
+   "raw": "B-08-c（已执行：最新全套入账 231 过／3 跳／0 红＝12-19 12:01，见 docs/model-marketplace-plan.md §16；本轮 0 次重跑） | 全量测试与门禁执行 | pyproject.toml（testpaths = [\"tests\"]） | 无 | 执行记录＋通过数（现存量：12-18 14:1x 全量 94 过／0 红，出处＝台账 §18 末段；此前 92 过／2 红的两红已由业主点名改断言消除） | 业主点名",
    "deps": [],
    "ownerGate": true,
    "layers": [],
@@ -2235,12 +2294,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:1",
    "key": null,
-   "title": "通义千问 API Key",
+   "title": "通义千问 API Key（待业主：12:1x 复测运行时A 内仍 33 位假值，库内千问厂商行无密钥）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "待业主",
+   "statusRaw": "通义千问 API Key（待业主：12:1x 复测运行时A 内仍 33 位假值，库内千问厂商行无密钥）",
+   "bucket": "句首「待」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「待业主」",
    "source": {
     "file": "plan",
     "line": 395,
@@ -2249,7 +2308,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "通义千问 API Key | OPENCODE_AGENT_DEFAULT_API_KEY（容器内叫 OPENAI_API_KEY） | B-01、B-02",
+   "raw": "通义千问 API Key（待业主：12:1x 复测运行时A 内仍 33 位假值，库内千问厂商行无密钥） | OPENCODE_AGENT_DEFAULT_API_KEY（容器内叫 OPENAI_API_KEY） | B-01、B-02",
    "deps": [
     "B-01",
     "B-02"
@@ -2264,12 +2323,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:2",
    "key": null,
-   "title": "OpenAI API Key",
+   "title": "OpenAI API Key（待业主：12:1x 复测运行时B 内仍 33 位假值）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "待业主",
+   "statusRaw": "OpenAI API Key（待业主：12:1x 复测运行时B 内仍 33 位假值）",
+   "bucket": "句首「待」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「待业主」",
    "source": {
     "file": "plan",
     "line": 396,
@@ -2278,7 +2337,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "OpenAI API Key | OPENCODE_AGENT_2_API_KEY（同上） | B-01、B-03",
+   "raw": "OpenAI API Key（待业主：12:1x 复测运行时B 内仍 33 位假值） | OPENCODE_AGENT_2_API_KEY（同上） | B-01、B-03",
    "deps": [
     "B-01",
     "B-03"
@@ -2293,12 +2352,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:3",
    "key": null,
-   "title": "Vercel 项目（组织 ID＋项目 ID，或授权我建）",
+   "title": "Vercel 项目（组织 ID＋项目 ID，或授权我建）（暂缓：业主 12-19 08:2x 裁通道 B、公网不开放）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "暂缓",
+   "statusRaw": "Vercel 项目（组织 ID＋项目 ID，或授权我建）（暂缓：业主 12-19 08:2x 裁通道 B、公网不开放）",
+   "bucket": "词表 暂缓",
+   "statusFrom": "第 1 格（编号格）内嵌标记「暂缓」",
    "source": {
     "file": "plan",
     "line": 397,
@@ -2307,7 +2366,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "Vercel 项目（组织 ID＋项目 ID，或授权我建） | VERCEL_ORG_ID／VERCEL_PROJECT_ID，Root Directory＝web | B-06",
+   "raw": "Vercel 项目（组织 ID＋项目 ID，或授权我建）（暂缓：业主 12-19 08:2x 裁通道 B、公网不开放） | VERCEL_ORG_ID／VERCEL_PROJECT_ID，Root Directory＝web | B-06",
    "deps": [
     "B-06"
    ],
@@ -2321,12 +2380,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:4",
    "key": null,
-   "title": "后端部署目标平台与公网 HTTPS 地址",
+   "title": "后端部署目标平台与公网 HTTPS 地址（待业主：§9 待裁表第 4 行仍列为待业主提供）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "待业主",
+   "statusRaw": "后端部署目标平台与公网 HTTPS 地址（待业主：§9 待裁表第 4 行仍列为待业主提供）",
+   "bucket": "句首「待」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「待业主」",
    "source": {
     "file": "plan",
     "line": 398,
@@ -2335,7 +2394,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "后端部署目标平台与公网 HTTPS 地址 | 边界第 4 条已写明由业主指定 | B-07",
+   "raw": "后端部署目标平台与公网 HTTPS 地址（待业主：§9 待裁表第 4 行仍列为待业主提供） | 边界第 4 条已写明由业主指定 | B-07",
    "deps": [
     "B-07"
    ],
@@ -2349,12 +2408,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:5",
    "key": null,
-   "title": "GitHub 提交与推送（版本库写入只能业主本人）",
+   "title": "GitHub 提交与推送（版本库写入只能业主本人）（部分完成：提交已由业主执行至 85ce44b；12:1x 复测远端停在 d75e8e1＝本地领先 3）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "部分完成",
+   "statusRaw": "GitHub 提交与推送（版本库写入只能业主本人）（部分完成：提交已由业主执行至 85ce44b；12:1x 复测远端停在 d75e8e1＝本地领先 3）",
+   "bucket": "句首「部分」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「部分完成」",
    "source": {
     "file": "plan",
     "line": 399,
@@ -2363,7 +2422,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "GitHub 提交与推送（版本库写入只能业主本人） | origin（SSH，已可达） | B-04 及 B-05／B-06／B-08 全部下游",
+   "raw": "GitHub 提交与推送（版本库写入只能业主本人）（部分完成：提交已由业主执行至 85ce44b；12:1x 复测远端停在 d75e8e1＝本地领先 3） | origin（SSH，已可达） | B-04 及 B-05／B-06／B-08 全部下游",
    "deps": [
     "B-04",
     "B-05",
@@ -2380,12 +2439,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:6",
    "key": null,
-   "title": "远端读数通道",
+   "title": "远端读数通道（待业主：12:1x 复测 gh auth status＝令牌仍失效）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "待业主",
+   "statusRaw": "远端读数通道（待业主：12:1x 复测 gh auth status＝令牌仍失效）",
+   "bucket": "句首「待」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「待业主」",
    "source": {
     "file": "plan",
     "line": 400,
@@ -2394,7 +2453,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "远端读数通道 | 本机 gh 令牌已失效，需重新登录或另给只读令牌 | B-08 的「CI 全绿」验收",
+   "raw": "远端读数通道（待业主：12:1x 复测 gh auth status＝令牌仍失效） | 本机 gh 令牌已失效，需重新登录或另给只读令牌 | B-08 的「CI 全绿」验收",
    "deps": [
     "B-08"
    ],
@@ -2408,12 +2467,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:394:7",
    "key": null,
-   "title": "运行时出网通道",
+   "title": "运行时出网通道（部分完成：AMD 免费线 07:23 拨通 1 次；api.openai.com 12:1x 复测仍落 199.59.149.244＝未修）",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "部分完成",
+   "statusRaw": "运行时出网通道（部分完成：AMD 免费线 07:23 拨通 1 次；api.openai.com 12:1x 复测仍落 199.59.149.244＝未修）",
+   "bucket": "句首「部分」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「部分完成」",
    "source": {
     "file": "plan",
     "line": 401,
@@ -2422,7 +2481,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 6. 待业主提供的物料（缺一项即对应需求 BLOCKED）"
    },
    "docTime": null,
-   "raw": "运行时出网通道 | 容器 DNS 污染或代理暴露（§15 实测） | B-02、B-03、B-08 端到端",
+   "raw": "运行时出网通道（部分完成：AMD 免费线 07:23 拨通 1 次；api.openai.com 12:1x 复测仍落 199.59.149.244＝未修） | 容器 DNS 污染或代理暴露（§15 实测） | B-02、B-03、B-08 端到端",
    "deps": [
     "B-02",
     "B-03",
@@ -2440,10 +2499,10 @@ window.HERMES_SNAPSHOT = {
    "key": null,
    "title": "~~文档线是否入库~~ 已裁已落地",
    "category": "待业主物料",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "已裁已落地",
+   "statusRaw": "~~文档线是否入库~~ 已裁已落地",
+   "bucket": "句首「已」",
+   "statusFrom": "第 1 格（编号格）内嵌标记「已裁已落地」",
    "source": {
     "file": "plan",
     "line": 402,
@@ -2466,12 +2525,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:1",
    "key": null,
-   "title": "业主批准本件（验收第 6 条的门禁）",
+   "title": "业主批准本件（验收第 6 条的门禁） 现况：已批 PASS（批准记录＝§0 与 §11）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "PASS",
+   "statusRaw": "业主批准本件（验收第 6 条的门禁） 现况：已批 PASS（批准记录＝§0 与 §11）",
+   "bucket": "词表 PASS",
+   "statusFrom": "第 2 格内嵌标记「PASS」",
    "source": {
     "file": "plan",
     "line": 408,
@@ -2480,7 +2539,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "0 | 业主批准本件（验收第 6 条的门禁） | — | 批准记录入 §11",
+   "raw": "0 | 业主批准本件（验收第 6 条的门禁） 现况：已批 PASS（批准记录＝§0 与 §11） | — | 批准记录入 §11",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -2492,12 +2551,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:2",
    "key": null,
-   "title": "物料到位（§6 前四项）",
+   "title": "物料到位（§6 前四项） 现况：未完成（§6 八项里两把 Key、目标平台、远端通道均待业主）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未完成",
+   "statusRaw": "物料到位（§6 前四项） 现况：未完成（§6 八项里两把 Key、目标平台、远端通道均待业主）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 2 格内嵌标记「未完成」",
    "source": {
     "file": "plan",
     "line": 409,
@@ -2506,9 +2565,9 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "1 | 物料到位（§6 前四项） | 步 0 | 两把 Key 在仓外 deploy.env／平台 Secret 内可读，且未进版本库（git check-ignore 复测）",
+   "raw": "1 | 物料到位（§6 前四项） 现况：未完成（§6 八项里两把 Key、目标平台、远端通道均待业主） | 步 0 | 两把 Key 在仓外 deploy.env／平台 Secret 内可读，且未进版本库（git check-ignore 复测）",
    "deps": [],
-   "ownerGate": false,
+   "ownerGate": true,
    "layers": [],
    "desc": null,
    "evidence": "两把 Key 在仓外 deploy.env／平台 Secret 内可读，且未进版本库（git check-ignore 复测）",
@@ -2518,12 +2577,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:3",
    "key": "B-01",
-   "title": "B-01：两份 OpenCode Provider 模板落 deploy/，真 Key 注入两运行时",
+   "title": "B-01：两份 OpenCode Provider 模板落 deploy/，真 Key 注入两运行时 现况：未执行（两运行时 OPENAI_API_KEY 仍 33 位假值）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未执行",
+   "statusRaw": "B-01：两份 OpenCode Provider 模板落 deploy/，真 Key 注入两运行时 现况：未执行（两运行时 OPENAI_API_KEY 仍 33 位假值）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 2 格内嵌标记「未执行」",
    "source": {
     "file": "plan",
     "line": 410,
@@ -2532,7 +2591,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "2 | B-01：两份 OpenCode Provider 模板落 deploy/，真 Key 注入两运行时 | 步 1 | 容器内 OPENAI_API_KEY 长度＝真值长度且非 33 位假值（只报长度）",
+   "raw": "2 | B-01：两份 OpenCode Provider 模板落 deploy/，真 Key 注入两运行时 现况：未执行（两运行时 OPENAI_API_KEY 仍 33 位假值） | 步 1 | 容器内 OPENAI_API_KEY 长度＝真值长度且非 33 位假值（只报长度）",
    "deps": [],
    "ownerGate": false,
    "layers": [
@@ -2547,12 +2606,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:4",
    "key": "B-02",
-   "title": "B-02／B-03：写两卷 opencode.json＋改两 Agent 的 model，随下次正常重启生效",
+   "title": "B-02／B-03：写两卷 opencode.json＋改两 Agent 的 model，随下次正常重启生效 现况：部分完成（写卷与装载已过；真实厂商首轮经 AMD 线拨通 1 次，DashScope 分离未做）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "部分完成",
+   "statusRaw": "B-02／B-03：写两卷 opencode.json＋改两 Agent 的 model，随下次正常重启生效 现况：部分完成（写卷与装载已过；真实厂商首轮经 AMD 线拨通 1 次，DashScope 分离未做）",
+   "bucket": "句首「部分」",
+   "statusFrom": "第 2 格内嵌标记「部分完成」",
    "source": {
     "file": "plan",
     "line": 411,
@@ -2561,7 +2620,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "3 | B-02／B-03：写两卷 opencode.json＋改两 Agent 的 model，随下次正常重启生效 | 步 2，且 §16 已批的 gpt-4o-mini 声明一并写入 | 重启后 /config 的 hermes.models 含目标型号；一轮任务返回非空且来源为真实厂商",
+   "raw": "3 | B-02／B-03：写两卷 opencode.json＋改两 Agent 的 model，随下次正常重启生效 现况：部分完成（写卷与装载已过；真实厂商首轮经 AMD 线拨通 1 次，DashScope 分离未做） | 步 2，且 §16 已批的 gpt-4o-mini 声明一并写入 | 重启后 /config 的 hermes.models 含目标型号；一轮任务返回非空且来源为真实厂商",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -2573,12 +2632,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:5",
    "key": "B-04",
-   "title": "B-04：业主提交并推送（含 18c1e70／1931a4a ＋ 工作树 18 项）",
+   "title": "B-04：业主提交并推送（含 18c1e70／1931a4a ＋ 工作树 18 项） 现况：未完成（远端 d75e8e1，本地领先 3 提交）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未完成",
+   "statusRaw": "B-04：业主提交并推送（含 18c1e70／1931a4a ＋ 工作树 18 项） 现况：未完成（远端 d75e8e1，本地领先 3 提交）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 2 格内嵌标记「未完成」",
    "source": {
     "file": "plan",
     "line": 412,
@@ -2587,7 +2646,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "4 | B-04：业主提交并推送（含 18c1e70／1931a4a ＋ 工作树 18 项） | 步 3 | git ls-remote 上 hermes-opencode 的 SHA＝本地 HEAD；git status --porcelain 干净",
+   "raw": "4 | B-04：业主提交并推送（含 18c1e70／1931a4a ＋ 工作树 18 项） 现况：未完成（远端 d75e8e1，本地领先 3 提交） | 步 3 | git ls-remote 上 hermes-opencode 的 SHA＝本地 HEAD；git status --porcelain 干净",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -2599,12 +2658,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:6",
    "key": "B-08",
-   "title": "B-08：CI 首跑＋端到端用例（需点名授权）",
+   "title": "B-08：CI 首跑＋端到端用例（需点名授权） 现况：未完成（CI 已首跑＝backend 红于 Unit and API tests；端到端真实线未执行）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未完成",
+   "statusRaw": "B-08：CI 首跑＋端到端用例（需点名授权） 现况：未完成（CI 已首跑＝backend 红于 Unit and API tests；端到端真实线未执行）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 2 格内嵌标记「未完成」",
    "source": {
     "file": "plan",
     "line": 413,
@@ -2613,7 +2672,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "5 | B-08：CI 首跑＋端到端用例（需点名授权） | 步 4 | Actions 三 job 全绿读数；端到端用例真实非空 diff",
+   "raw": "5 | B-08：CI 首跑＋端到端用例（需点名授权） 现况：未完成（CI 已首跑＝backend 红于 Unit and API tests；端到端真实线未执行） | 步 4 | Actions 三 job 全绿读数；端到端用例真实非空 diff",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -2625,12 +2684,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:7",
    "key": "B-05",
-   "title": "B-05：镜像构建发布工作流",
+   "title": "B-05：镜像构建发布工作流 现况：部分完成（sha-d75e8e1 已发布；image.yml 触发面收窄件未推送）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "部分完成",
+   "statusRaw": "B-05：镜像构建发布工作流 现况：部分完成（sha-d75e8e1 已发布；image.yml 触发面收窄件未推送）",
+   "bucket": "句首「部分」",
+   "statusFrom": "第 2 格内嵌标记「部分完成」",
    "source": {
     "file": "plan",
     "line": 414,
@@ -2639,7 +2698,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "6 | B-05：镜像构建发布工作流 | 步 4 | ghcr 上出现 latest 与 git SHA 双标签，且 SHA 标签对应当前提交",
+   "raw": "6 | B-05：镜像构建发布工作流 现况：部分完成（sha-d75e8e1 已发布；image.yml 触发面收窄件未推送） | 步 4 | ghcr 上出现 latest 与 git SHA 双标签，且 SHA 标签对应当前提交",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -2651,12 +2710,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:8",
    "key": "B-06",
-   "title": "B-06：Vercel 发布（Root Directory＝web、VITE_API_URL＝步 8 的公网地址；若先于步 8 则用占位并预告重发）",
+   "title": "B-06：Vercel 发布（Root Directory＝web、VITE_API_URL＝步 8 的公网地址；若先于步 8 则用占位并预告重发） 现况：暂缓（业主 12-19 08:2x 裁通道 B、公网不开放）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "暂缓",
+   "statusRaw": "B-06：Vercel 发布（Root Directory＝web、VITE_API_URL＝步 8 的公网地址；若先于步 8 则用占位并预告重发） 现况：暂缓（业主 12-19 08:2x 裁通道 B、公网不开放）",
+   "bucket": "词表 暂缓",
+   "statusFrom": "第 2 格内嵌标记「暂缓」",
    "source": {
     "file": "plan",
     "line": 415,
@@ -2665,7 +2724,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "7 | B-06：Vercel 发布（Root Directory＝web、VITE_API_URL＝步 8 的公网地址；若先于步 8 则用占位并预告重发） | 步 4 | 公网 URL 打开后台页非空白、能登录取数、控制台无报错",
+   "raw": "7 | B-06：Vercel 发布（Root Directory＝web、VITE_API_URL＝步 8 的公网地址；若先于步 8 则用占位并预告重发） 现况：暂缓（业主 12-19 08:2x 裁通道 B、公网不开放） | 步 4 | 公网 URL 打开后台页非空白、能登录取数、控制台无报错",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -2677,12 +2736,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:9",
    "key": "B-07",
-   "title": "B-07：后端上云并配 CORS_ALLOWED_ORIGINS",
+   "title": "B-07：后端上云并配 CORS_ALLOWED_ORIGINS 现况：未开始（目标平台待业主）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未开始",
+   "statusRaw": "B-07：后端上云并配 CORS_ALLOWED_ORIGINS 现况：未开始（目标平台待业主）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 2 格内嵌标记「未开始」",
    "source": {
     "file": "plan",
     "line": 416,
@@ -2691,9 +2750,9 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "8 | B-07：后端上云并配 CORS_ALLOWED_ORIGINS | 步 6（镜像）＋业主定平台 | 公网 HTTPS API 健康检查 200；前端跨域取数成功",
+   "raw": "8 | B-07：后端上云并配 CORS_ALLOWED_ORIGINS 现况：未开始（目标平台待业主） | 步 6（镜像）＋业主定平台 | 公网 HTTPS API 健康检查 200；前端跨域取数成功",
    "deps": [],
-   "ownerGate": false,
+   "ownerGate": true,
    "layers": [],
    "desc": null,
    "evidence": "公网 HTTPS API 健康检查 200；前端跨域取数成功",
@@ -2703,12 +2762,12 @@ window.HERMES_SNAPSHOT = {
   {
    "id": "plan:407:10",
    "key": "B-02",
-   "title": "公网端到端复跑 B-02／B-03 两条链",
+   "title": "公网端到端复跑 B-02／B-03 两条链 现况：未开始（依赖步 7＋8）",
    "category": "实施顺序",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "该表无状态列且行内无词表标记，按「文档未标注」处理",
+   "status": "未开始",
+   "statusRaw": "公网端到端复跑 B-02／B-03 两条链 现况：未开始（依赖步 7＋8）",
+   "bucket": "句首「未」",
+   "statusFrom": "第 2 格内嵌标记「未开始」",
    "source": {
     "file": "plan",
     "line": 417,
@@ -2717,7 +2776,7 @@ window.HERMES_SNAPSHOT = {
     "section": "阶段B（真实厂商接入与公网发布）需求唯一源与实施方案 › 7. 实施顺序"
    },
    "docTime": null,
-   "raw": "9 | 公网端到端复跑 B-02／B-03 两条链 | 步 7＋8 | 页面上两 Agent 各出一次真实模型回复，读数入台账",
+   "raw": "9 | 公网端到端复跑 B-02／B-03 两条链 现况：未开始（依赖步 7＋8） | 步 7＋8 | 页面上两 Agent 各出一次真实模型回复，读数入台账",
    "deps": [],
    "ownerGate": false,
    "layers": [],
@@ -3012,12 +3071,12 @@ window.HERMES_SNAPSHOT = {
     "section": "10. 门禁与状态 › 10.1 后续汇报的三档口径（业主 12-18 18:0x 第 3 项要求，强制）"
    },
    "docTime": "2026-12-18",
-   "raw": "未执行的真实请求 | 到厂商端点的实际业务调用 | 只有 200＋非空正文才算命中，其余记未执行／BLOCKED | 两家厂商真实请求 0 次；容器出网仍被 DNS 污染（台账 §20.10），拨号失败不计入 N-3 失效",
+   "raw": "未执行的真实请求 | 到厂商端点的实际业务调用 | 只有 200＋非空正文才算命中，其余记未执行／BLOCKED | 现值＝真实厂商业务调用已发生 1 次＝12-19 07:23:06 现役全链路（API 202 → 落库 → Redis → worker → httpx POST https://developer.amd.com.cn/radeon/api/v1/chat/completions HTTP 200 → 终态 succeeded，应答 \"ping\"、用量 39、厂商回传 cost=7.28e-06，台账 §21.22）；格内原句「两家厂商真实请求 0 次」＝12-18 18:0x 时点值，保留为历史判据。仍未拨两条＝OpenRouter 免费线（密钥真实存在但 0 个 Agent 绑定）与第二种线协议（六行厂商 protocol 全为 openai-chat-completions，无对象行）；api.openai.com 在容器内解析仍被 DNS 污染（§20.10 未变），拨号失败不计入 N-3 失效",
    "deps": [],
    "ownerGate": false,
    "layers": [],
    "desc": null,
-   "evidence": "两家厂商真实请求 0 次；容器出网仍被 DNS 污染（台账 §20.10），拨号失败不计入 N-3 失效",
+   "evidence": "现值＝真实厂商业务调用已发生 1 次＝12-19 07:23:06 现役全链路（API 202 → 落库 → Redis → worker → httpx POST https://developer.amd.com.cn/radeon/api/v1/chat/completions HTTP 200 → 终态 succeeded，应答 \"ping\"、用量 39、厂商回传 cost=7.28e-06，台账 §21.22）；格内原句「两家厂商真实请求 0 次」＝12-18 18:0x 时点值，保留为历史判据。仍未拨两条＝OpenRouter 免费线（密钥真实存在但 0 个 Agent 绑定）与第二种线协议（六行厂商 protocol 全为 openai-chat-completions，无对象行）；api.openai.com 在容器内解析仍被 DNS 污染（§20.10 未变），拨号失败不计入 N-3 失效",
    "anchor": null,
    "tier": null
   },
@@ -3056,7 +3115,7 @@ window.HERMES_SNAPSHOT = {
    "title": "2 仓内测试",
    "category": "状态五分",
    "status": "PASS（业主 12-19 04:5x 收口第 4 ",
-   "statusRaw": "PASS（业主 12-19 04:5x 收口第 4 项）＝149 过／0 红，新契约已有仓内用例，真实厂商仍 0 验证；本轮无代码改动，不要求重复跑测试；该读数不代表真实厂商验证通过。标注由业主 12-19 03:1x 裁定改写（其 12-19 第 2 项原句「仍有 8 红，不能标记测试 PASS」＝12-18 时点值，自本行起作废并保留为历史判据）",
+   "statusRaw": "PASS（业主 12-19 04:5x 收口第 4 项；12-19 08:1x 按业主点名改格）＝204 过／2 跳／0 红／退出码 0（12-19 06:13:01 全套实跑，台账 §21.19 第五档），新契约已有仓内用例，真实厂商不由仓内用例证明；原标注「149 过／0 红」＝12-19 03:0x 时点值，保留为历史判据；本轮无代码改动，不要求重复跑测试；该读数不代表真实厂商验证通过**。标注由业主 12-19 03:1x 裁定改写（其 12-19 第 2 项原句「仍有 8 红，不能标记测试 PASS」＝12-18 时点值，自本行起作废并保留为历史判据）",
    "bucket": "词表 PASS",
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
@@ -3067,12 +3126,12 @@ window.HERMES_SNAPSHOT = {
     "section": "10. 门禁与状态 › 10.2 本轮状态五分（业主 12-19 指令，强制分档记录）"
    },
    "docTime": "2026-12-19",
-   "raw": "2 仓内测试 | PASS（业主 12-19 04:5x 收口第 4 项）＝149 过／0 红，新契约已有仓内用例，真实厂商仍 0 验证；本轮无代码改动，不要求重复跑测试；该读数不代表真实厂商验证通过。标注由业主 12-19 03:1x 裁定改写（其 12-19 第 2 项原句「仍有 8 红，不能标记测试 PASS」＝12-18 时点值，自本行起作废并保留为历史判据） | 本侧 12-19 01:5x 按点名复跑实测＝95 过／0 红／退出码 0（.venv/bin/python -m pytest tests -q，1.85 s；节点分解 26＋25＋17＋13＋7＋6＋1＝95）；成因＝§23.10 的三组同步已在盘上，本侧测试代码 0 行改动。是否据此撤除「8 红」标注由业主裁——本件只登记新读数、未改业主原句（台账 §21.9.6）。绿的半径同时限定：01:5x 那次读数只证旧契约未回归（当时新契约键在 tests/ 内 0 命中）。03:0x 复跑＝149 过／0 红／退出码 0（＋54 节点，新契约六面已有仓内用例并以 17 项变异反证证其非恒真），仍不构成真实厂商验证；业主「仍有 8 红」原句照录未改",
+   "raw": "2 仓内测试 | PASS（业主 12-19 04:5x 收口第 4 项；12-19 08:1x 按业主点名改格）＝204 过／2 跳／0 红／退出码 0（12-19 06:13:01 全套实跑，台账 §21.19 第五档），新契约已有仓内用例，真实厂商不由仓内用例证明；原标注「149 过／0 红」＝12-19 03:0x 时点值，保留为历史判据；本轮无代码改动，不要求重复跑测试；该读数不代表真实厂商验证通过**。标注由业主 12-19 03:1x 裁定改写（其 12-19 第 2 项原句「仍有 8 红，不能标记测试 PASS」＝12-18 时点值，自本行起作废并保留为历史判据） | 本侧 12-19 01:5x 按点名复跑实测＝95 过／0 红／退出码 0（.venv/bin/python -m pytest tests -q，1.85 s；节点分解 26＋25＋17＋13＋7＋6＋1＝95）；成因＝§23.10 的三组同步已在盘上，本侧测试代码 0 行改动。是否据此撤除「8 红」标注由业主裁——本件只登记新读数、未改业主原句（台账 §21.9.6）。绿的半径同时限定：01:5x 那次读数只证旧契约未回归（当时新契约键在 tests/ 内 0 命中）。03:0x 复跑＝149 过／0 红／退出码 0（＋54 节点，新契约六面已有仓内用例并以 17 项变异反证证其非恒真），仍不构成真实厂商验证；业主「仍有 8 红」原句照录未改。08:1x 改格补记＝① 入账值 204 本身仍是时点值：其后被测树又变（app/routes/agents.py 06:10／tests/test_n",
    "deps": [],
    "ownerGate": true,
    "layers": [],
    "desc": null,
-   "evidence": "本侧 12-19 01:5x 按点名复跑实测＝95 过／0 红／退出码 0（.venv/bin/python -m pytest tests -q，1.85 s；节点分解 26＋25＋17＋13＋7＋6＋1＝95）；成因＝§23.10 的三组同步已在盘上，本侧测试代码 0 行改动。是否据此撤除「8 红」标注由业主裁——本件只登记新读数、未改业主原句（台账 §21.9.6）。绿的半径同时限定：01:5x 那次读数只证旧契约未回归（当时新契约键在 tests/ 内 0 命中）。03:0x 复跑＝149 过／0 红／退出码 0（＋54 节点，新契约六面已有仓内用例并以 17 项变异反证证其非恒真），仍不构成真实厂商验证；业主「仍有 8 红」原句照录未改",
+   "evidence": "本侧 12-19 01:5x 按点名复跑实测＝95 过／0 红／退出码 0（.venv/bin/python -m pytest tests -q，1.85 s；节点分解 26＋25＋17＋13＋7＋6＋1＝95）；成因＝§23.10 的三组同步已在盘上，本侧测试代码 0 行改动。是否据此撤除「8 红」标注由业主裁——本件只登记新读数、未改业主原句（台账 §21.9.6）。绿的半径同时限定：01:5x 那次读数只证旧契约未回归（当时新契约键在 tests/ 内 0 命中）。03:0x 复跑＝149 过／0 红／退出码 0（＋54 节点，新契约六面已有仓内用例并以 17 项变异反证证其非恒真），仍不构成真实厂商验证；业主「仍有 8 红」原句照录未改。08:1x 改格补记＝① 入账值 204 本身仍是时点值：其后被测树又变（app/routes/agents.py 06:10／tests/test_namespaced_model_binding.py 06:11 新增／tests/test_phase_b_e2e.py 07:32），07:3x 之后各轮自报「全套未跑」⇒ 现况＝全套未跑",
    "anchor": null,
    "tier": null
   },
@@ -3160,7 +3219,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:1",
+   "id": "ledger:148:1",
    "key": "A-1",
    "title": "A-1 无 git 可执行（负控制）",
    "category": "阶段A逐项实测",
@@ -3170,8 +3229,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 140,
-    "table": 139,
+    "line": 149,
+    "table": 148,
     "row": 1,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3186,7 +3245,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:2",
+   "id": "ledger:148:2",
    "key": "A-2",
    "title": "A-2 运行中补装 git 能否补救",
    "category": "阶段A逐项实测",
@@ -3196,8 +3255,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 141,
-    "table": 139,
+    "line": 150,
+    "table": 148,
     "row": 2,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3212,7 +3271,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:3",
+   "id": "ledger:148:3",
    "key": null,
    "title": "A-2b 属主闸",
    "category": "阶段A逐项实测",
@@ -3222,8 +3281,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 142,
-    "table": 139,
+    "line": 151,
+    "table": 148,
     "row": 3,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3238,7 +3297,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:4",
+   "id": "ledger:148:4",
    "key": "A-3",
    "title": "A-3 模型 turn → 工具 → 落盘",
    "category": "阶段A逐项实测",
@@ -3248,8 +3307,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 143,
-    "table": 139,
+    "line": 152,
+    "table": 148,
     "row": 4,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3264,7 +3323,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:5",
+   "id": "ledger:148:5",
    "key": "A-4",
    "title": "A-4 diff 取法",
    "category": "阶段A逐项实测",
@@ -3274,8 +3333,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 144,
-    "table": 139,
+    "line": 153,
+    "table": 148,
     "row": 5,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3290,7 +3349,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:6",
+   "id": "ledger:148:6",
    "key": "A-5",
    "title": "A-5 有 git 无 .git（反控制）",
    "category": "阶段A逐项实测",
@@ -3300,8 +3359,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 145,
-    "table": 139,
+    "line": 154,
+    "table": 148,
     "row": 6,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3316,7 +3375,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:139:7",
+   "id": "ledger:148:7",
    "key": null,
    "title": "快照实物",
    "category": "阶段A逐项实测",
@@ -3326,8 +3385,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 4 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 146,
-    "table": 139,
+    "line": 155,
+    "table": 148,
     "row": 7,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 2. 阶段 A 逐项实测（A-1～A-5）"
    },
@@ -3342,7 +3401,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:834:1",
+   "id": "ledger:844:1",
    "key": null,
    "title": "Provider 正确命中 hermes",
    "category": "业主验收条",
@@ -3352,8 +3411,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 835,
-    "table": 834,
+    "line": 845,
+    "table": 844,
     "row": 1,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）"
    },
@@ -3370,7 +3429,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:834:2",
+   "id": "ledger:844:2",
    "key": null,
    "title": "Model 用实际配置值而非代码固定值",
    "category": "业主验收条",
@@ -3380,8 +3439,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 836,
-    "table": 834,
+    "line": 846,
+    "table": 844,
     "row": 2,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）"
    },
@@ -3396,7 +3455,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:834:3",
+   "id": "ledger:844:3",
    "key": null,
    "title": "API、Worker 解析结果一致",
    "category": "业主验收条",
@@ -3406,8 +3465,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 837,
-    "table": 834,
+    "line": 847,
+    "table": 844,
     "row": 3,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）"
    },
@@ -3422,7 +3481,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:834:4",
+   "id": "ledger:844:4",
    "key": null,
    "title": "自定义端点鉴权成功",
    "category": "业主验收条",
@@ -3432,8 +3491,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 838,
-    "table": 834,
+    "line": 848,
+    "table": 844,
     "row": 4,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）"
    },
@@ -3450,7 +3509,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:834:5",
+   "id": "ledger:844:5",
    "key": null,
    "title": "两个 Agent 均完成真实模型调用",
    "category": "业主验收条",
@@ -3460,8 +3519,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 839,
-    "table": 834,
+    "line": 849,
+    "table": 844,
     "row": 5,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）"
    },
@@ -3478,7 +3537,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:834:6",
+   "id": "ledger:844:6",
    "key": null,
    "title": "后续切换 Model 不改业务代码",
    "category": "业主验收条",
@@ -3488,8 +3547,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 840,
-    "table": 834,
+    "line": 850,
+    "table": 844,
     "row": 6,
     "section": "2026-12-18 05:4x／07:0x 阶段 A 非空 diff 机制验证（正式报告） › 15. Provider／Model 分离落地、重启后栈恢复与窄屏修复（12-18 13:0x～13:2x，业主「Provider 与 Model 分离」四条裁定）"
    },
@@ -3504,7 +3563,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:1",
+   "id": "ledger:1123:1",
    "key": null,
    "title": "1 供应商层",
    "category": "架构层差距",
@@ -3514,8 +3573,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1114,
-    "table": 1113,
+    "line": 1124,
+    "table": 1123,
     "row": 1,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3530,7 +3589,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:2",
+   "id": "ledger:1123:2",
    "key": null,
    "title": "2 API 接口层",
    "category": "架构层差距",
@@ -3540,8 +3599,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1115,
-    "table": 1113,
+    "line": 1125,
+    "table": 1123,
     "row": 2,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3556,7 +3615,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:3",
+   "id": "ledger:1123:3",
    "key": null,
    "title": "3 模型层",
    "category": "架构层差距",
@@ -3566,8 +3625,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1116,
-    "table": 1113,
+    "line": 1126,
+    "table": 1123,
     "row": 3,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3584,7 +3643,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:4",
+   "id": "ledger:1123:4",
    "key": null,
    "title": "4 Agent 层",
    "category": "架构层差距",
@@ -3594,8 +3653,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1117,
-    "table": 1113,
+    "line": 1127,
+    "table": 1123,
     "row": 4,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3610,7 +3669,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:5",
+   "id": "ledger:1123:5",
    "key": null,
    "title": "5 任务路由层",
    "category": "架构层差距",
@@ -3620,8 +3679,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1118,
-    "table": 1113,
+    "line": 1128,
+    "table": 1123,
     "row": 5,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3636,7 +3695,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:6",
+   "id": "ledger:1123:6",
    "key": null,
    "title": "6 故障处理层",
    "category": "架构层差距",
@@ -3646,8 +3705,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1119,
-    "table": 1113,
+    "line": 1129,
+    "table": 1123,
     "row": 6,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3662,7 +3721,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1113:7",
+   "id": "ledger:1123:7",
    "key": null,
    "title": "7 Embedding 层",
    "category": "架构层差距",
@@ -3672,8 +3731,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1120,
-    "table": 1113,
+    "line": 1130,
+    "table": 1123,
     "row": 7,
     "section": "21. 阶段B 方案口径指针（12-18 14:1x～14:3x 三笔追加，17:5x 改号并同步现况） › 22. 通用多供应商架构的现状取证与差距登记（12-18 18:1x，业主方向裁定后的只读复核，只登记不实施）"
    },
@@ -3688,7 +3747,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:1",
+   "id": "ledger:1195:1",
    "key": "C-1",
    "title": "C-1 厂商清单来源",
    "category": "C项裁定",
@@ -3698,8 +3757,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1186,
-    "table": 1185,
+    "line": 1196,
+    "table": 1195,
     "row": 1,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3714,7 +3773,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:2",
+   "id": "ledger:1195:2",
    "key": "C-2",
    "title": "C-2 协议转换位置",
    "category": "C项裁定",
@@ -3724,8 +3783,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1187,
-    "table": 1185,
+    "line": 1197,
+    "table": 1195,
     "row": 2,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3740,7 +3799,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:3",
+   "id": "ledger:1195:3",
    "key": "C-3",
    "title": "C-3 型号标识写法",
    "category": "C项裁定",
@@ -3750,8 +3809,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1188,
-    "table": 1185,
+    "line": 1198,
+    "table": 1195,
     "row": 3,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3766,7 +3825,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:4",
+   "id": "ledger:1195:4",
    "key": "C-4",
    "title": "C-4 Agent 侧地址",
    "category": "C项裁定",
@@ -3776,8 +3835,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1189,
-    "table": 1185,
+    "line": 1199,
+    "table": 1195,
     "row": 4,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3792,7 +3851,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:5",
+   "id": "ledger:1195:5",
    "key": "C-5",
    "title": "C-5 路由维度",
    "category": "C项裁定",
@@ -3802,8 +3861,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1190,
-    "table": 1185,
+    "line": 1200,
+    "table": 1195,
     "row": 5,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3818,7 +3877,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:6",
+   "id": "ledger:1195:6",
    "key": "C-6",
    "title": "C-6 降级归属",
    "category": "C项裁定",
@@ -3828,8 +3887,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1191,
-    "table": 1185,
+    "line": 1201,
+    "table": 1195,
     "row": 6,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3844,7 +3903,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:7",
+   "id": "ledger:1195:7",
    "key": "C-7",
    "title": "C-7 Embedding 独立性",
    "category": "C项裁定",
@@ -3854,8 +3913,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1192,
-    "table": 1185,
+    "line": 1202,
+    "table": 1195,
     "row": 7,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3872,7 +3931,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1185:8",
+   "id": "ledger:1195:8",
    "key": "C-8",
    "title": "C-8 运行时层 OpenCode Provider 粒度",
    "category": "C项裁定",
@@ -3882,8 +3941,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 5 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1193,
-    "table": 1185,
+    "line": 1203,
+    "table": 1195,
     "row": 8,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 23.1 八项裁定（裁定／依据／落地件／状态）"
    },
@@ -3902,7 +3961,7 @@ window.HERMES_SNAPSHOT = {
    "tier": "状态五分：4 运行时层"
   },
   {
-   "id": "ledger:1428:1",
+   "id": "ledger:1438:1",
    "key": null,
    "title": "1 平台层代码",
    "category": "状态五分（另侧）",
@@ -3912,8 +3971,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1429,
-    "table": 1428,
+    "line": 1439,
+    "table": 1438,
     "row": 1,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 21.8 业主 12-19 指令收录：分层分工定档、状态五分、完成度表述更正（12-19 01:3x～01:4x，本轮＝文档轮，代码／配置／容器／测试 0 次）"
    },
@@ -3931,7 +3990,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1428:2",
+   "id": "ledger:1438:2",
    "key": null,
    "title": "2 仓内测试",
    "category": "状态五分（另侧）",
@@ -3941,8 +4000,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1430,
-    "table": 1428,
+    "line": 1440,
+    "table": 1438,
     "row": 2,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 21.8 业主 12-19 指令收录：分层分工定档、状态五分、完成度表述更正（12-19 01:3x～01:4x，本轮＝文档轮，代码／配置／容器／测试 0 次）"
    },
@@ -3957,7 +4016,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1428:3",
+   "id": "ledger:1438:3",
    "key": null,
    "title": "3 真实厂商接线",
    "category": "状态五分（另侧）",
@@ -3967,8 +4026,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1431,
-    "table": 1428,
+    "line": 1441,
+    "table": 1438,
     "row": 3,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 21.8 业主 12-19 指令收录：分层分工定档、状态五分、完成度表述更正（12-19 01:3x～01:4x，本轮＝文档轮，代码／配置／容器／测试 0 次）"
    },
@@ -3983,7 +4042,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1428:4",
+   "id": "ledger:1438:4",
    "key": null,
    "title": "4 运行时层",
    "category": "状态五分（另侧）",
@@ -3993,8 +4052,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1432,
-    "table": 1428,
+    "line": 1442,
+    "table": 1438,
     "row": 4,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 21.8 业主 12-19 指令收录：分层分工定档、状态五分、完成度表述更正（12-19 01:3x～01:4x，本轮＝文档轮，代码／配置／容器／测试 0 次）"
    },
@@ -4012,7 +4071,7 @@ window.HERMES_SNAPSHOT = {
    "tier": null
   },
   {
-   "id": "ledger:1428:5",
+   "id": "ledger:1438:5",
    "key": null,
    "title": "5 文档",
    "category": "状态五分（另侧）",
@@ -4022,8 +4081,8 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "取状态列第 2 格首句；句中出现 PASS／FAIL 不参与归类",
    "source": {
     "file": "ledger",
-    "line": 1433,
-    "table": 1428,
+    "line": 1443,
+    "table": 1438,
     "row": 5,
     "section": "23. C-1～C-8 自行裁定与落地（12-18 18:2x～18:4x，业主指令「C-1～C-8 由你自行裁定和落地」） › 21.8 业主 12-19 指令收录：分层分工定档、状态五分、完成度表述更正（12-19 01:3x～01:4x，本轮＝文档轮，代码／配置／容器／测试 0 次）"
    },
@@ -5106,23 +5165,23 @@ window.HERMES_SNAPSHOT = {
    "key": "N-1",
    "title": "10. N-1 修复与回归（12-18 07:3x～08:1x，本批已实施）",
    "category": "缺陷",
-   "status": "收敛",
+   "status": "已修",
    "statusRaw": "10. N-1 修复与回归（12-18 07:3x～08:1x，本批已实施）",
-   "bucket": "词表 收敛",
-   "statusFrom": "本节正文第 363 行命中「收敛」",
+   "bucket": "句首「已」",
+   "statusFrom": "本节正文第 345 行命中「已修」",
    "source": {
     "file": "ledger",
-    "line": 334,
+    "line": 343,
     "table": null,
     "row": null,
-    "section": "章节标题（另有 1 处提及：334）"
+    "section": "章节标题（另有 1 处提及：343）"
    },
    "docTime": "2026-12-18",
    "raw": "10. N-1 修复与回归（12-18 07:3x～08:1x，本批已实施）",
    "deps": [],
    "ownerGate": false,
    "layers": [],
-   "desc": "缺陷编号 N-1；出处口径＝章节标题（另有 1 处提及：334）",
+   "desc": "缺陷编号 N-1；出处口径＝章节标题（另有 1 处提及：343）",
    "evidence": null,
    "anchor": null,
    "tier": null
@@ -5138,7 +5197,7 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "正文首次提及行内嵌标记「BLOCKED」",
    "source": {
     "file": "ledger",
-    "line": 257,
+    "line": 266,
     "table": null,
     "row": null,
     "section": "台账内无同名章节标题，仅正文提及（状态取该行）"
@@ -5158,23 +5217,23 @@ window.HERMES_SNAPSHOT = {
    "key": "N-3",
    "title": "14.3 N-3 冷目录实例首轮竞态（按 Owner 裁定登记为已定位缺陷；建议有限重试、不做预热机制；本批未改代码）",
    "category": "缺陷",
-   "status": null,
-   "statusRaw": null,
-   "bucket": "未标注",
-   "statusFrom": "章节标题（另有 2 处提及：922, 991）",
+   "status": "PASS",
+   "statusRaw": "14.3 N-3 冷目录实例首轮竞态（按 Owner 裁定登记为已定位缺陷；建议有限重试、不做预热机制；本批未改代码）",
+   "bucket": "词表 PASS",
+   "statusFrom": "本节正文第 792 行命中「PASS」",
    "source": {
     "file": "ledger",
-    "line": 776,
+    "line": 785,
     "table": null,
     "row": null,
-    "section": "章节标题（另有 2 处提及：922, 991）"
+    "section": "章节标题（另有 2 处提及：932, 1001）"
    },
    "docTime": null,
    "raw": "14.3 N-3 冷目录实例首轮竞态（按 Owner 裁定登记为已定位缺陷；建议有限重试、不做预热机制；本批未改代码）",
    "deps": [],
    "ownerGate": false,
    "layers": [],
-   "desc": "缺陷编号 N-3；出处口径＝章节标题（另有 2 处提及：922, 991）",
+   "desc": "缺陷编号 N-3；出处口径＝章节标题（另有 2 处提及：932, 1001）",
    "evidence": null,
    "anchor": null,
    "tier": "汇报档三档：盘上／卷内／现役进程里实际存在且当轮读过的值"
@@ -5190,17 +5249,17 @@ window.HERMES_SNAPSHOT = {
    "statusFrom": "章节标题内嵌标记「未修」",
    "source": {
     "file": "ledger",
-    "line": 785,
+    "line": 795,
     "table": null,
     "row": null,
-    "section": "章节标题（另有 2 处提及：882, 991）"
+    "section": "章节标题（另有 2 处提及：892, 1001）"
    },
    "docTime": null,
    "raw": "14.4 N-4 hermes provider 未声明 Agent 的默认模型（本批新发现，未修）",
    "deps": [],
    "ownerGate": false,
    "layers": [],
-   "desc": "缺陷编号 N-4；出处口径＝章节标题（另有 2 处提及：882, 991）",
+   "desc": "缺陷编号 N-4；出处口径＝章节标题（另有 2 处提及：892, 1001）",
    "evidence": null,
    "anchor": null,
    "tier": "状态五分（另侧）：1 平台层代码"
@@ -5210,13 +5269,13 @@ window.HERMES_SNAPSHOT = {
    "key": "N-5",
    "title": "21.6 平台层多供应商五层实施与 N-5 缺陷（12-18 18:2x～18:4x，业主「通用多供应商架构 目前实现没有，没有就实现」＋「分层实现…现在开工前五项」）",
    "category": "缺陷",
-   "status": "已落地",
+   "status": "已修",
    "statusRaw": "21.6 平台层多供应商五层实施与 N-5 缺陷（12-18 18:2x～18:4x，业主「通用多供应商架构 目前实现没有，没有就实现」＋「分层实现…现在开工前五项」）",
    "bucket": "句首「已」",
-   "statusFrom": "本节正文第 1321 行命中「已落地」",
+   "statusFrom": "本节正文第 1326 行命中「已修」",
    "source": {
     "file": "ledger",
-    "line": 1313,
+    "line": 1323,
     "table": null,
     "row": null,
     "section": "章节标题"
@@ -5241,20 +5300,20 @@ window.HERMES_SNAPSHOT = {
    "status": "已落地",
    "statusRaw": "21.12 N-6 修复轮：厂商清单读取路径改为不写库，一次性库出反证（12-19 04:5x～05:0x，业主点名「点名修 N-6：把厂商清单读取路径的补种与型号自愈改成不写库，一次性库出反证」）",
    "bucket": "句首「已」",
-   "statusFrom": "本节正文第 1792 行命中「已落地」",
+   "statusFrom": "本节正文第 1802 行命中「已落地」",
    "source": {
     "file": "ledger",
-    "line": 1788,
+    "line": 1798,
     "table": null,
     "row": null,
-    "section": "章节标题（另有 4 处提及：1788, 1824, 1843, 1940）"
+    "section": "章节标题（另有 4 处提及：1798, 1834, 1853, 1950）"
    },
    "docTime": "2026-12-19 04:5x",
    "raw": "21.12 N-6 修复轮：厂商清单读取路径改为不写库，一次性库出反证（12-19 04:5x～05:0x，业主点名「点名修 N-6：把厂商清单读取路径的补种与型号自愈改成不写库，一次性库出反证」）",
    "deps": [],
    "ownerGate": true,
    "layers": [],
-   "desc": "缺陷编号 N-6；出处口径＝章节标题（另有 4 处提及：1788, 1824, 1843, 1940）",
+   "desc": "缺陷编号 N-6；出处口径＝章节标题（另有 4 处提及：1798, 1834, 1853, 1950）",
    "evidence": null,
    "anchor": null,
    "tier": "状态五分：1 平台层代码"

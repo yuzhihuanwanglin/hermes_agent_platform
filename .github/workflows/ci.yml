@@ -9,6 +9,30 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
+    # 库与向量扩展用现役同款镜像（`docker-compose.yml` 的 postgres 服务＝pgvector/pgvector:pg16），
+    # 否则 memory_entries.embedding 这类列在托管运行器上根本建不出来。
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: hermes
+          POSTGRES_USER: hermes
+          POSTGRES_PASSWORD: ci-postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hermes -d hermes"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # 两档各跑一次同一套用例：SQLite 档保住本地口径，PostgreSQL 档才让 FOR UPDATE 的行锁、
+      # 外键级联与部分唯一索引真正被判定——在 SQLite 上这些断言恒过（`with_for_update()` 不发语句）。
+      DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql+psycopg://hermes:ci-postgres@localhost:5432/hermes' || 'sqlite+pysqlite:///./test.db' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,6 +45,13 @@ jobs:
           pip install -e ".[test]"
       - name: Compile check
         run: python -m compileall -q app scripts
+      - name: Apply migrations
+        # 只有 PostgreSQL 档跑：迁移件里有 CREATE EXTENSION vector 与 HNSW 索引，SQLite 撑不住。
+        # 本步骤把「head 迁移能否落库」变成常跑断言——此前迁移只在部署机上被 compose 的 migrate
+        # 作业执行过，仓内 0 条记录，新加的迁移件（如 20261219_017 的加列语句）从没有过一次自动复核。
+        # `migrations/parked/` 不在扫描路径内：那件按业主 12-20 裁定暂停，恢复需另行迁移授权。
+        if: matrix.db == 'postgres'
+        run: alembic upgrade head
       - name: Unit and API tests
         env:
           ADMIN_API_KEY: change-me

@@ -5,6 +5,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from celery.signals import after_setup_logger, after_setup_task_logger
 
 from app.config import settings
+from app.marketplace import OPEN_CALL_STATUSES
 from app.observability import audit, configure_logging
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ def execute_task_by_id(self, task_id: str) -> None:
     from app.database import SessionLocal
     from app.execution import execute_task
     from app.models import Agent, Task, utcnow
+    from app.providers import SPEND_UNKNOWN, ModelProviderError
+    from app.redact import public_error_text
     from app.webhooks import deliver_webhook
 
     def terminate(db, task, status: str, error: str | None = None) -> None:
@@ -124,6 +127,52 @@ def execute_task_by_id(self, task_id: str) -> None:
             db.refresh(task)
             if task.status == "cancelled":
                 return
+            if task.status not in OPEN_CALL_STATUSES:
+                # The row already carries a terminal answer, so re-running the task would dial a
+                # vendor a second time for a result that is already published and already booked.
+                logger.warning(
+                    "Task failed after it was already settled; not retrying",
+                    extra={
+                        "task_id": task.id,
+                        "tenant_id": task.tenant_id,
+                        "agent_id": task.agent_id,
+                        "task_status": task.status,
+                        "attempt": self.request.retries + 1,
+                    },
+                )
+                audit(
+                    "task_retry_suppressed_after_terminal_state",
+                    task_id=task.id,
+                    tenant_id=task.tenant_id,
+                    agent_id=task.agent_id,
+                    task_status=task.status,
+                    detail=str(exc)[:500],
+                )
+                return
+            if isinstance(exc, ModelProviderError) and exc.spend == SPEND_UNKNOWN:
+                # The request left this process and its outcome is unknown, so a further attempt
+                # could dial a second vendor for a call the first one may already have billed. The
+                # row settles as failed and the attempt chain names the vendor to reconcile against.
+                logger.warning(
+                    "Task attempt ended with an unknown spend; not retrying",
+                    extra={
+                        "task_id": task.id,
+                        "tenant_id": task.tenant_id,
+                        "agent_id": task.agent_id,
+                        "attempt": self.request.retries + 1,
+                        "max_attempts": attempts,
+                    },
+                )
+                audit(
+                    "task_retry_suppressed_unknown_spend",
+                    task_id=task.id,
+                    tenant_id=task.tenant_id,
+                    agent_id=task.agent_id,
+                    attempt=self.request.retries + 1,
+                    detail=str(exc)[:500],
+                )
+                terminate(db, task, "failed", public_error_text(exc))
+                return
             if self.request.retries + 1 < attempts:
                 logger.warning(
                     "Task attempt failed; scheduling retry",
@@ -139,6 +188,6 @@ def execute_task_by_id(self, task_id: str) -> None:
                     exc=exc,
                     countdown=settings.task_retry_backoff_seconds * (2 ** self.request.retries),
                 )
-            terminate(db, task, "failed", str(exc))
+            terminate(db, task, "failed", public_error_text(exc))
     finally:
         db.close()

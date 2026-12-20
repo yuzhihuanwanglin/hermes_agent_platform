@@ -53,6 +53,7 @@ function priceCell(label, amount, currency, priceUnit) {
 export default function Marketplace() {
   const [entries, setEntries] = useState([]);
   const [rule, setRule] = useState("");
+  const [showRule, setShowRule] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -67,8 +68,11 @@ export default function Marketplace() {
       setEntries([]);
       setRule("");
       setError(
-        `未能读取目录：后端 ${API_BASE} 无响应，或浏览器跨域被拒（原始信息：${requestError.message || "未知错误"}）。` +
-          "请确认接口已启动，且该前端地址在后端允许的跨域来源里。",
+        requestError.httpStatus
+          ? `目录接口有响应，但这次读取被拒（HTTP ${requestError.httpStatus}）：${requestError.message || "后端未回原因文本"}。` +
+            "这说明后端在跑、跨域也通，只是这一次没给目录；请按上面的原因处理，不必去查后端是否启动。"
+          : `未能读取目录：后端 ${API_BASE} 无响应，或浏览器跨域被拒（原始信息：${requestError.message || "未知错误"}）。` +
+            "请确认接口已启动，且该前端地址在后端允许的跨域来源里。",
       );
     } finally {
       setLoading(false);
@@ -97,10 +101,18 @@ export default function Marketplace() {
         <button type="button" onClick={load} disabled={loading} style={{ padding: "8px 16px" }}>
           重新读取目录
         </button>
-        <Hint>
-          后端地址 {API_BASE}；接口原文：{rule || "（未返回）"}
-        </Hint>
+        <Hint>后端地址 {API_BASE}；上架条件见上方中文说明。</Hint>
+        {rule && (
+          <button
+            type="button"
+            onClick={() => setShowRule((prev) => !prev)}
+            style={{ padding: "4px 10px", fontSize: 13 }}
+          >
+            {showRule ? "收起接口原文" : "看接口原文"}
+          </button>
+        )}
       </div>
+      {showRule && <Hint>接口原文（后端英文串，仅供对账）：{rule}</Hint>}
 
       {!loading && !error && entries.length === 0 && (
         <div style={PAGE.card}>
@@ -120,11 +132,11 @@ export default function Marketplace() {
             </p>
             {entry.summary && <p style={{ fontSize: 14 }}>{entry.summary}</p>}
             <dl style={PAGE.dl}>
-              <div>
-                <dt>上下文窗口</dt>
-                <dd>
+              <div style={{ display: "contents" }}>
+                <dt style={{ color: TONE.muted }}>上下文窗口</dt>
+                <dd style={{ margin: 0 }}>
                   {entry.context_window ? `${formatTokens(entry.context_window)} 词元` : "未标注"}
-                  <Hint>模型单次请求可容纳的最大长度，含输入与输出。</Hint>
+                  <div style={{ color: TONE.faint, fontSize: 12 }}>模型单次请求可容纳的最大长度，含输入与输出。</div>
                 </dd>
               </div>
             </dl>

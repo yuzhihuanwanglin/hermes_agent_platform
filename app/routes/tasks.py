@@ -2,7 +2,10 @@ import asyncio
 
 import json
 import logging
+import math
 import time
+
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -13,7 +16,13 @@ from app.auth import get_tenant
 from app.config import settings
 from app.database import SessionLocal, get_db
 from app.execution import execute_task
-from app.marketplace import ADMISSION_PRODUCT_KEY, MarketplaceError, enforce_call_gate
+from app.marketplace import (
+    ADMISSION_PRODUCT_KEY,
+    OPEN_CALL_STATUSES,
+    MarketplaceError,
+    enforce_call_gate,
+    reap_stale_open_calls,
+)
 from app.memory import (
     build_memory_context,
     extract_long_term_memories,
@@ -33,14 +42,49 @@ from app.providers import (
     provider_snapshot,
     resolve_provider,
 )
+from app.redact import public_error_text
 from app.routing import classify_task, decompose_mixed_request, select_model_route
-from app.usage import record_call_usage
+from app.usage import record_usage_event
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.webhooks import validate_webhook_url
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
 logger = logging.getLogger(__name__)
+
+
+def _gate_headers(exc: MarketplaceError) -> dict[str, str]:
+    """Machine-readable companion to the refusal sentence.
+
+    A client cannot act on prose: it needs to know which rule refused, how much of the ceiling is
+    left, and when to come back. Only a quota refusal has a window, so the retry headers appear on
+    the 429 and the reason header on every refusal.
+    """
+    verdict = exc.verdict
+    headers = {"X-Hermes-Reason": verdict.get("reason") or "marketplace_denied"}
+    if verdict.get("quota_policy_id"):
+        headers["X-Hermes-Quota-Policy"] = str(verdict["quota_policy_id"])
+    window = verdict.get("window") or {}
+    if window:
+        headers["X-Hermes-Quota-Period"] = str(window.get("period") or "")
+        headers["X-Hermes-Window-Start"] = str(window.get("window_start") or "")
+        headers["X-Hermes-Window-End"] = str(window.get("window_end") or "")
+        reset = _seconds_until(window.get("window_end"))
+        if reset is not None:
+            headers["Retry-After"] = str(max(1, math.ceil(reset)))
+        headers["X-Hermes-Calls-Used"] = str(window.get("requests_counted", 0))
+        headers["X-Hermes-Tokens-Used"] = str(window.get("total_tokens", 0))
+    return headers
+
+
+def _seconds_until(moment: object) -> float | None:
+    if not isinstance(moment, datetime):
+        return None
+    now = datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        # Window bounds are stored as naive UTC, the same convention ``utcnow`` writes.
+        return (moment - now.replace(tzinfo=None)).total_seconds()
+    return (moment - now).total_seconds()
 
 
 def _marketplace_gate(db: Session, tenant: Tenant, provider_id: str, model: str) -> dict:
@@ -58,9 +102,39 @@ def _marketplace_gate(db: Session, tenant: Tenant, provider_id: str, model: str)
             provider_id=provider_id,
             model_ref=str(model)[:200],
             status_code=exc.status_code,
+            reason=exc.reason,
             detail=exc.detail,
         )
-        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        raise HTTPException(
+            status_code=exc.status_code, detail=exc.detail, headers=_gate_headers(exc)
+        ) from exc
+
+
+def _assert_tenant_capacity(db: Session, tenant: Tenant) -> None:
+    """Refuse once the tenant already has ``concurrency_limit`` calls open.
+
+    Called with the tenant row locked: counted before the lock, two submissions that arrive in the
+    same instant both read the same open set, both pass, and the ceiling is exceeded by however
+    many of them happened to overlap.
+    """
+    running = db.query(Task).filter(
+        Task.tenant_id == tenant.id,
+        Task.status.in_(OPEN_CALL_STATUSES),
+    ).count()
+    if running >= tenant.concurrency_limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"Tenant concurrency limit exceeded: {running} of "
+                f"{tenant.concurrency_limit} queued or running task(s); the ceiling is "
+                "tenants.concurrency_limit"
+            ),
+            headers={
+                "X-Hermes-Reason": "tenant_concurrency_exceeded",
+                "X-Hermes-Concurrency-Limit": str(tenant.concurrency_limit),
+                "X-Hermes-Concurrency-Open": str(running),
+            },
+        )
 
 
 def _admit_task_call(db: Session, tenant: Tenant, provider_id: str, model: str) -> dict:
@@ -72,7 +146,126 @@ def _admit_task_call(db: Session, tenant: Tenant, provider_id: str, model: str) 
     against a window that already contains the first call.
     """
     db.query(Tenant).filter(Tenant.id == tenant.id).with_for_update().first()
+    reap_stale_open_calls(db)
+    _assert_tenant_capacity(db, tenant)
     return _marketplace_gate(db, tenant, provider_id, model)
+
+
+def _open_stream_call(
+    db: Session,
+    tenant: Tenant,
+    agent: Agent,
+    payload: TaskCreate,
+    *,
+    route: str,
+    execution_plan: list[dict[str, str]] | None,
+    provider_id: str,
+    model: str,
+    model_tier: str,
+    route_decision: dict | None,
+) -> Task:
+    """Open the task row a streamed answer runs under, judged and booked in one transaction.
+
+    A stream has no queue and no worker, so without a row of its own the call is invisible to
+    every later ceiling read: N concurrent streams all judge themselves against the same booked
+    rows and all pass. Locking the tenant, judging the ceiling and inserting the row inside one
+    transaction is what the task routes already do, so the streamed answer is metered by that one
+    rule rather than by a second rule that only runs after the answer is over.
+    """
+    # The streamed branch creates its row here, so it is admitted by the same rule as a task
+    # submission: tenant lock, ceiling read, marketplace verdict, insert, all in one transaction.
+    verdict = _admit_task_call(db, tenant, provider_id, model)
+    task = Task(
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        mode="sync",
+        status="running",
+        priority=payload.priority,
+        input={
+            **payload.input,
+            "file_ids": payload.file_ids,
+            "session_id": payload.session_id,
+        },
+        config_snapshot={
+            "model": model,
+            "model_parameters": agent.model_parameters,
+            "model_tier": model_tier,
+            **provider_snapshot(agent),
+            "model_provider": provider_id,
+            ADMISSION_PRODUCT_KEY: verdict["product_id"],
+            "model_route": route_decision,
+            "tools": agent.tools,
+            "memory_mode": agent.memory_mode,
+            "execution_backend": "hermes",
+            "routing_decision": route,
+            "execution_plan": execution_plan,
+            "coding_workspace": None,
+            "opencode_base_url": None,
+        },
+        progress=10,
+        started_at=utcnow(),
+    )
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    return task
+
+
+def _settle_stream_call(task_id: str, status: str, error: str | None = None) -> None:
+    """Move a streamed call out of the in-flight set when the request session cannot do it.
+
+    A client disconnect ends the generator before its success path runs, and a row left running
+    would keep spending the tenant's ceiling until the window rolls over. This writes through a
+    session of its own and touches only a row that is still queued or running.
+    """
+    db = SessionLocal()
+    try:
+        db.query(Task).filter(
+            Task.id == task_id,
+            Task.status.in_(OPEN_CALL_STATUSES),
+        ).update(
+            {Task.status: status, Task.completed_at: utcnow(), Task.error: error},
+            synchronize_session=False,
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("Could not settle streamed task %s", task_id)
+    finally:
+        db.close()
+
+
+def _dispatch_to_queue(db: Session, task: Task) -> None:
+    """Hand a committed task row to Celery, and settle it here if the broker never took it.
+
+    The row is already visible to the ceiling read, so a submission that raises would otherwise
+    leave a queued row that no worker will ever run: the tenant keeps paying for a call that never
+    started until the admission sweep reaches its worst-case bound.
+    """
+    try:
+        execute_task_by_id.apply_async(
+            args=(task.id,),
+            task_id=task.id,
+            priority=max(0, min(9, (100 - task.priority) // 10)),
+        )
+    except Exception as exc:
+        logger.exception("Could not hand task %s to the queue", task.id)
+        db.query(Task).filter(
+            Task.id == task.id,
+            Task.status.in_(OPEN_CALL_STATUSES),
+        ).update(
+            {
+                Task.status: "failed",
+                Task.completed_at: utcnow(),
+                Task.error: "Task queue is unavailable; the call was not started",
+            },
+            synchronize_session=False,
+        )
+        db.commit()
+        audit("task_enqueue_failed", task_id=task.id, tenant_id=task.tenant_id, detail=str(exc)[:500])
+        raise HTTPException(
+            status_code=503, detail="Task queue is unavailable; the call was not started"
+        ) from exc
 
 
 def _validate_coding_runtime(agent: Agent) -> None:
@@ -208,19 +401,19 @@ async def stream_task(
     prompt = str(payload.input.get("prompt") or payload.input.get("message") or "")
     execution_plan = _execution_plan(payload, prompt)
     route = "hybrid" if execution_plan else _route_for(payload, prompt)
+    # One entry point decides vendor, model and tier for both branches of this route, the way
+    # POST /v1/tasks does: a coding call is admitted and booked against what it will actually dial,
+    # not against the Agent's own fields.
+    provider_id, model, requested_model_tier, route_decision = _model_selection(
+        db, agent, prompt, payload.model_tier
+    )
     if route in ("coding", "hybrid"):
         execution_backend = "hybrid" if route == "hybrid" else "opencode"
         _validate_coding_runtime(agent)
         _validate_coding_files(db, tenant.id, payload)
         if payload.webhook_url and not validate_webhook_url(payload.webhook_url):
             raise HTTPException(status_code=400, detail="Invalid or unsafe Webhook URL")
-        running = db.query(Task).filter(
-            Task.tenant_id == tenant.id,
-            Task.status.in_(("queued", "running")),
-        ).count()
-        if running >= tenant.concurrency_limit:
-            raise HTTPException(status_code=429, detail="Tenant concurrency limit exceeded")
-        verdict = _admit_task_call(db, tenant, agent.model_provider or PLATFORM_PROVIDER_ID, agent.model)
+        verdict = _admit_task_call(db, tenant, provider_id, model)
         task = Task(
             tenant_id=tenant.id,
             agent_id=agent.id,
@@ -234,11 +427,13 @@ async def stream_task(
                 "session_id": payload.session_id,
             },
             config_snapshot={
-                "model": agent.model,
+                "model": model,
                 "model_parameters": agent.model_parameters,
-                "model_tier": payload.model_tier or agent.model_tier,
-                ADMISSION_PRODUCT_KEY: verdict["product_id"],
+                "model_tier": requested_model_tier,
                 **provider_snapshot(agent),
+                "model_provider": provider_id,
+                ADMISSION_PRODUCT_KEY: verdict["product_id"],
+                "model_route": route_decision,
                 "tools": agent.tools,
                 "memory_mode": agent.memory_mode,
                 "execution_backend": execution_backend,
@@ -251,12 +446,7 @@ async def stream_task(
         db.add(task)
         db.commit()
         db.refresh(task)
-        celery_priority = max(0, min(9, (100 - payload.priority) // 10))
-        execute_task_by_id.apply_async(
-            args=(task.id,),
-            task_id=task.id,
-            priority=celery_priority,
-        )
+        _dispatch_to_queue(db, task)
 
         async def coding_event_stream():
             yield "event: task\n"
@@ -322,10 +512,18 @@ async def stream_task(
         session_id=payload.session_id,
         query=prompt,
     )
-    provider_id, model, requested_model_tier, route_decision = _model_selection(
-        db, agent, prompt, payload.model_tier
+    chat_task = _open_stream_call(
+        db,
+        tenant,
+        agent,
+        payload,
+        route=route,
+        execution_plan=execution_plan,
+        provider_id=provider_id,
+        model=model,
+        model_tier=requested_model_tier,
+        route_decision=route_decision,
     )
-    _marketplace_gate(db, tenant, provider_id, model)
     try:
         # The routing rule may name a provider other than the Agent's own, so the vendor is
         # resolved from the request's selection; an Agent-level token only follows its own vendor.
@@ -338,7 +536,12 @@ async def stream_task(
             model=model,
         )
     except ModelProviderError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # The row was admitted, so it has to leave the in-flight set even though no answer ran.
+        # Both exits carry the redacted text; the audit line inside the provider layer keeps the
+        # vendor wording, which is the only place an administrator reads a response body.
+        reason = public_error_text(exc)
+        _settle_stream_call(chat_task.id, "failed", reason)
+        raise HTTPException(status_code=422, detail=reason) from exc
     model_parameters = model_parameters_for_tier(
         agent.model_parameters,
         model_tier_decision,
@@ -346,77 +549,150 @@ async def stream_task(
     output_chunks = []
     stream_started = time.monotonic()
     streamed_attempts: list[dict] = []
+    streamed_usage: dict[str, object] = {}
+    published = False
 
     def capture_attempt_ledger(ledger) -> None:
         # the callback runs once per failover and once more on success, so the last snapshot is
         # the whole chain; replacing beats appending a second copy of the earlier attempts
         streamed_attempts[:] = ledger.as_dict()
 
+    def capture_usage(usage: dict) -> None:
+        # A protocol may report the counters across frames (input first, output last), so the
+        # holder merges numeric keys instead of letting a later frame drop what an earlier one said.
+        for name, value in usage.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                streamed_usage[name] = value
+
     async def event_stream():
-        if route_decision is not None:
-            yield (
-                "event: model_route\n"
-                f"data: {json.dumps(route_decision, ensure_ascii=False)}\n\n"
-            )
-        yield (
-            "event: model_tier\n"
-            f"data: {json.dumps({'tier': model_tier_decision.tier, 'reason': model_tier_decision.reason}, ensure_ascii=False)}\n\n"
-        )
+        nonlocal published
         try:
-            async for chunk in chat_completion_stream_with_failover(
-                db,
-                attempts,
-                prompt=prompt,
-                system_prompt=agent.system_prompt,
-                parameters=model_parameters,
-                context=memory_context,
-                on_attempt=capture_attempt_ledger,
-            ):
-                output_chunks.append(chunk)
-                yield f"data: {chunk}\n\n"
-        except ModelProviderError as exc:
-            logger.exception("Model provider stream failed for agent %s", agent.id)
+            if route_decision is not None:
+                yield (
+                    "event: model_route\n"
+                    f"data: {json.dumps(route_decision, ensure_ascii=False)}\n\n"
+                )
             yield (
-                "event: error\n"
-                f"data: {json.dumps({'detail': str(exc)}, ensure_ascii=False)}\n\n"
+                "event: model_tier\n"
+                f"data: {json.dumps({'tier': model_tier_decision.tier, 'reason': model_tier_decision.reason}, ensure_ascii=False)}\n\n"
             )
-            return
-        yield "data: [DONE]\n\n"
-        save_conversation(
-            db=db,
-            tenant_id=tenant.id,
-            agent_id=agent.id,
-            memory_session_id=memory_session_id,
-            prompt=prompt,
-            output="".join(output_chunks),
-            memory_mode=agent.memory_mode,
-            model=model,
-            credentials=model_credentials,
-        )
-        record_call_usage(
-            db,
-            tenant_id=tenant.id,
-            task_id=None,
-            reported_provider=model_credentials.provider_id,
-            model_ref=model,
-            usage=None,
-            provider_attempts=streamed_attempts,
-            duration_ms=round((time.monotonic() - stream_started) * 1000),
-        )
-        db.commit()
-        if agent.memory_mode == "long_term":
             try:
-                extract_long_term_memories(
+                async for chunk in chat_completion_stream_with_failover(
                     db,
-                    tenant.id,
-                    agent.id,
-                    model,
-                    prompt,
-                    "".join(output_chunks),
+                    attempts,
+                    prompt=prompt,
+                    system_prompt=agent.system_prompt,
+                    parameters=model_parameters,
+                    context=memory_context,
+                    on_attempt=capture_attempt_ledger,
+                    on_usage=capture_usage,
+                ):
+                    output_chunks.append(chunk)
+                    yield f"data: {chunk}\n\n"
+            except ModelProviderError as exc:
+                logger.exception("Model provider stream failed for agent %s", agent.id)
+                published = True
+                reason = public_error_text(exc)
+                _settle_stream_call(chat_task.id, "failed", reason)
+                yield (
+                    "event: error\n"
+                    f"data: {json.dumps({'detail': reason}, ensure_ascii=False)}\n\n"
+                )
+                return
+            yield "data: [DONE]\n\n"
+            duration_ms = round((time.monotonic() - stream_started) * 1000)
+            db.refresh(chat_task)
+            if chat_task.status == "cancelled":
+                # Cancelled while it ran: the cancel stays terminal and an answer the caller walked
+                # away from is not booked, which is the rule the worker path already applies.
+                published = True
+                return
+            chat_task.status = "succeeded"
+            chat_task.progress = 100
+            chat_task.completed_at = utcnow()
+            chat_task.error = None
+            chat_task.result = {
+                "output": "".join(output_chunks),
+                "model": model,
+                "usage": dict(streamed_usage),
+                "execution_backend": "hermes",
+                "memory_mode": agent.memory_mode,
+                "streamed": True,
+                "model_tier": model_tier_decision.tier,
+                "metrics": {"duration_ms": duration_ms},
+            }
+            if streamed_attempts:
+                chat_task.result["provider_attempts"] = streamed_attempts
+            # The ledger row is staged in this same transaction, so the ceiling read goes from
+            # "one call in flight" to "one call booked" in a single commit and never sees both.
+            booked = record_usage_event(
+                db,
+                chat_task,
+                reported_provider=model_credentials.provider_id,
+                model_ref=model,
+                usage=streamed_usage or None,
+                provider_attempts=streamed_attempts,
+                duration_ms=duration_ms,
+            )
+            if not booked:
+                # The answer was already delivered, so the row stays succeeded; the flag is what
+                # makes an unbilled call findable in the table instead of only in the log line.
+                chat_task.result["usage_write_failed"] = True
+            db.commit()
+            published = True
+            # Memory bookkeeping runs after the publish: an answer the client already received is
+            # not allowed to lose its ledger row because an entry could not be stored.
+            try:
+                save_conversation(
+                    db=db,
+                    tenant_id=tenant.id,
+                    agent_id=agent.id,
+                    memory_session_id=memory_session_id,
+                    prompt=prompt,
+                    output="".join(output_chunks),
+                    memory_mode=agent.memory_mode,
+                    model=model,
                     credentials=model_credentials,
                 )
-            except (ModelProviderError, ValueError):
-                logger.exception("Could not extract long-term memories for agent %s", agent.id)
+            except Exception:
+                logger.exception("Could not store the streamed conversation for agent %s", agent.id)
+                audit(
+                    "stream_conversation_write_failed",
+                    task_id=chat_task.id,
+                    tenant_id=tenant.id,
+                    agent_id=agent.id,
+                )
+                db.rollback()
+            if agent.memory_mode == "long_term":
+                try:
+                    extract_long_term_memories(
+                        db,
+                        tenant.id,
+                        agent.id,
+                        model,
+                        prompt,
+                        "".join(output_chunks),
+                        credentials=model_credentials,
+                    )
+                except Exception:
+                    # Nothing after the publish may reach the retry path: an answer the client
+                    # already holds must not cost a second vendor dial because extraction threw.
+                    logger.exception("Could not extract long-term memories for agent %s", agent.id)
+                    audit(
+                        "stream_memory_extract_failed",
+                        task_id=chat_task.id,
+                        tenant_id=tenant.id,
+                        agent_id=agent.id,
+                    )
+        finally:
+            # A client disconnect ends the generator before any terminal write; without this the
+            # admitted row would keep spending the tenant's ceiling until the window rolls over.
+            if not published:
+                _settle_stream_call(
+                    chat_task.id,
+                    "failed",
+                    "Streamed answer ended before it was published (client disconnected)",
+                )
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -430,12 +706,6 @@ def create_task(
 ):
     if payload.webhook_url and not validate_webhook_url(payload.webhook_url):
         raise HTTPException(status_code=400, detail="Invalid or unsafe Webhook URL")
-    running = db.query(Task).filter(
-        Task.tenant_id == tenant.id,
-        Task.status.in_(("queued", "running")),
-    ).count()
-    if running >= tenant.concurrency_limit:
-        raise HTTPException(status_code=429, detail="Tenant concurrency limit exceeded")
     if idempotency_key:
         existing = db.query(Task).filter(Task.tenant_id == tenant.id, Task.idempotency_key == idempotency_key).first()
         if existing:
@@ -512,12 +782,7 @@ def create_task(
     db.refresh(task)
 
     if execution_mode == "async":
-        celery_priority = max(0, min(9, (100 - payload.priority) // 10))
-        execute_task_by_id.apply_async(
-            args=(task.id,),
-            task_id=task.id,
-            priority=celery_priority,
-        )
+        _dispatch_to_queue(db, task)
         return task
 
     execute_task(db, task, agent)

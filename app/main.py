@@ -2,14 +2,15 @@ import logging
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, Response
+from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.observability import configure_logging, observe_request, render_prometheus
+from app.observability import configure_logging, counter_lines, observe_request, render_prometheus
+from app.marketplace import usage_counter_series
 from app.models import Agent, Task, TaskStatus, Tenant
 from app.routes import admin, agents, files, marketplace, memory, models, providers, tasks, tools
 from app.routes.admin import require_admin
@@ -99,14 +100,16 @@ def health():
 
 @app.get("/metrics")
 def metrics(
+    request: Request,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     body = render_prometheus()
     status_counts = dict(
         db.query(Task.status, func.count(Task.id)).group_by(Task.status).all()
     )
+    usage = usage_counter_series(db)
     lines = [
         "# TYPE hermes_tasks gauge",
         *(
@@ -120,6 +123,10 @@ def metrics(
         f"hermes_agents {db.query(func.count(Agent.id)).scalar() or 0}",
         "# TYPE hermes_coding_agents gauge",
         f"hermes_coding_agents {db.query(func.count(Agent.id)).filter(Agent.opencode_base_url.is_not(None)).scalar() or 0}",
+        *counter_lines("hermes_usage_tokens_total", [(labels, tokens) for labels, tokens, _ in usage]),
+        *counter_lines(
+            "hermes_usage_cost_minor_units_total", [(labels, cost) for labels, _, cost in usage]
+        ),
     ]
     return Response(
         content="\n".join(lines) + "\n" + body,

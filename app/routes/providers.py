@@ -1,10 +1,10 @@
 import re
 from contextlib import contextmanager
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
-from app.credentials import CredentialEncryptionError, encrypt_credential
+from app.credentials import CredentialEncryptionError, active_key_version, encrypt_credential
 from app.config import settings
 from app.database import get_db
 from app.models import Agent, ModelProduct, ModelProvider
@@ -89,30 +89,31 @@ def _encrypt_token(token: str) -> str:
 
 
 @router.get("", response_model=list[ModelProviderOut])
-def read_providers(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def read_providers(request: Request, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     return [_out(row) for row in list_providers(db)]
 
 
 @router.get("/protocols")
-def read_protocols(authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def read_protocols(request: Request, authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     return {"protocols": list(supported_protocols()), "default": DEFAULT_PROTOCOL}
 
 
 @router.get("/{provider_id}", response_model=ModelProviderOut)
-def read_provider(provider_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def read_provider(request: Request, provider_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     return _out(_resolve_or_404(db, provider_id))
 
 
 @router.post("", response_model=ModelProviderOut, status_code=201)
 def create_provider(
+    request: Request,
     payload: ModelProviderCreate,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     with _as_http_422():
         provider_id = validate_provider_id(payload.id)
         base_url = validate_base_url(payload.base_url)
@@ -134,6 +135,7 @@ def create_provider(
         base_url=base_url,
         protocol=protocol,
         api_key_encrypted=_encrypt_token(payload.api_token) if payload.api_token else None,
+        api_key_version=active_key_version() if payload.api_token else None,
         models=[str(model).strip() for model in payload.models if str(model).strip()],
         capabilities=[str(capability).strip() for capability in payload.capabilities if str(capability).strip()],
         reasoning_model_pattern=payload.reasoning_model_pattern,
@@ -151,12 +153,13 @@ def create_provider(
 
 @router.patch("/{provider_id}", response_model=ModelProviderOut)
 def update_provider(
+    request: Request,
     provider_id: str,
     payload: ModelProviderUpdate,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     row = _resolve_or_404(db, provider_id, for_write=True)
     fields = payload.model_dump(exclude_unset=True)
 
@@ -193,6 +196,7 @@ def update_provider(
         row.name = fields["name"].strip() or row.id
     if payload.api_token:
         row.api_key_encrypted = _encrypt_token(payload.api_token)
+        row.api_key_version = active_key_version()
     if payload.clear_api_token:
         if row.id == PLATFORM_PROVIDER_ID:
             raise HTTPException(
@@ -200,6 +204,7 @@ def update_provider(
                 detail="the platform provider takes its token from OPENAI_API_KEY, so there is no stored token to clear",
             )
         row.api_key_encrypted = None
+        row.api_key_version = None
     if "enabled" in fields and fields["enabled"] is not None:
         row.enabled = fields["enabled"]
 
@@ -210,8 +215,8 @@ def update_provider(
 
 
 @router.delete("/{provider_id}", status_code=204)
-def delete_provider(provider_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def delete_provider(request: Request, provider_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     row = _resolve_or_404(db, provider_id)
     if row.id in builtin_ids():
         raise HTTPException(

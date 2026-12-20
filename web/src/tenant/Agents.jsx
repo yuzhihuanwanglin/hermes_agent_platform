@@ -174,7 +174,7 @@ export default function Agents({ agents, reloadSeq }) {
             />
           </label>
         )}
-        <button type="submit" disabled={!agentId || loading}>
+        <button type="submit" data-tone="primary" disabled={!agentId || loading}>
           {loading ? "读取中..." : "保存模型配置"}
         </button>
       </form>

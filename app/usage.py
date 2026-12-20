@@ -9,9 +9,10 @@ prices of that moment so a later price change cannot rewrite the history.
 import logging
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.marketplace import cost_for_call, product_by_call
+from app.marketplace import ADMISSION_PRODUCT_KEY, cost_for_call, product_by_call
 from app.models import Task, UsageEvent
 from app.observability import audit
 
@@ -88,6 +89,32 @@ def _insert_event(db: Session, values: dict[str, Any]) -> None:
         db.add(UsageEvent(**values))
 
 
+def _lock_call_row(db: Session, task_id: str | None) -> None:
+    """Serialise writers that book the same call, on the engine the deployment runs.
+
+    The schema-level backstop is parked by the owner's 12-20 ruling, so two workers that both reached
+    this point would each read an empty pre-check and each insert a row. Locking the task row first
+    makes the later one wait, then read the row the winner committed. SQLite emits no locking clause,
+    so there the single database writer is what keeps the two apart, not this statement.
+    """
+    if task_id:
+        db.query(Task.id).filter(Task.id == task_id).with_for_update().first()
+
+
+def _already_booked(db: Session, task_id: str | None) -> bool:
+    """Whether this task owns a ledger row already -- the only constraint conflict worth swallowing.
+
+    The reading is logged because "already booked" is the outcome that keeps a redelivered call from
+    spending the tenant's quota twice, and a reader must tell it apart from a write that failed.
+    """
+    if not task_id:
+        return False
+    booked = db.query(UsageEvent.id).filter(UsageEvent.task_id == task_id).first() is not None
+    if booked:
+        logger.info("Usage for call %s was already booked; the redelivery is not counted twice", task_id)
+    return booked
+
+
 def record_call_usage(
     db: Session,
     *,
@@ -98,14 +125,21 @@ def record_call_usage(
     usage: Any,
     provider_attempts: list[dict[str, Any]] | None,
     duration_ms: Any,
+    charged_product_id: Any = None,
 ) -> bool:
     """Book one ledger row for one model call; a failed write never fails the call itself.
 
-    ``task_id`` is null for a streamed answer that never had a task row, which is why the
-    ledger keeps its own ``attempt_count`` instead of pointing at the task for that context.
+    ``task_id`` is the row the admission gate opened for this call, so every ledger row names the
+    in-flight row it replaced; ``attempt_count`` carries how many vendor dials that one call made,
+    which is why a failover is still a single row.
+    ``charged_product_id`` is the product the admission gate judged; without it the row has no
+    attribution beyond the answering vendor, so a failover would decrement the wrong ceiling.
     """
     counters = normalize_usage(usage)
     try:
+        _lock_call_row(db, task_id)
+        if _already_booked(db, task_id):
+            return True
         latency = _count(duration_ms)
         provider_name = answering_provider(reported_provider, provider_attempts)
         product = product_by_call(db, provider_id=provider_name, model_ref=str(model_ref))
@@ -120,6 +154,11 @@ def record_call_usage(
             "tenant_id": tenant_id,
             "task_id": task_id,
             "product_id": product.id if product is not None else None,
+            "charged_product_id": (
+                charged_product_id[:36]
+                if isinstance(charged_product_id, str) and charged_product_id
+                else None
+            ),
             "provider_name": provider_name,
             "model_ref": str(model_ref)[:200],
             "input_tokens": counters["input_tokens"],
@@ -130,6 +169,19 @@ def record_call_usage(
             "latency_ms": latency if latency is not None else 0,
             "attempt_count": attempted_vendor_calls(provider_attempts),
         })
+    except IntegrityError:
+        if not _already_booked(db, task_id):
+            # A foreign key or check failure is not a redelivery. Swallowing it would report a booked
+            # call that no quota window ever decremented, so the write is filed as failed instead.
+            logger.exception("Could not book a usage event for call %s", task_id or model_ref)
+            audit(
+                "usage_event_write_failed",
+                task_id=task_id,
+                tenant_id=tenant_id,
+                model_ref=str(model_ref)[:200],
+            )
+            return False
+        return True
     except Exception:
         logger.exception("Could not book a usage event for call %s", task_id or model_ref)
         audit(
@@ -152,11 +204,17 @@ def record_usage_event(
     provider_attempts: list[dict[str, Any]] | None,
     duration_ms: Any,
 ) -> bool:
-    """``record_call_usage`` for a call made on behalf of a task row."""
+    """``record_call_usage`` for a call made on behalf of a task row.
+
+    The admission snapshot is what carries the judged product, so the ledger charges the product
+    the ceiling was compared against rather than whichever vendor ended up answering.
+    """
+    snapshot = task.config_snapshot if isinstance(task.config_snapshot, dict) else {}
     return record_call_usage(
         db,
         tenant_id=task.tenant_id,
         task_id=task.id,
+        charged_product_id=snapshot.get(ADMISSION_PRODUCT_KEY),
         reported_provider=reported_provider,
         model_ref=model_ref,
         usage=usage,

@@ -2,12 +2,24 @@
 
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from app.database import SessionLocal
+from app.execution import execute_task
 from app.main import app
-from app.models import UsageEvent
-from app.usage import answering_provider, attempted_vendor_calls, normalize_usage
+from app.models import Agent, ModelProduct, ModelProvider, Task, Tenant, UsageEvent
+from app.observability import render_prometheus
+from app.providers import ModelProviderError
+from app.security import api_key_hash
+from app.usage import (
+    answering_provider,
+    attempted_vendor_calls,
+    normalize_usage,
+    record_call_usage,
+    record_usage_event,
+)
 
 client = TestClient(app)
 
@@ -124,6 +136,38 @@ def test_usage_write_failure_never_fails_the_task_it_describes():
     assert _events_for(task["id"]) == []
 
 
+def test_a_failed_conversation_write_keeps_the_ledger_row_and_the_terminal_state():
+    api_key = "usage-ledger-key-f2f2f2"
+    agent_id = _seed_tenant_and_agent(api_key, "Conversation Outage Tenant")
+    dials: list[int] = []
+
+    def answer(**_kwargs):
+        dials.append(1)
+        return {
+            "output": "[gpt-4o-mini] Hi",
+            "model": "gpt-4o-mini",
+            "usage": {"prompt_tokens": 2, "completion_tokens": 4, "total_tokens": 6},
+            "provider": "platform",
+        }
+
+    with patch("app.providers.chat_completion", side_effect=answer), patch(
+        "app.execution.save_conversation", side_effect=RuntimeError("conversation store is down")
+    ):
+        response = client.post(
+            "/v1/tasks",
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "mode": "sync"},
+        )
+    assert response.status_code == 202, response.text
+    task = response.json()
+    assert task["status"] == "succeeded", "a lost memory entry may not read as a failed vendor call"
+
+    events = _events_for(task["id"])
+    assert len(events) == 1, "the ledger row publishes with the terminal state, before the memory write"
+    assert events[0].total_tokens == 6
+    assert dials == [1], "the bookkeeping failure must not make the worker dial the vendor again"
+
+
 def test_answering_vendor_and_billed_attempts_come_from_the_ledger():
     assert answering_provider("platform", [{"provider": "amd", "outcome": "succeeded"}]) == "amd"
     assert answering_provider(
@@ -176,3 +220,360 @@ def test_normalize_usage_maps_vendor_shapes_without_estimating():
         "total_tokens": 0,
         "vendor_reported_usage": False,
     }
+
+
+def test_a_worker_retry_books_only_the_attempt_that_answered():
+    """The worker's own call shape: attempt 1 fails with nothing booked, attempt 2 books one row."""
+    api_key = "usage-ledger-key-retry-1"
+    tenant = client.post(
+        "/v1/admin/tenants",
+        headers={"Authorization": "Bearer change-me"},
+        json={"name": "Retry Ledger Tenant", "api_key": api_key, "concurrency_limit": 10},
+    )
+    assert tenant.status_code == 201
+    agent = client.post(
+        "/v1/agents",
+        headers={"Authorization": f"Bearer {api_key}"},
+        json={"name": "Retry Ledger Agent", "model": "gpt-4o-mini", "memory_mode": "none"},
+    )
+    assert agent.status_code == 201, agent.text
+    agent_id = agent.json()["id"]
+
+    with patch("app.routes.tasks.execute_task_by_id.apply_async"):
+        created = client.post(
+            "/v1/tasks",
+            headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": "retry-1"},
+            json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "mode": "async"},
+        )
+    assert created.status_code == 202, created.text
+    task_id = created.json()["id"]
+    assert created.json()["status"] == "queued"
+
+    dials: list[str] = []
+
+    def flaky(**_kwargs):
+        dials.append("dialed")
+        if len(dials) == 1:
+            raise RuntimeError("vendor refused the first attempt")
+        return {
+            "output": "[gpt-4o-mini] Hi",
+            "model": "gpt-4o-mini",
+            "usage": {"prompt_tokens": 2, "completion_tokens": 4, "total_tokens": 6},
+            "provider": "platform",
+        }
+
+    def run_attempt(number: int, terminal: bool):
+        db = SessionLocal()
+        try:
+            row = db.query(Task).filter(Task.id == task_id).one()
+            owner = db.query(Agent).filter(Agent.id == agent_id).one()
+            return execute_task(db, row, owner, re_raise=True, attempt=number, terminal=terminal)
+        finally:
+            db.close()
+
+    with patch("app.providers.chat_completion", side_effect=flaky):
+        with pytest.raises((RuntimeError, ModelProviderError)):
+            run_attempt(1, False)
+        assert _events_for(task_id) == [], "an unanswered attempt must not reach the ledger"
+        db = SessionLocal()
+        try:
+            between = db.query(Task).filter(Task.id == task_id).one()
+            assert between.status == "running", "a retry is still in flight, so no terminal status yet"
+            assert between.completed_at is None
+        finally:
+            db.close()
+        assert run_attempt(2, True) is True
+
+    events = _events_for(task_id)
+    assert len(events) == 1, "the retry stacks no second row beside a row the failure never wrote"
+    assert events[0].task_id == task_id
+    assert events[0].attempt_count == 1, "only the dials of the answering attempt are booked"
+    assert events[0].total_tokens == 6
+
+    db = SessionLocal()
+    try:
+        done = db.query(Task).filter(Task.id == task_id).one()
+    finally:
+        db.close()
+    assert done.status == "succeeded"
+    assert done.completed_at is not None
+    assert done.result["metrics"]["attempt"] == 2
+    assert len(dials) == 2, "one dial per attempt: the retry re-dials once, not twice"
+
+
+def _ledger_task(agent_id: str) -> str:
+    """A task row on its own, so the write point can be driven twice deliberately."""
+    db = SessionLocal()
+    try:
+        agent = db.get(Agent, agent_id)
+        task = Task(tenant_id=agent.tenant_id, agent_id=agent.id, mode="sync", status="succeeded")
+        db.add(task)
+        db.commit()
+        return task.id
+    finally:
+        db.close()
+
+
+def _book_once(task_id: str, *, tokens: int = 3) -> bool:
+    """One committed call of the write point, which is what a delivery that answered does."""
+    db = SessionLocal()
+    try:
+        task = db.get(Task, task_id)
+        booked = record_usage_event(
+            db,
+            task,
+            reported_provider="platform",
+            model_ref="platform/gpt-4o-mini",
+            usage={"prompt_tokens": tokens, "completion_tokens": 0, "total_tokens": tokens},
+            provider_attempts=[{"provider": "platform", "outcome": "succeeded"}],
+            duration_ms=5,
+        )
+        db.commit()
+        return booked
+    finally:
+        db.close()
+
+
+def test_a_redelivery_reports_success_without_touching_the_write_point():
+    agent_id = _seed_tenant_and_agent("usage-ledger-key-r3d3l", "Redelivery Ledger Tenant")
+    task_id = _ledger_task(agent_id)
+    assert _book_once(task_id) is True
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("a redelivery must not attempt a second insert")
+
+    with patch("app.usage._insert_event", side_effect=explode):
+        assert _book_once(task_id, tokens=99) is True
+
+    events = _events_for(task_id)
+    assert len(events) == 1, f"a redelivery booked {len(events)} rows"
+    assert events[0].total_tokens == 3, "the booked figures were rewritten"
+
+
+def test_the_conflict_path_is_a_success_only_when_a_row_is_on_file():
+    """The index, not the reading, is the guarantee: a worker that committed first still leaves one row."""
+    from app import usage as usage_module
+
+    agent_id = _seed_tenant_and_agent("usage-ledger-key-c0nfl1", "Conflict Ledger Tenant")
+    task_id = _ledger_task(agent_id)
+    real_insert = usage_module._insert_event
+
+    def commit_then_refuse(db, values):
+        real_insert(db, values)
+        raise IntegrityError("INSERT INTO usage_events", {}, RuntimeError("unique violation"))
+
+    with patch("app.usage._insert_event", side_effect=commit_then_refuse):
+        assert _book_once(task_id) is True
+    assert len(_events_for(task_id)) == 1
+
+
+def test_an_unrelated_integrity_failure_is_filed_as_a_failed_write():
+    """Swallowing every IntegrityError would report a booked call that no quota window decremented."""
+    agent_id = _seed_tenant_and_agent("usage-ledger-key-f4lse1", "Foreign Key Ledger Tenant")
+    task_id = _ledger_task(agent_id)
+
+    def break_a_constraint(*_args, **_kwargs):
+        raise IntegrityError("INSERT INTO usage_events", {}, RuntimeError("foreign key violation"))
+
+    with patch("app.usage._insert_event", side_effect=break_a_constraint):
+        assert _book_once(task_id) is False
+    assert _events_for(task_id) == []
+
+
+# --- the two ``/metrics`` counters that ride the ledger row (M5) ----------------------------------
+
+def _usage_counters() -> dict[str, float]:
+    """Every ``hermes_usage_*`` line as its rendered label set mapped to a number.
+
+    The endpoint sums these two figures out of ``usage_events`` itself, so this reads the surface an
+    operator scrapes and it holds for a booking this process never made. The values are cumulative,
+    which is why every expectation below is written as a delta against a reading taken beforehand.
+    """
+    lines = {}
+    body = client.get("/metrics", headers={"Authorization": "Bearer change-me"}).text
+    for line in body.splitlines():
+        if line.startswith("hermes_usage_"):
+            rendered, _, value = line.rpartition(" ")
+            lines[rendered] = float(value)
+    return lines
+
+
+def _metered_world(slug: str) -> dict:
+    """A vendor, one product with a complete price, and a tenant of its own.
+
+    At ``price_unit`` 1_000_000, one minor unit per input token and two per output token, a 6/4 call
+    costs 14 minor units -- the figure every expectation below is written against.
+    """
+    db = SessionLocal()
+    try:
+        vendor = ModelProvider(
+            id=f"m5c-{slug}-vendor", name=f"m5c {slug}", models=["metered-model"], api_key_encrypted=None
+        )
+        db.add(vendor)
+        db.flush()
+        product = ModelProduct(
+            id=f"m5c-{slug}-product",
+            provider_id=vendor.id,
+            model_ref="metered-model",
+            display_name=f"Metered {slug}",
+            input_unit_price=1_000_000,
+            output_unit_price=2_000_000,
+            currency="USD",
+        )
+        tenant = Tenant(id=f"m5c-{slug}-tenant", name=f"Metered {slug}", api_key=api_key_hash(f"m5c-{slug}-key"))
+        db.add_all([product, tenant])
+        db.commit()
+        labels = f'product="{product.id}",provider="{vendor.id}"'
+        return {
+            "vendor_id": vendor.id,
+            "tenant_id": tenant.id,
+            "product_id": product.id,
+            "tokens": f"hermes_usage_tokens_total{{{labels}}}",
+            "cost": f"hermes_usage_cost_minor_units_total{{{labels}}}",
+        }
+    finally:
+        db.close()
+
+
+def _book(db, world, *, tokens: int = 6, output: int = 4) -> bool:
+    return record_call_usage(
+        db,
+        tenant_id=world["tenant_id"],
+        task_id=None,
+        reported_provider=world["vendor_id"],
+        model_ref="metered-model",
+        usage={"prompt_tokens": tokens, "completion_tokens": output, "total_tokens": tokens + output},
+        provider_attempts=[{"provider": world["vendor_id"], "outcome": "succeeded"}],
+        duration_ms=5,
+    )
+
+
+def test_the_meter_reads_the_rows_the_ledger_holds_whatever_booked_them():
+    world = _metered_world("commit")
+    before = _usage_counters()
+    db = SessionLocal()
+    try:
+        assert _book(db, world) is True
+        db.commit()
+    finally:
+        db.close()
+    booked = _usage_counters()
+    assert booked[world["tokens"]] - before.get(world["tokens"], 0.0) == 10.0
+    assert booked[world["cost"]] - before.get(world["cost"], 0.0) == 14.0
+    # The uncommitted and rolled-back halves of this claim are graded on PostgreSQL in
+    # ``tests/test_postgres_paths.py``: pysqlite commits what a ``begin_nested()`` write flushed, so on
+    # this engine a reader sees the row before the caller commits, whichever way the meter is written.
+
+
+def test_an_unattributed_call_books_tokens_and_reads_a_zero_cost_line():
+    """A call no listing covers has no money figure; the counter says zero and the board says why."""
+    world = _metered_world("unlisted")
+    unlisted = 'hermes_usage_tokens_total{product="unlisted",provider="' + world["vendor_id"] + '"}'
+    unlisted_cost = 'hermes_usage_cost_minor_units_total{product="unlisted",provider="' + world["vendor_id"] + '"}'
+    before = _usage_counters()
+    db = SessionLocal()
+    try:
+        booked = record_call_usage(
+            db,
+            tenant_id=world["tenant_id"],
+            task_id=None,
+            reported_provider=world["vendor_id"],
+            model_ref="no-such-model",
+            usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            provider_attempts=[{"provider": world["vendor_id"], "outcome": "succeeded"}],
+            duration_ms=5,
+        )
+        db.commit()
+    finally:
+        db.close()
+    assert booked is True
+    after = _usage_counters()
+    assert after[unlisted] - before.get(unlisted, 0.0) == 5.0
+    assert after[unlisted_cost] - before.get(unlisted_cost, 0.0) == 0.0, (
+        "a row with no booked cost must not add to the amount counter"
+    )
+
+
+def test_a_refused_duplicate_leaves_the_meter_at_the_accepted_row():
+    """The savepoint raises before the row is carried, so a write the database refused is never metered."""
+    from app import usage as usage_module
+
+    world = _metered_world("refused")
+    values = {
+        "id": "00000000-0000-0000-0000-000000000531",
+        "tenant_id": world["tenant_id"],
+        "task_id": None,
+        "product_id": world["product_id"],
+        "charged_product_id": None,
+        "provider_name": world["vendor_id"],
+        "model_ref": "metered-model",
+        "input_tokens": 6,
+        "output_tokens": 4,
+        "total_tokens": 10,
+        "vendor_reported_usage": True,
+        "cost_minor_units": 14,
+        "latency_ms": 5,
+        "attempt_count": 1,
+    }
+    db = SessionLocal()
+    before = _usage_counters()
+    try:
+        usage_module._insert_event(db, values)
+        db.commit()
+        accepted = _usage_counters()
+        assert accepted[world["tokens"]] - before.get(world["tokens"], 0.0) == 10.0
+        with pytest.raises(IntegrityError):
+            usage_module._insert_event(db, values)
+        db.rollback()
+    finally:
+        db.close()
+    assert _usage_counters() == accepted, "the refused duplicate moved the meter anyway"
+
+
+def test_the_meter_needs_no_increment_from_the_process_that_books():
+    """The worker books rows in its own process, so the figure may not live only in this one.
+
+    A booking through the funnel leaves the in-process counter map untouched, yet ``/metrics`` still
+    reports it: the reading is summed out of the ledger, which is the only shape that survives both a
+    second process and a container restart.
+    """
+    world = _metered_world("cross-process")
+    before = _usage_counters()
+    db = SessionLocal()
+    try:
+        assert _book(db, world) is True
+        db.commit()
+    finally:
+        db.close()
+    assert "hermes_usage_" not in render_prometheus(), "the booking was metered into this process instead"
+    booked = _usage_counters()
+    assert booked[world["tokens"]] - before.get(world["tokens"], 0.0) == 10.0
+    assert booked[world["cost"]] - before.get(world["cost"], 0.0) == 14.0
+
+
+def test_the_task_path_publishes_both_counter_families_and_the_type_headers():
+    """No caller that books usage can skip the meter: the funnel is the only write path."""
+    api_key = "usage-ledger-key-m5ctr1"
+    agent_id = _seed_tenant_and_agent(api_key, "Counter Task Tenant")
+    before = _usage_counters()
+    response = _run_sync_task(
+        api_key,
+        agent_id,
+        {
+            "output": "[gpt-4o-mini] Hi",
+            "model": "gpt-4o-mini",
+            "usage": {"prompt_tokens": 2, "completion_tokens": 4, "total_tokens": 6},
+            "provider": "platform",
+        },
+        "usage-counter-1",
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "succeeded"
+    key = 'hermes_usage_tokens_total{product="unlisted",provider="platform"}'
+    cost_key = 'hermes_usage_cost_minor_units_total{product="unlisted",provider="platform"}'
+    after = _usage_counters()
+    assert after[key] - before.get(key, 0.0) == 6.0
+    assert after[cost_key] - before.get(cost_key, 0.0) == 0.0, "an unlisted call has no booked amount"
+    body = client.get("/metrics", headers={"Authorization": "Bearer change-me"}).text
+    assert "# TYPE hermes_usage_tokens_total counter" in body
+    assert "# TYPE hermes_usage_cost_minor_units_total counter" in body

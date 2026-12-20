@@ -157,6 +157,24 @@ class TaskCreate(BaseModel):
     webhook_secret: str | None = Field(default=None, max_length=128)
 
 
+# The snapshot keeps everything the worker needs: the credential blob, the product the admission
+# gate judged against, and the runtime addressing of the caller's own Agent. Only the keys named
+# here may leave the API, so an internal key added to the snapshot later stays inside the platform
+# until someone lists it on purpose.
+TENANT_VISIBLE_TASK_CONFIG = (
+    "model",
+    "model_parameters",
+    "model_provider",
+    "model_tier",
+    "model_route",
+    "tools",
+    "memory_mode",
+    "execution_backend",
+    "routing_decision",
+    "execution_plan",
+)
+
+
 class TaskOut(BaseModel):
     id: str
     tenant_id: str
@@ -173,13 +191,12 @@ class TaskOut(BaseModel):
 
     @field_validator("config_snapshot")
     @classmethod
-    def redact_credentials(cls, value: dict[str, Any]) -> dict[str, Any]:
-        """The snapshot keeps the Fernet blob for the worker, so it must never leave the API."""
-        if "model_api_key_encrypted" not in value:
-            return value
-        redacted = dict(value)
-        redacted["model_api_key_configured"] = bool(redacted.pop("model_api_key_encrypted"))
-        return redacted
+    def project_for_tenant(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """Keep the whitelisted keys and turn the credential blob into a presence flag."""
+        projected = {key: value[key] for key in TENANT_VISIBLE_TASK_CONFIG if key in value}
+        if "model_api_key_encrypted" in value:
+            projected["model_api_key_configured"] = bool(value["model_api_key_encrypted"])
+        return projected
 
 
 class PublicationTarget(BaseModel):
@@ -347,3 +364,56 @@ class QuotaPolicyOut(BaseModel):
     currency: str
     created_at: datetime | None
     updated_at: datetime | None
+
+
+class UsageCellOut(BaseModel):
+    """One board cell: what the window's ledger rows say about one product for one tenant.
+
+    The identifiers are nullable because a call the admission gate never attributed to a listed product
+    belongs to neither, and the ``totals`` row spans both dimensions.
+    """
+
+    product_id: str | None
+    product_name: str | None
+    currency: str | None
+    tenant_id: str | None
+    tenant_name: str | None
+    calls: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+    priced_calls: int = Field(ge=0)
+    calls_without_cost: int = Field(ge=0)
+    cost_minor_units: int = Field(ge=0)
+    tokens_without_cost: int = Field(ge=0)
+    fallback_attempts: int = Field(ge=0)
+    calls_with_fallback: int = Field(ge=0)
+    answered_by_other_product: int = Field(ge=0)
+    avg_latency_ms: int = Field(ge=0)
+    p50_latency_ms: int = Field(ge=0)
+    p95_latency_ms: int = Field(ge=0)
+
+
+class UsageOverviewOut(BaseModel):
+    """The administrator usage board: cells keyed by product and tenant plus the window they cover."""
+
+    period: str
+    window_start: datetime
+    window_end: datetime
+    window_label: str
+    filters: dict[str, str | None]
+    cells: list[UsageCellOut]
+    totals: UsageCellOut
+
+
+class TenantUsageOut(BaseModel):
+    """The tenant's own two readings: the current quota period plus a trailing 30 days.
+
+    Both halves come from the same aggregation as the administrator board, narrowed to one tenant, so
+    the two sides cannot report different figures for the same rows. Nothing here is a balance or an
+    invoice: only ``usage_events`` rows that this tenant's calls produced.
+    """
+
+    tenant_id: str
+    current: UsageOverviewOut
+    last_30_days: UsageOverviewOut

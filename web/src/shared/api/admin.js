@@ -44,6 +44,15 @@ export const adminApi = {
   },
 
   listModelProducts: () => call("/v1/admin/model-products"),
+  createModelProduct: (body) => call("/v1/admin/model-products", { method: "POST", body }),
+  getModelProduct: (id) => call(`/v1/admin/model-products/${encodeURIComponent(id)}`),
+  updateModelProduct: (id, body) =>
+    call(`/v1/admin/model-products/${encodeURIComponent(id)}`, { method: "PATCH", body }),
+  deleteModelProduct: (id) =>
+    call(`/v1/admin/model-products/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listPublications: (id) => call(`/v1/admin/model-products/${encodeURIComponent(id)}/publications`),
+  replacePublications: (id, targets) =>
+    call(`/v1/admin/model-products/${encodeURIComponent(id)}/publications`, { method: "PUT", body: { targets } }),
 
   listSubscriptions: (status) =>
     call(

@@ -1,3 +1,5 @@
+import { recordRequest } from "../telemetry.js";
+
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 export { API_BASE };
@@ -13,7 +15,14 @@ export async function send(path, { method = "GET", token, body, headers = {} } =
     init.headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
   }
-  return fetch(apiUrl(path), init);
+  try {
+    const response = await fetch(apiUrl(path), init);
+    recordRequest(path, response.status);
+    return response;
+  } catch (networkError) {
+    recordRequest(path, 0);
+    throw networkError;
+  }
 }
 
 export async function readJson(response) {

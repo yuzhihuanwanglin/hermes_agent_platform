@@ -15,9 +15,11 @@ name: Image
 # permissions 按最小权限给；作业级 permissions 会整体替换工作流级，故 `contents: read` 与
 # `packages: write` 必须同给，不能只写增量。
 
+# 触发面＝业主 12-19 08:3x 裁定 B：分支推送只代表代码上远端，不代表授权对外发布镜像，
+# 故本件不再挂在任何分支 push 上；要出镜像只能手动 dispatch 或推 `v*` 版本标签。
 on:
   push:
-    branches: [main, hermes-opencode]
+    tags: ["v*"]
   workflow_dispatch:
 
 env:

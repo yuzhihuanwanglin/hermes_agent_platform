@@ -3,7 +3,7 @@ import secrets
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -25,25 +25,29 @@ from app.schemas import (
     TenantUpdate,
 )
 from app.security import api_key_hash
+from app.throttle import count_credential_rejection, reject_credential_attempts
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"])
 
 
-def require_admin(authorization: str | None) -> None:
+def require_admin(request: Request, authorization: str | None) -> None:
+    reject_credential_attempts("admin", request)
     scheme, _, credentials = (authorization or "").partition(" ")
     expected = settings.admin_api_key or ""
     if scheme.lower() != "bearer" or not credentials.strip():
+        count_credential_rejection("admin", request)
         raise HTTPException(status_code=401, detail="Admin API key required")
     if not expected or not secrets.compare_digest(
         credentials.strip().encode("utf-8"), expected.encode("utf-8")
     ):
+        count_credential_rejection("admin", request)
         audit("admin_auth_denied")
         raise HTTPException(status_code=401, detail="Admin API key required")
 
 
 @router.post("/tenants", response_model=TenantOut, status_code=201)
-def create_tenant(payload: TenantCreate, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def create_tenant(request: Request, payload: TenantCreate, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     key_hash = api_key_hash(payload.api_key)
     if db.query(Tenant).filter(Tenant.api_key == key_hash).first():
         raise HTTPException(status_code=409, detail="API key already exists")
@@ -69,8 +73,8 @@ def create_tenant(payload: TenantCreate, db: Session = Depends(get_db), authoriz
 
 
 @router.get("/tenants", response_model=list[TenantOut])
-def list_tenants(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def list_tenants(request: Request, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     tenants = db.query(Tenant).order_by(Tenant.created_at.desc(), Tenant.id.desc()).all()
     return [
         {
@@ -86,12 +90,13 @@ def list_tenants(db: Session = Depends(get_db), authorization: str | None = Head
 
 @router.patch("/tenants/{tenant_id}", response_model=TenantOut)
 def update_tenant(
+    request: Request,
     tenant_id: str,
     payload: TenantUpdate,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(status_code=422, detail="At least one field must be provided")
@@ -120,11 +125,12 @@ def update_tenant(
 
 @router.delete("/tenants/{tenant_id}", status_code=204)
 def delete_tenant(
+    request: Request,
     tenant_id: str,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     tenant = db.query(Tenant).filter(Tenant.id == tenant_id).with_for_update().first()
     if tenant is None:
         raise HTTPException(status_code=404, detail="Tenant not found")
@@ -150,8 +156,8 @@ def delete_tenant(
 
 
 @router.get("/overview")
-def overview(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def overview(request: Request, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     active_by_agent = dict(
         db.query(Task.agent_id, func.count(Task.id))
         .filter(Task.status.in_(("queued", "running")))
@@ -187,8 +193,8 @@ def overview(db: Session = Depends(get_db), authorization: str | None = Header(d
 
 
 @router.get("/agents")
-def list_admin_agents(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def list_admin_agents(request: Request, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     agents = db.query(Agent).order_by(Agent.name, Agent.id).all()
     return [
         {
@@ -264,11 +270,12 @@ def _workspace_evidence(agent: Agent) -> dict:
 
 @router.get("/agents/{agent_id}/coding-runtime")
 def get_agent_coding_runtime(
+    request: Request,
     agent_id: str,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     agent = db.query(Agent).filter(Agent.id == agent_id).first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -303,12 +310,13 @@ def get_agent_coding_runtime(
 
 @router.patch("/agents/{agent_id}/coding-runtime")
 def configure_agent_coding_runtime(
+    request: Request,
     agent_id: str,
     payload: AgentCodingRuntimeUpdate,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     if not settings.opencode_password:
         raise HTTPException(status_code=503, detail="OPENCODE_PASSWORD is not configured")
 
@@ -392,11 +400,12 @@ def configure_agent_coding_runtime(
 
 @router.delete("/agents/{agent_id}/coding-runtime", status_code=204)
 def remove_agent_coding_runtime(
+    request: Request,
     agent_id: str,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     agent = db.query(Agent).filter(Agent.id == agent_id).with_for_update().first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")

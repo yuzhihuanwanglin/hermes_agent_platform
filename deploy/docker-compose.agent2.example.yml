@@ -27,6 +27,12 @@ services:
       - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:rw
       - opencode_agent_2_data:/root/.local/share/opencode
       - opencode_agent_2_config:/root/.config/opencode
+    # 与主件 opencode 服务同一组闸、同一组键，两个运行时容器不各立一套默认值。
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${OPENCODE_MEM_LIMIT:-1536m}
+    pids_limit: ${OPENCODE_PIDS_LIMIT:-256}
+    cpus: ${OPENCODE_CPU_LIMIT:-4.0}
     networks:
       - opencode_agent_2
 

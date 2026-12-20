@@ -60,7 +60,7 @@ server {
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;  # 覆盖而非追加：后端只信最后一跳
         proxy_set_header X-Forwarded-Proto https;
         proxy_buffering off;
         proxy_cache off;
@@ -80,12 +80,15 @@ server {
         proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;  # 覆盖而非追加：后端只信最后一跳
         proxy_set_header X-Forwarded-Proto https;
         proxy_read_timeout 90s;
         proxy_send_timeout 90s;
     }
 }
 
-# 转发头的作用：让后端知道自己站在 TLS 终结之后（回源是明文 HTTP，协议由 X-Forwarded-Proto 声明）。
+# 转发头的作用：让后端知道自己站在 TLS（传输层安全）终结之后（回源是明文 HTTP，协议由 X-Forwarded-Proto 声明）。
+# X-Forwarded-For 用 $remote_addr 覆盖而不是 $proxy_add_x_forwarded_for 追加：追加写法会把客户端自报的
+# 地址留在表头最前，任何人都能靠自称的地址换一枚新的限流桶。`app/throttle.py` 的 client_address() 取该表
+# 最后一个非空值，即「只信一跳」；若前面再加一层云负载均衡，需按可信跳数改取法，那一档本件未设计。
 # 跨域放行不看这些头，由 `deploy/ecs.env.example` 的 CORS_ALLOWED_ORIGINS 决定——两处都要设，缺一即前端取数失败。

@@ -96,6 +96,22 @@ def observe_request(method: str, path: str, status_code: int, duration_seconds: 
     incr("hermes_http_request_seconds_sum", {**labels, "status": "all"}, duration_seconds)
 
 
+def _render_labels(labels: dict[str, str]) -> str:
+    return ",".join(f'{key}="{val}"' for key, val in sorted(labels.items()))
+
+
+def counter_lines(name: str, samples: list[tuple[dict[str, str], int]]) -> list[str]:
+    """One Prometheus counter family rendered from samples this request read elsewhere.
+
+    The two usage figures come from the ledger rather than from ``_counters``, so the process serving
+    ``/metrics`` can report bookings made by another process; every other counter stays per-process.
+    """
+    return [
+        f"# TYPE {name} counter",
+        *(f'{name}{{{_render_labels(labels)}}} {value}' for labels, value in samples),
+    ]
+
+
 def render_prometheus() -> str:
     with _metrics_lock:
         snapshot = list(_counters.items())
@@ -105,8 +121,7 @@ def render_prometheus() -> str:
         if name not in emitted:
             emitted.add(name)
             lines.append(f"# TYPE {name} counter")
-        rendered = ",".join(f'{key}="{val}"' for key, val in labels)
-        lines.append(f"{name}{{{rendered}}} {value}")
+        lines.append(f"{name}{{{_render_labels(dict(labels))}}} {value}")
     return "\n".join(lines) + ("\n" if lines else "")
 
 

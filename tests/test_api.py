@@ -1199,9 +1199,17 @@ def test_long_term_memory_is_extracted_after_task():
 def test_session_memory_is_summarized_and_rotated():
     from app.database import SessionLocal
     from app.memory import compact_session_memory
-    from app.models import MemoryEntry, MemorySession
+    from app.models import Agent, MemoryEntry, MemorySession, Tenant
 
     db = SessionLocal()
+    # memory_sessions points at tenants and agents with real foreign keys, which only PostgreSQL
+    # enforces, so the parent rows have to exist before the session row does
+    db.add(Tenant(id="summary-test-tenant", name="summary test tenant", api_key="summary-test-key"))
+    db.flush()
+    db.add(
+        Agent(id="summary-test-agent", tenant_id="summary-test-tenant", name="summary test agent")
+    )
+    db.commit()
     session = MemorySession(
         tenant_id="summary-test-tenant",
         agent_id="summary-test-agent",
@@ -1240,6 +1248,8 @@ def test_session_memory_is_summarized_and_rotated():
             MemoryEntry.memory_session_id == session.id
         ).delete(synchronize_session=False)
         db.delete(session)
+        db.query(Agent).filter(Agent.id == "summary-test-agent").delete(synchronize_session=False)
+        db.query(Tenant).filter(Tenant.id == "summary-test-tenant").delete(synchronize_session=False)
         db.commit()
         db.close()
 

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_tenant
 from app.database import get_db
 from app.models import Agent, Tenant
-from app.credentials import CredentialEncryptionError, encrypt_credential
+from app.credentials import CredentialEncryptionError, active_key_version, encrypt_credential
 from app.config import settings
 from app.model_ref import ModelRefError, model_segments
 from app.providers import (
@@ -191,8 +191,10 @@ def update_agent_model_provider(
 
     agent.model_provider = provider_row.id
     agent.model = model
-    agent.model_tier = payload.model_tier
+    if payload.model_tier is not None:
+        agent.model_tier = payload.model_tier
     agent.model_api_key_encrypted = encrypted_key
+    agent.model_api_key_version = active_key_version() if encrypted_key else None
     db.commit()
     db.refresh(agent)
     return {

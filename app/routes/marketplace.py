@@ -8,7 +8,7 @@ public, and its payload comes from the field whitelist in ``app/marketplace.py``
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -29,13 +29,13 @@ from app.marketplace import (
     quota_rows,
     subscription_entry,
     upsert_quota,
+    usage_overview,
     visible_products,
 )
 from app.model_ref import ModelRefError, compose_model_ref, model_segments
 from app.models import (
     MarketplaceSubscription,
     ModelProduct,
-    ModelProvider,
     ProductPublication,
     QuotaPolicy,
     Tenant,
@@ -60,6 +60,8 @@ from app.schemas import (
     SubscriptionCreate,
     SubscriptionDecision,
     SubscriptionOut,
+    TenantUsageOut,
+    UsageOverviewOut,
 )
 from app.security import api_key_hash
 
@@ -122,19 +124,20 @@ def _product_or_404(db: Session, product_id: str) -> ModelProduct:
 
 
 @admin_router.get("", response_model=list[ModelProductOut])
-def read_products(db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def read_products(request: Request, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     rows = db.query(ModelProduct).order_by(ModelProduct.created_at.asc(), ModelProduct.id.asc()).all()
     return [_out(db, row) for row in rows]
 
 
 @admin_router.post("", response_model=ModelProductOut, status_code=201)
 def create_product(
+    request: Request,
     payload: ModelProductCreate,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     try:
         provider = resolve_provider_for_write(db, payload.provider_id)
     except ModelProviderError as exc:
@@ -197,19 +200,20 @@ def create_product(
 
 
 @admin_router.get("/{product_id}", response_model=ModelProductOut)
-def read_product(product_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def read_product(request: Request, product_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     return _out(db, _product_or_404(db, product_id))
 
 
 @admin_router.patch("/{product_id}", response_model=ModelProductOut)
 def update_product(
+    request: Request,
     product_id: str,
     payload: ModelProductUpdate,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     row = _product_or_404(db, product_id)
     fields = payload.model_dump(exclude_unset=True)
 
@@ -234,8 +238,8 @@ def update_product(
 
 
 @admin_router.delete("/{product_id}", status_code=204)
-def delete_product(product_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
-    require_admin(authorization)
+def delete_product(request: Request, product_id: str, db: Session = Depends(get_db), authorization: str | None = Header(default=None)):
+    require_admin(request, authorization)
     row = _product_or_404(db, product_id)
     # The column carries ON DELETE CASCADE, but SQLite only honours it per connection when
     # foreign key enforcement is switched on, so the listing rows are removed here as well.
@@ -247,23 +251,25 @@ def delete_product(product_id: str, db: Session = Depends(get_db), authorization
 
 @admin_router.get("/{product_id}/publications", response_model=list[PublicationOut])
 def read_publications(
+    request: Request,
     product_id: str,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     _product_or_404(db, product_id)
     return [_publication_out(row) for row in _publication_rows(db, product_id)]
 
 
 @admin_router.put("/{product_id}/publications", response_model=list[PublicationOut])
 def replace_publications(
+    request: Request,
     product_id: str,
     payload: ProductPublicationsReplace,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     product = _product_or_404(db, product_id)
 
     wanted: list[tuple[str, str | None]] = []
@@ -321,7 +327,9 @@ def _admin_principal() -> str:
     The key itself must never reach a row, so the fingerprint of its hash is stored instead;
     it changes whenever the administrator key is rotated.
     """
-    return f"admin:{api_key_hash(settings.admin_api_key)[:12]}"
+    # ``require_admin`` has already compared against this key, so an unset value cannot reach here;
+    # the ``or`` keeps a decision attributable rather than raising mid-write if that ever changes.
+    return f"admin:{api_key_hash(settings.admin_api_key or '')[:12]}"
 
 
 def _subscription_rows(db: Session, rows: list[MarketplaceSubscription]) -> list[dict[str, Any]]:
@@ -372,13 +380,39 @@ def read_my_subscriptions(db: Session = Depends(get_db), tenant: Tenant = Depend
     return _subscription_rows(db, rows)
 
 
+@public_router.get("/usage", response_model=TenantUsageOut)
+def read_my_usage(
+    period: str = QuotaPolicy.PERIOD_DAY,
+    db: Session = Depends(get_db),
+    tenant: Tenant = Depends(get_tenant),
+):
+    """This tenant's own ledger reading: the current quota period plus the trailing 30 days.
+
+    ``period`` selects which window the figures are metered on, the same one the admission gate compares
+    the ceiling against. The tenant comes from the credential and never from an argument, so one key
+    cannot read another tenant's cells; every figure comes from ``usage_overview``, the same aggregate
+    the administrator board reads, narrowed to this tenant.
+    """
+    if period not in QUOTA_PERIODS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'{period}' is not a quota period; use one of: {', '.join(QUOTA_PERIODS)}",
+        )
+    return TenantUsageOut(
+        tenant_id=tenant.id,
+        current=usage_overview(db, period=period, tenant_id=tenant.id),
+        last_30_days=usage_overview(db, period=period, tenant_id=tenant.id, rolling_days=30),
+    )
+
+
 @admin_marketplace_router.get("/subscriptions", response_model=list[SubscriptionOut])
 def read_subscriptions(
+    request: Request,
     status: str | None = None,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     query = db.query(MarketplaceSubscription)
     if status is not None:
         if status not in SUBSCRIPTION_STATUSES:
@@ -398,12 +432,13 @@ def read_subscriptions(
 
 @admin_marketplace_router.post("/subscriptions/{subscription_id}/decision", response_model=SubscriptionOut)
 def decide_subscription_request(
+    request: Request,
     subscription_id: str,
     payload: SubscriptionDecision,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     try:
         row = decide_subscription(
             db,
@@ -436,12 +471,13 @@ def _quota_entries(db: Session, rows: list[QuotaPolicy]) -> list[dict[str, Any]]
 
 @admin_marketplace_router.put("/quotas", response_model=QuotaPolicyOut)
 def put_quota(
+    request: Request,
     payload: QuotaPolicyUpsert,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
     """One ceiling per (tenant, product, period); a second write edits the row the first made."""
-    require_admin(authorization)
+    require_admin(request, authorization)
     limits = {
         name: value
         for name, value in payload.model_dump(exclude_unset=True).items()
@@ -473,17 +509,19 @@ def put_quota(
 
 @admin_marketplace_router.get("/quotas", response_model=list[QuotaPolicyOut])
 def read_quotas(
+    request: Request,
     tenant_id: str | None = None,
     product_id: str | None = None,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
 ):
-    require_admin(authorization)
+    require_admin(request, authorization)
     return _quota_entries(db, quota_rows(db, tenant_id=tenant_id, product_id=product_id))
 
 
 @admin_marketplace_router.delete("/quotas", status_code=204)
 def remove_quota(
+    request: Request,
     tenant_id: str,
     product_id: str,
     period: str,
@@ -491,7 +529,7 @@ def remove_quota(
     authorization: str | None = Header(default=None),
 ):
     """Withdraw one ceiling; with no row left the window is open again for that dimension set."""
-    require_admin(authorization)
+    require_admin(request, authorization)
     if period not in QUOTA_PERIODS:
         raise HTTPException(
             status_code=422,
@@ -511,3 +549,27 @@ def remove_quota(
         product_id=product_id,
         period=period,
     )
+
+
+@admin_marketplace_router.get("/usage-overview", response_model=UsageOverviewOut)
+def read_usage_overview(
+    request: Request,
+    period: str = QuotaPolicy.PERIOD_DAY,
+    product_id: str | None = None,
+    tenant_id: str | None = None,
+    db: Session = Depends(get_db),
+    authorization: str | None = Header(default=None),
+):
+    """The administrator usage board: one cell per product and tenant inside one quota window.
+
+    ``period`` selects the window a ceiling is metered on, so a board cell and the figure a refusal
+    quoted are the same aggregate. ``product_id`` and ``tenant_id`` narrow the board without changing
+    a figure: they select ledger rows, they do not re-derive them.
+    """
+    require_admin(request, authorization)
+    if period not in QUOTA_PERIODS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'{period}' is not a quota period; use one of: {', '.join(QUOTA_PERIODS)}",
+        )
+    return usage_overview(db, period=period, product_id=product_id, tenant_id=tenant_id)

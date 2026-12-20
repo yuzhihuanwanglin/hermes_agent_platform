@@ -77,7 +77,7 @@ export default function Memory({ agents, reloadSeq }) {
           placeholder="添加长期记忆"
           style={{ flex: 1, padding: 8 }}
         />
-        <button onClick={add}>添加</button>
+        <button type="button" data-tone="primary" onClick={add}>添加</button>
       </div>
       {message && (
         <p role="status" style={{ color: TONE.danger }}>
@@ -89,10 +89,10 @@ export default function Memory({ agents, reloadSeq }) {
         {items.length === 0 && " 0 表示这个 Agent 还没有写入过长期记忆（不是读取失败）。"}
       </p>
       {items.map((item) => (
-        <article key={item.id} style={{ borderBottom: "1px solid #e5e7eb", padding: "10px 0" }}>
+        <article key={item.id} style={{ borderBottom: "1px solid var(--line-soft)", padding: "10px 0" }}>
           <span style={{ marginRight: 12, color: TONE.muted }}>{item.scope}</span>
           {item.content}
-          <button onClick={() => remove(item.id)} style={{ float: "right" }}>
+          <button type="button" data-tone="danger" onClick={() => remove(item.id)} style={{ float: "right" }}>
             删除
           </button>
         </article>

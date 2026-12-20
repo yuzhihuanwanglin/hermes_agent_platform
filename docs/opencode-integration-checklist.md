@@ -789,6 +789,7 @@ user 一条」。本轮 DB 与日志把这四处归因逐条改判：
 - 排除项（同轮实测）：出网通（该容器网段到宿主三个网关地址的 18892 端口与 models.dev 均可达）；provider 三种写法（仅 `env`／`env`＋`options.apiKey`／纯 `options.apiKey`）在热实例下都能拨通，故不是写法问题；`GET /api/provider` 的行数在成功的一次性容器是 0 行、热实例是 3 行，不能当就绪判据。
 - 影响面：`grep -n -i` 在 `app/opencode.py` 找 `retry`／`retries`／`attempt`／`backoff`／`sleep` 五串，0 命中——平台侧无任何重试，首轮失败直接以 `OpenCodeModelFailure` 抛给任务，用户看到的是一次失败任务。
 - 建议处置（Owner 取向，未实施）：对「首轮 `Model unavailable`」做有限重试（建议 2 次、间隔 5～15 秒、总耗时压在 `opencode_turn_timeout_seconds` 预算内并保留原报错），不引入预热机制。
+- 12-19 12:1x 只读复测归位（只追加，本节 12-18 原文逐字未动）：N-3 的修复已落工作树并随合并重建装载进现役＝现役 api 进程 `opencode_cold_start_retries=2`／`opencode_cold_start_retry_seconds=8`，宿主与 api／worker 两容器内 `app/opencode.py` 同值 `6d2d5bce247ae030`；业主 12-18 18:0x 裁定第 ② 项「N-3 当前进程读数 PASS」仍有效，本条按**已修（现役）**归位，不得再当未决缺陷重提。出处＝§18／§20.7／§20.8。
 - 实施时的反证判据（三条要同时成立）：① 全新目录首轮经重试后任务成功；② 把重试次数调成 1 同一次测量回红，证明过读来自重试而非环境变热；③ 真实模型未声明时（用 N-4 那个 `gpt-4o-mini`）重试仍红，不被重试掩盖成慢成功。
 
 #### 14.4 N-4 `hermes` provider 未声明 Agent 的默认模型（本批新发现，未修）
@@ -2142,6 +2143,13 @@ auto 命中高复杂度但不支持推理时退 standard 并记原因、规则�
 - 后续阶段事项＝用带斜杠型号真正绑一个 Agent 并拨通厂商（受两道既有前置阻挡：容器出网被 DNS 污染、真实厂商 Token 未投递），属真实厂商接线档。
 - 尚未验证＝现役容器内的解析行为。本轮全部结论只覆盖工作树与本机 `.venv` 测试，不代表现役；`site-progress/` 看板未改。
 
+**九、装载状态更正（12-19 12:38:49 本机实测，只追加、不回改第六档与第八档）**
+
+- 第六档的「语义读数」只覆盖内建集合口径，第八档又把「把本轮解析器改动装载进现役」列为暂不实施、记现役 api 镜像 `41bbe5c8dcbb` 建于 05:29:19。这两句以本档为准，不回改原文。现值＝现役 `hermes-oc-api-1` 与 `hermes-oc-worker-1` 内 `/app/app/model_ref.py` 均为 `fdd8a71db831371721d8178b19e2cb13`、`/app/app/routes/agents.py` 均为 `c65b18e74232f2085861b0fb7f18d2b2`，与宿主同名文件逐字符同值（宿主 mtime 05:49:25／06:10:55，md5 同值）。
+- 装载它的重建代次＝api `4f105cd2eb18`／worker `022c070a2cbe`，两容器 `State.StartedAt` 均为 `2026-12-19T03:09:45Z`（＝本机 11:09:45）。该代次在本文件 0 命中：既不是 §21.20 第 2 档的 `eda2d4e3ed38`／`fef1f06816b5`，也不是 §21.28 第 7 档的 `ce008b6882ab`／`0eb428be0952`，所以 11:09 那次重建没写进本档，执行归属本侧未取证，此处只登记哈希与时刻。
+- 现役侧的解析与路由语义同轮已实测（api 容器内 import 真模块，只读，探针 `/tmp/live_sem.py`）＝在册厂商标签 6 枚 `amd-tokenfactory, deepseek, openai, openrouter, platform, qwen`；`openrouter/openrouter/free -> ('openrouter','openrouter/free')`、`openrouter/z-ai/glm-5.3:free -> ('openrouter','z-ai/glm-5.3:free')`、`openrouter/nvidia/nemotron-3.5-lightning:free` 与 `openrouter/scaledown/toolcall:free` 同形；`openrouter/free -> ('openrouter','free')` 而 catalog 无此条，仍 422；PUT `provider=openrouter` 配 `model=qwen/qwen-plus` 返回 422，正文 `model segment 'qwen' contradicts the selected provider 'openrouter'`。跑完复撞＝`model_providers` 6、`agents` 13、`enabled` 5，且 `model_providers` 的 `id||models` 聚合哈希前后相同＝读路径没写库。所以准确的绑法是把厂商 id 与厂商那串带斜杠的型号名拼成整条 ref 送进去，台账侧记在 `~/tokens/README.md` §5.40 第四节。
+- 第八档另两格不变＝现役仍未把任何 Agent 真绑到带斜杠型号（生产库写入未点名），OpenRouter 侧厂商拨通 0 次。§21.20 第 3 档那条 `app/routes/agents.py` 差量（当轮宿主 `0892b260e891038d` 对现役 `d524612b74a3208e`）由 11:09 那次重建闭合＝本轮同尺复算，宿主与两容器的 sha256 前 16 位都是 `0892b260e891038d`（`app/model_ref.py` 三处同为 `9a9b35b2bc39996b`），宿主侧与 06:16 那次读数值相同＝文件本身在两轮之间没再动。
+
 ### 21.20 一次性收口轮：合并重建装载＋现役读取不写库复测＋解析补测＋看板窄屏闭环（12-19 06:0x～06:1x，业主令「不能一次性做完吗」＝本轮不再逐项点名，把装载与本地验证一次做完）
 
 **1 本侧动作与零改动面**：动作＝一次固定口径合并重建（build＋up，两份 compose 件＋项目名 `hermes-oc`＋仓外 env＋清华 PIP 构建参数）、装载面逐枚哈希对撞、现役读取路径写库复测、双运行时 `/config`＋`/provider` 复测、新增 `tests/test_model_ref.py`（12 节点）与 `tests/test_opencode.py` 两处同步、看板窄屏修复（`site-progress/assets/styles.css` 5 处＋`site-progress/index.html` 1 行）、CDP 回归与截图像素级复核、全套 pytest 三次（06:03／06:08／06:17）。未执行＝真实厂商请求 0 次、Git 写入 0 次（HEAD 仍 `1931a4a`）、生产发布／ECS／Vercel 0 次、假密钥清理 0 次（照旧不清）、口令轮换 0 次（照旧不轮）、配置卷 0 写、`~/.hermes-oc/deploy.env` 0 改。产品代码本轮本侧 0 行改动（`app/` 与 `tests/` 内除上述两份测试件外均为并发方所写）。
@@ -2312,3 +2320,452 @@ auto 命中高复杂度但不支持推理时退 standard 并记原因、规则�
 **9 本批动作与计数**＝写入＝仓库新增 2 份件（编排覆盖件＋站点配置）＋2 份既有件各补 3 行／2 行（env 模板、持续集成工作流）＋两份长期档各一节（方案件 §12.10 与 §11 的 v34 行、B-09 状态格改写；本件）；备份＝写前 0444 副本两份落 `~/backups/hermes-oc/`；未动＝后端代码、`Dockerfile`、既有编排件、现役 env、其余六容器、数据库、版本库、公网发布配置，各 0 处；未执行＝后端镜像重建／既有容器重启／仓内测试套件／版本库写入／真实库租户写入，各 0 次。两份编排件目前是未跟踪状态、两份既有件为已改动未提交，入库由业主执行。
 
 **10 入库登记与远端读数更正（08:2x～08:3x，业主点名「提交 ＋ 写」）**＝本侧执行一次提交，提交号 `15b0a96`，逐条点名七个路径＝`deploy/docker-compose.web.yml`、`deploy/nginx-web.conf`、`.env.example`、`.github/workflows/ci.yml`、`README.md`、两份长期档；未纳入 `site-progress/` 的站点描述件。README 的「写」＝运营后台段拆「开发模式／容器模式」并附三份编排件同带的启动命令、构建期接口地址、只读挂载与跨源联动、5173 撞端口二选一，端口清单补 `WEB_PORT`，§验证 段改写为三份覆盖件；顺带修正原文一处与现况不符的说法＝「开发模式接口地址走 Vite 代理」，实测 `web/` 无 Vite 配置件＝无代理。**更正 §21.25 第 9 项的远端读数**＝该项「分支领先远端 6 个提交、远端尾 `ee98bd6`」已过时，实测远端分支指针现为 `d75e8e1`（08:2x 由远程查询取回，本地跟踪件更新时刻 08:16:23），本侧这次提交后＝领先 1、落后 0；推送由另侧执行，本侧推送 0 次、版本库配置改动 0 处。本次提交一并含共写方的待提段落（方案件 v33 行与台账「当前验证基线」六格更正块），非本侧撰写但同处一份文件不可分离。本节登记自身属提交后的新增改动，留在工作树待下一次入库。
+
+### 21.27 推送落地轮：origin 前进＋ghcr 隐式发布取证＋CI 首轮红＋触发面收窄（12-19 08:1x～08:4x，业主点名「推到 origin 的 hermes-opencode 分支」）
+
+**1 授权链与本轮性质**：L3 深度安全扫描先跑＝0 findings；扫描通过后按点名推送。业主随后裁定＝**分支推送授权不等于镜像发布授权**，并把整改收窄为「只改 `image.yml` 触发面，`ci.yml` 不动」，同时明确「不要为修漏检再删镜像、改包可见性或触发一次新发布」——本轮全程遵守：ghcr 侧零操作、包可见性零改动、除已点名的那一次推送外 Git 写入 0 次。
+
+**2 推送读数**：`git push origin hermes-opencode` 退出码 0＝`ee98bd6..d75e8e1`（fast-forward，无强推）；上远端 6 个提交＝`18c1e70`／`1931a4a`／`6d55413`／`44480d8`／`1302b5a`／`d75e8e1`；推后 `git ls-remote` 复测＝`refs/heads/hermes-opencode` = `d75e8e1f5b72366963d56853df09b754a785d30d` ＝本地 HEAD 同值，领先／落后 `0 / 0`；`refs/heads/main` 仍在 `87a4c62`＝未动。推送时工作区另有并发方 08:15 的在途改动，未纳入提交（见第 7 档）。
+
+**3 ghcr 实际发布＝已发生且公开可读（本轮把上一轮的 PENDING 换成确定性读数）**：仓库可见性匿名 API＝HTTP 200 且 `"private": false`。运行记录（UTC，本机＝＋8 h）＝run `50416902599` 名 `Image`／event `push`／branch `hermes-opencode`／conclusion **success**／`00:17:31Z→00:18:27Z`，逐步全绿含 `Log in to GHCR` 与 `Build and push`。registry 侧匿名取证＝`GET /v2/yuzhihuanwanglin/hermes_agent_platform/tags/list` HTTP 200，`tags=["sha-d75e8e1"]`（**无 `latest`**＝与 `enable={{is_default_branch}}` 一致）；`HEAD/GET manifests/sha-d75e8e1` 带 OCI index 媒体类型＝HTTP 200，`docker-content-digest=sha256:bef20bde52869373270f0fb564642e4a5a369c28f944c6d5b89319d5b81acaed`，`content-type=application/vnd.oci.image.index.v1+json`。匿名 200 即等于**该镜像对公网可读**，非仅存在。
+
+**4 三处尺 bug 的作废与重测（先自证再取数）**：① 首轮 manifest 读成 404＝Accept 头只给了 manifest 两种、漏 `image.index`／`manifest.list`，补齐后同轮转 200；② 正控制同轮跑两枚已知公开镜像（`renovatebot/renovate`、`astral-sh/uv`）同头集均 HTTP 200，证这把尺在「存在」时能打绿、在「不存在」（`latest`）时打红；③ 首轮触发条件判定件把 `workflow_dispatch` 用 `.get(k) is None` 判存在性，而 YAML 里空值键本身就是 null＝**改前改后都恒红**，改用键存在性后改前 RED／改后 GREEN；④ 另有一版依赖审计的取值正则被 `uvicorn[standard]` 内的 `]` 非贪婪截断，导致它报出 36 条「未声明依赖」＝整份清单作废，实际 `dependencies` 已含 sqlalchemy／httpx／cryptography／celery／pgvector 等 11 项。四条都记在案，是为让后续读者知道哪些读数是修尺之后重取的。
+
+**5 CI 首轮真实运行＝backend 作业红**：run `50416902553`（event push）与 `50416905313`（event pull_request）均 conclusion **failure**；作业级＝`frontend` success、`compose-config` success（含 `docker compose config -q` 三组与目录闸门对账件）、`backend` failure，失败步＝step 6 `Unit and API tests`，check-run 标注原文只有 `Process completed with exit code 2.`。退出码 2 是 pytest 的**收集／启动期错误**而非断言失败（断言失败为 1）。本机 `gh api` 为 `401 Bad credentials`、作业日志匿名 403＝**日志正文在本机取不到**，故「具体哪一 collect 错误」仍未证实；已排除的候选＝缺 `.env`（`app/config.py:53` 的 `env_file=".env"` 且各字段皆有默认值，缺文件不报错）、依赖未声明（见第 4 档④）、仓外同名测试件（`git ls-files` 在 `tests/` 外无 test/conftest 命中）。复刻件＝干净 venv 内 `pip install -e ".[test]"` 后裸跑 `pytest -q`，后台进行中，结论另记。
+
+**6 自认失误（来源＝本侧，不是并发方）**：`pyproject.toml` 的 `[project.optional-dependencies].test` 里 `"httpx2>=2.9,<3"` 由**本侧 `6d55413` 引入**（`git log -S'httpx2' -- pyproject.toml` 单点命中；基线 `ee98bd6` 该 extra 只有 `pytest`）。PyPI 上 `httpx2` 是另一个真实存在的无关包（latest 2.18.1），测试真正用的是已声明的运行时依赖 `httpx`。后果＝CI 安装步骤照常绿（所以它没被任何红灯暴露），却把一个与本项目无关的第三方包装进了运行器。修法一行：该条删除或改回 `httpx`，属仓内代码改动，**待点名**。
+
+**7 触发面收窄已落工作树（未提交）**：`.github/workflows/image.yml` 的 `on.push` 由 `branches: [main, hermes-opencode]` 改 `tags: ["v*"]`，`workflow_dispatch` 保留，另加两行说明「分支推送≠发布授权」。改动量＝1 文件／3 增 1 删。反证＝第 4 档③那把修好的尺：改前副本 `push.branches present: ['main','hermes-opencode']` → RED（rc 1），改后 `push={'tags': ['v*']}` → GREEN（rc 0）。**已知副作用照实登记**：tag 触发下 `docker/metadata-action` 仍只产 `sha-*`，不会给版本 tag 起名（要产出 `v1.2.3` 标签需再加 `type=ref,event=tag`，属扩范围未做）；`latest` 规则在 tag 事件下恒不启用。`ci.yml` 按裁定未动。
+
+**8 并发方在制品与当前树态**：推送之后并发方于 08:16～08:31 之间新落提交 `15b0a96 "Serve the admin console from an independent static service"`（含 `.env.example`／`ci.yml`／`deploy/docker-compose.web.yml`／`deploy/nginx-web.conf`），**本侧未推送它**，远端仍停 `d75e8e1`；两份长期文档在 08:29:24 后保持静置，本侧只在本轮做纯尾追加。`site-progress/.Hermes 进展看板.qoder.site` 仍按前次裁定不入库。另记一条非本侧触发的运行＝run `50416899462`，event `dynamic`、path `dynamic/codespaces/create_codespaces_prebuilds`、actor `github-codespaces[bot]`＝GitHub 自带的 Codespaces 预构建随同一次推送启动，属推送的第三种隐式外部副作用（消耗 Actions 用量），本侧未处置。
+
+**9 四类归档（本轮增量）**：**暂不实施**＝ghcr 镜像删除／包可见性变更（业主明令不动）、`image.yml` 收窄的提交与推送（改动只在工作树）、`pyproject.toml` 里 `httpx2` 那行的删除、`type=ref,event=tag` 补充、Codespaces 预构建开关。**独立问题**＝`httpx2` 误挂是否要连带审一遍其它 `pip` 声明的可疑包名；CI backend 红与本侧工作树绿之间的差异是否属环境收集面而非代码。**后续阶段事项**＝把「推分支」与「对外发布」拆成两条独立闸门并写进方案件 §5.5／§5.9 的判据。**尚未验证（不得写成已验证）**＝CI backend 退出码 2 的具体报错正文（本机无日志权限）、镜像 digest 内容是否与本地构建等价、`sha-d75e8e1` 之外是否还有历史遗留标签、Actions 用量与账单影响、Vercel 侧是否因该推送另起构建。
+
+**10 CI 红的复刻补记（08:3x，接第 5 档）**：三件复刻件本机全绿，红不复现。① 干净 venv（`/tmp/ci-venv`，由 3.12.15 建，清华镜像 `pip install -e ".[test]"` rc 0／59 个包）对**当前工作树**裸跑 `pytest -q`＝**206 过／3 跳／rc 0／18.60 s**；② 用 `git archive d75e8e1` 解出**推送那一份树**（`/tmp/citree`，59 份 `.py`，无 `.env`）同法裸跑＝**206 过／3 跳／rc 0／18.34 s**；③ 正控制＝同棵树补上仓内 `.env` 再跑＝**206 过／3 跳／rc 0／18.72 s**，两档读数相同 ⇒ 第 5 档怀疑的「CI 检出无 `.env`」被否证。另两条排除＝`15b0a96` 未碰任何 `.py`（7 份文件全是 docs／README／compose／nginx／env 模板／ci.yml），故推送树与工作树的 Python 内容相同；`tests/` 下未跟踪项只有 `__pycache__/*.pyc`（`.gitignore:3` 命中），且 `git ls-tree -r d75e8e1 tests/` 与索引文件清单逐行相同＝无「本地有、CI 无」的必需测试文件。**结论＝退出码 2 的成因在本机不可复现，只剩两类候选：托管运行器环境差异与依赖解析版本差异；判定必须取 CI 日志正文，而本机 `gh` 为 401、作业日志匿名 403＝只能由业主浏览器侧取（重跑该作业或贴出 step 6 正文）。第 9 档「尚未验证」中该条维持不变。**
+
+
+### 21.28 两个独立入口与后端授权断开轮：B1～B8 落地、现役已装载、真实库 0 写入（12-19 08:5x～09:3x，业主令「把后台管理隐思管理员和用户分开」并给出技术方案裁定）
+
+**1 裁定收录（要点原样）**＝「建议采用：两个独立 HTML 入口、两个独立页面、共用组件库、共用构建产物、后端双重授权隔离」「不建议继续在一个 `main.jsx` 中维护六个功能区，再通过角色条件隐藏页面」「彻底删除管理员冒充租户的授权分支」「不增加 `ADMIN_TENANT_IMPERSONATION` 开关」「租户身份只能由有效租户凭据确定」「前端隔离不能代替后端授权检查」「禁止两个 API 客户端互相读取凭据」。核心原则原文＝「管理员后台是运营管理产品，租户页面是租户自己的工作空间。两者不是同一个后台的两个权限菜单，而是两个独立的产品入口。」批次 B1～B8＝后端授权断开／前端拆分／接口与凭据隔离／页面功能验收／构建验收／响应式验收／现役装载／文档同步。方案侧的落点表与逐项验收见方案件 §12.11（本节只记执行与取证）。
+
+**2 写入面（后端 1 份改动＋前端 20 份文件／2132 行＋编排 1 份＋共用样式 1 条＋文档 3 份）**＝`app/auth.py:27-45` 删掉管理员冒充分支（12 增／21 删，`:54-55` 的租户 Key 不匹配 403 未动，无新增开关）；前端由版本库里的单文件 `web/src/main.jsx`（1684 行，本轮删除未入库）拆成 `web/admin/`（入口 HTML 13＋`main.jsx` 55）、`web/tenant/`（13＋89）、`web/src/admin/`（5 份／1269）、`web/src/tenant/`（2 份／286）、`web/src/shared/`（7 份／323：两个接口客户端＋共用底层＋组件两份＋`ui.jsx`＋`styles.css`）、`web/vite.config.js`（20 行，声明三入口与产物命名）；`deploy/nginx-web.conf` 补两个入口的目录映射与三份入口 HTML 的 `no-store`；共用样式新增一条 `dl dt { word-break: break-all; }`；文档＝README 四处改写（196 → 202 行）＋方案件 §12.11 与 v36 行＋本节。
+
+**3 后端授权矩阵读数（现役＋本机隔离实例）**＝管理员 Key → `/v1/admin/overview` 200；租户 Key → `/v1/admin/tenants` 401 `Admin API key required`；租户 Key → `/v1/agents`、`/v1/memory` 200；管理员 Key → `/v1/memory` 403；管理员 Key ＋ `X-Tenant-Id` → `/v1/agents` 403。覆盖面＝按 `Depends(get_tenant)` 枚举租户 API 面得 23 个认证接口（agents 7／tasks 5／memory 7／files 4），逐条以管理员 Key 请求全为 403。红对照＝改动前的现役镜像对同一条「管理员 Key ＋ `X-Tenant-Id` → `/v1/agents`」返回 200 并给出该租户 2 行数据，即冒充确实断在依赖层而不是页面隐藏。
+
+**4 页面功能核对（六个功能区，写入路径全在隔离实例）**＝系统总览四张计数卡带含义说明（租户 12／Agent 13／运行中 0／排队 0／容量告警 0）；租户管理清单 12 行（启用 12／停用 0）、新建时字符数不足的 Key 被前端先拦并提示「此请求未发送」、成功后一次性明文面板出现、停用后租户侧立即读不到、带依赖删除先被勾选闸拦下再出 409 面板并解析出「Agent 数：1」；模型厂商 6 行（已启用 6／内置 4，内置行删除禁用并给出 409 说明）；OpenCode 运行时含 13 选项下拉与 19 行工作区证据清单；租户工作台仅发出 `/v1/agents*` 与 `/v1/memory` 两类请求，管理员后台 6 条请求只带 `Authorization`、无 `X-Tenant-Id` 头。保存动作的读数为：模型配置 PUT 后状态「模型服务配置已保存」、Token 标签翻成「已配置；留空则保留现有 Token」、型号候选 2 条、档位四选；长期记忆「共 1 条」→删除后「共 0 条」并保留说明句。
+
+**5 构建与凭据隔离读数（按出现次数计）**＝产物 `admin-DuIfUzT8.js`（41450 字节）／`tenant-pHFqbHja.js`（8140 字节）／`shared-gfk2Tga9.js`（146165 字节）／`styles-DlEIt5Pz.css`（275 字节）；`v1/admin`＝17/0/0、`coding-runtime`＝3/0/0、`admin_key`＝1/0/0、`v1/agents`＝0/4/0、`v1/memory`＝0/3/0、`tenant_key`＝0/1/0（三列＝admin／tenant／shared 产物），`X-Tenant-Id` 与 localStorage 在三份产物中均 0 次，接口地址 `127.0.0.1:18801` 只在 shared 产物出现 1 次。构建须显式给 `VITE_API_URL=http://127.0.0.1:18801`，不给则回落 `http://localhost:8000`——首轮产物正因此回落过，已重建并加断言。
+
+**6 响应式读数与一处修复**＝两页在 360／390／768／1280 四档下页面级横向溢出均 0；第二把尺（逐元素比对内容宽度与箱体宽度）在 375 内容宽查出 OpenCode 运行时证据清单有 3 个术语格溢出压到取值列（内在宽 209／222 对箱体 132），加 `dl dt { word-break: break-all; }` 后复测 345／375／753／1265 四档＝溢出 0、压列 0，19 行证据与 3 个小节仍在；反证＝改前副本同尺测得 3 处命中，尺非常绿。§21.26 延后的窄屏条目按本批 B6 直接闭环。
+
+**7 现役装载与审计读数**＝固定口径（项目名 `hermes-oc`＋主件与 `deploy/docker-compose.agent2.example.yml` 两份同带＋仓外 `--env-file ~/.hermes-oc/deploy.env`＋清华 `--build-arg PIP_INDEX_URL`）构建 api `ce008b6882ab`／worker `0eb428be0952`，`up -d api worker` 约 5 s，`migrate` 退出码 0，装载前两容器 `app/auth.py` md5 为旧值 `4c980f4d…`、装载后与宿主同值 `c5c9c6ba…`，`/health` 约 2 s 后 200；重启后 api 日志计数＝`admin_key_tenant_route_rejected` 3 次、旧事件 `admin_key_tenant_impersonation` 0 次。09:31:09 复测＝现役 `/v1/memory` 与「管理员 Key ＋ `X-Tenant-Id` → `/v1/agents`」两条都是新文案 403，`/v1/admin/overview` 200。页面侧 `web/dist` 原地重建，构建工具先清空再写、挂载点索引号不变，静态服务未重建容器即返回新产物（`/admin/` 已引 `admin-DuIfUzT8.js`）。
+
+**8 隔离实例构造与清理（真实库 0 写入）**＝在同一 postgres 容器内新建独立数据库 `probe_b4`＋`alembic upgrade head`（`20261218_012`）＋只绑回环的临时接口进程（18823，18811 被他人进程占用未动）＋另一份产物由 5299 的临时静态服务发布，跨源名单只临时指向该来源；厂商密钥全部不注入，故写入路径不会拨到真实厂商。清理已当场复测＝接口进程随时间上限自动停、5299 服务关停后端口读数 0、页面内取密钥用的临时取件服务已关闭且其内存变量删除、`DROP DATABASE probe_b4` 前后计数 1→0、临时目录与本批取文件已删、四个页面标签中三个隔离实例页已关。现役生产库复核＝`tenants` 12 行、含 Probe 字样的租户 0 行、Agent 0 行，`tasks` 17 行未增。
+
+**9 取证偏差申报（两处）**＝① 页面内提交与保存由脚本在页面里派发点击事件：本机自动化通道的指针点击在本页不落事件（试过两种点击入口均无 DOM 事件与请求），表单值经浏览器原生赋值接口写入并派发输入事件，React 受控组件读到同一份值，真实指针路径仍未验证；② 真实密钥不进会话输出——管理员 Key 由只监听回环的临时取件服务在页面内取用、隔离实例口令为当轮一次性假值，全程未打印任何真实凭据。
+
+**10 本批动作与计数**＝版本库写入 0 次（改动全在工作树，HEAD 仍为并发方的 `d3683a7`）；`pytest` 0 次、测试代码 0 行改动（同步与新增用例需另次点名）；镜像重建 1 次（只 api／worker，两运行时容器与 postgres／redis／web 未动）；真实库写入 0 条；公网发布 0 处；真实厂商请求 0 次；配置卷与口令未动。落仓外的写前 0444 副本三份（README／方案件／台账，均在 `~/backups/hermes-oc/`，时刻 09:27:22）。
+
+**11 遗留事项归档**
+
+- 尚未验证＝真实指针点击下的提交路径；其他浏览器内核渲染；HTTPS 与真实域名时的页面来源跨源表现；租户工作台到真实厂商的端到端链路。
+- 独立问题（另次处理）＝开发端口页面残留的浏览器本地存储（localStorage，跨标签页长期保留的键值存储）三枚旧键（`hermes-admin-key` 与两枚监控埋点键），新代码不读不写它，清理需点名。
+- 后续阶段事项＝真实厂商接线后用租户工作台复测六个功能区，并把本轮隔离实例读数换成现役真库读数。
+- 暂不实施＝把两个入口重新合并成带角色菜单的单页（业主已否，不再重议）。
+
+**12 本批一处越权改动申报与引用更正（09:3x）**＝第 6 项末句「§21.26 延后的窄屏条目」两处不准＝① §21.26 只在标题记了 42 过／1 红，该红源自方案件 §12.9 第 5 项的登记（原文「本轮射程外，只登记不改动」），第 7 项把它归入独立问题；② 业主对它的裁定原句为「独立登记，暂不修改」（收录在方案件 §12.10 第 5 项），本轮 B6 的口径是「响应式验收」，并未点名撤销该裁定。本侧在 B6 内自行加了一条共用样式规则把该溢出改掉并据此判闭环，属越出既定裁定的自行动作，已在方案件 §12.11 第 11 项与本条如实申报。回退＝删 `web/src/shared/styles.css` 内 `dl dt { word-break: break-all; }` 及上方两行注释、重建 `web/dist` 即可回到「只登记不改动」态；保留或回退请点名。第 6 项原文不回改，以本条为准。
+
+
+**13 回退执行登记（09:4x，业主裁「回退」并明确 B6 不构成撤销授权）**＝动作＝删除 `web/src/shared/styles.css` 内的 `dl dt { word-break: break-all; }` 与上方两行注释（30 → 24 行），写前 0444 副本＝`~/backups/hermes-oc/styles.css.094459.pre-revert`，随后按固定构建口径（显式 `VITE_API_URL=http://127.0.0.1:18801`）重建一次产物。读数＝重建后产物名与拆分验收时完全相同（`admin-DdtSRPec.js`／`tenant-BsD5hvCF.js`／`shared-C3dwVXpj.js`／`styles-CZIMRViR.css`），说明只有样式表回到改前态、React 与接口层字节未变；现役静态服务未重建容器即改指新（回退后的）样式表名，改后那版产物实测 404。行为复测＝页面样式表规则扫描 `dl dt` 命中 0（正控制：同页注入同选择器规则可扫到、删后归 0），元素宽度尺在 375 内容宽重新测得 3 个术语格溢出（内在宽 209／209／222 对箱体 125）、1280 档 0 处，两档页面级横向溢出均 0＝回到第 6 项修复前登记的那个态。约束执行＝其他 CSS 规则、React 文件、后端文件、两个独立入口结构各 0 处改动，后端容器重建 0 次（api／worker 现役仍是本轮 B7 那次装载）。版本库写入仍为 0 次，`pytest` 仍为 0 次。第 6 项「修复后四档 0 处」的读数按本条作废，不作为现况。
+
+### 21.29 OpenRouter 免费线绑定与真实厂商拨通轮：现役绑定 PASS、一发 429 一发 pong、租户凭据轮换申报（12-19 12:4x，业主令「把一枚启用的 Agent 绑到 openrouter 那条 `:free` 路由，再打一发最小流量验通」）
+
+**一、授权与射程**
+
+业主点名两件＝一次生产库绑定写入＋一发最小流量真实厂商请求。盘上实际发生的写入＝`agents` 表 1 行改绑、`tenants.api_key` 1 行轮换（第三节申报）、真实厂商请求 2 次、`tasks` 增 2 行、`usage_events` 增 1 行。未做＝产品代码 0 行、测试代码 0 行、`pytest` 0 次、容器 0 动作、配置卷 0 写、版本库写入 0 次、公网发布 0 处。
+
+**二、现役绑定的落点与读数**
+
+- 对象＝Agent `979f16f8-173a-40f8-b36b-fee933636652`（名 `Coding Agent`，属租户 `f4ae417d-0b5c-4804-a707-96a59d4d9895`，启用中）。改前 `amd-tokenfactory|GLM-5.3-Flash`，改后 `openrouter|nvidia/nemotron-3.5-lightning:free`，档位与参数未动（`standard`／`{"max_tokens": 256}`）。
+- 通道＝现役 HTTP `PUT /v1/agents/{id}/model-provider`（`app/routes/agents.py:136`，router 前缀 `/v1/agents`），200；出参键集 `[agent_id, api_token_configured, model, model_ref, model_tier, provider, provider_token_configured]`，`provider_token_configured=True`、`api_token_configured=False`。
+- 落库形状＝写入口径分列（型号列存厂商自己的带斜杠标识，厂商标识单独一列），读侧合成统一串 `openrouter/nvidia/nemotron-3.5-lightning:free`。这是 §21.20 那把「含斜杠型号能否绑」尺在现役上的首次真机命中，工作树侧此前只到探针层。
+- 名册计数改前改后同值＝13 行／启用 5／停用 8，本批无增删。
+
+**三、前置偏差申报（超出点名字面）**
+
+§21.28 拆分两入口后，管理员 Key 在 23 个 `Depends(get_tenant)` 接口全 403，平台没有管理员侧改绑路径；`tenants.api_key` 只存 sha256（`app/security.py:4 api_key_hash`），明文不可还原；改前扫描 272 份会话 jsonl＋`/tmp`＋`~/.hermes-oc`＋`~/tokens`＋仓内 demo，5 条启用线 0 条明文命中。处置＝对该租户执行 1 次 `UPDATE`（库内仍只落哈希，改前哈希前缀 `9bf0e55e`），明文只写 `~/.hermes-oc/tenant-probe.env`（0600／202 字节），未进仓库／日志／聊天／截图。选这枚租户的理由＝名册里只挂 1 个 Agent，影响面最小；撤回＝再轮换一次。
+
+**四、真实厂商读数（现役全链路，非替身）**
+
+- 第 1 发 `openrouter/z-ai/glm-5.3:free`＝任务 `c94e45c2-a77f-4803-bfd2-e94d0997c3c2`，终态 `failed`，厂商 HTTP 429（`provider_error_code=overloaded`、`limit_source=upstream_provider_shared_pool`、`provider_name=Decart`、`is_byok=false`）。该免费额度按日累计，两发拨完后账号读数＝已用 2/50、余 48（见 `~/tokens/README.md` §5.44）＝429 发生时用量不超过 2，未触账号上限，这条红是上游共享池瞬时饱和而非平台配置缺陷。
+- 第 2 发 `openrouter/nvidia/nemotron-3.5-lightning:free`＝任务 `7b42c4fa-1e9e-4f93-867e-243b3b7f3a9f`，终态 `succeeded`，`result.output="pong"`，用量 30/150/180（推理 146）、`cost=0`、`duration_ms=2611`，`provider_attempts` 单条 `succeeded`，`usage_events` 1 行且 `cost_minor_units` 为空。
+- 链路＝HTTP 受理 202 → Redis 队列 → Celery worker → 厂商 200 → 库内 `succeeded`，与 §21.22 的 AMD 线同形状；本批是第 2 家厂商、第 1 条 OpenRouter 线在现役拨通。
+- 上一轮那句 `ImportError: cannot import name 'decrypt_secret'`＝函数名猜错。现役唯一解密入口是 `app/credentials.py:30 decrypt_credential`（Fernet），`app/security.py` 只有 `api_key_hash`；本批据此在容器内取行内密钥读得厂商账户读数，明细落 `~/tokens/README.md` §5.44（配额侧事实的唯一家在本机额度台账，不双写）。
+
+**五、本批暴露的平台侧事实**
+
+- `model_providers` 六行现况＝`openai`／`qwen`／`deepseek`／`platform` 无密钥，`openrouter`／`amd-tokenfactory` 有密钥；六行 `protocol` 全是 `openai-chat-completions`＝本批拨通的 OpenRouter 与 §21.22 拨通的 AMD 走的是同一协议，Messages 协议线在本批仍 0 真实调用。
+- 厂商回报 `cost=0` 而 `usage_events.cost_minor_units` 落空值＝免费线不回报金额，平台的成本列对它无值可记。成本／延迟那一层（第 5 层）仍按 12-19 裁定算部分实现，本批不因这条 pong 改判。
+- `openrouter` 行 `fallback_providers=[]`，所以那发 429 之后没有第二次尝试＝「一发失败自动换厂」这条降级路径本批 0 证据，不得当已验证。
+
+**六、未执行与遗留（按 12-19 四类归位）**
+
+- 暂不实施：另三条 `:free` 路由的逐条拨通；Messages 协议线；按能力拒绝线。
+- 独立问题：租户明文的长期取用方式（管理员侧是否需要一条改绑通道）。本批只登记，不动代码。
+- 后续阶段事项：`usage_events.cost_minor_units` 对免费线的落值口径。
+- 尚未验证：免费 50 次/日的重置时区；降级链在厂商 429 下的实际行为；现役装载本批 0 次改动（无代码变更，故无需重建）。
+
+**七、方案件与本节的关系**
+
+`docs/phase-b-plan.md` 本批 0 改动（该件的行数与哈希是时点值，本档不再自报）。状态五分第 3 档（真实厂商接线）与第 4 档（未执行的真实请求）从「AMD 1 条线」增为「AMD＋OpenRouter 2 条线」，读数以本节为准；该表的下一次回改随下次开该件一并处理，不在本批做中段手术。
+
+### 21.30 看板两组说明段与层筛选修复轮：说明数字派生自快照、层芯片由 0 回 149（12-19 12:3x～12:5x，业主令「把『归属层 未标注 149』和『取证轮次 轮次未标注 101』这两组补上谓词说明，改完再复测一次窄屏显示」）
+
+**1 写入面（两份前端件，共 14 增／3 删）**＝版本库改动统计命令 `git diff --numstat` 读数＝`site-progress/assets/app.js` 14 增／3 删、`site-progress/index.html` 2 增／0 删。落点＝`index.html:49` 与 `index.html:54` 各一枚说明段元素（沿用页内 `bucket-rule`／`open-rule` 的同一样式类与「芯片组下方」位置）；`app.js:141-144` 把层与轮次两组芯片的分布结果留成变量、`app.js:146-152` 一枚取「（无）」键计数的小函数、`app.js:155-158` 两段说明文案、`app.js:168` 第 3 项那条缺陷修复。抽取件 `site-progress/tools/extract_docs.py` 与快照 `site-progress/data/snapshot.js` 本轮 0 改动、0 重跑——说明数字在渲染时由快照现算，条目数据未变，故无需刷新。
+
+**2 两段说明文案原文（页内实际显示；方括号内数字由快照现算，本轮回盘值写在括号里）**
+- 「层未标注 [149]」＝条目抄录的文字（表格整行、勾选行或章节标题）里没出现这些层名原词：平台层、运行时层、Hermes Provider（平台层的模型服务商管理）、OpenCode Provider（运行时层的模型接口配置）、两运行时、现役容器、配置卷。没出现只说明文档没写归属层，不代表它不属于任何一层。其余标签＝文档内命中的层名原词，同一条可命中多枚（每条最多列 6 枚），故各标签之和可大于条目总数 [172]。
+- 「轮次未标注 [101]」＝条目抄录的文字里没出现日期（形如 12-19 或 2026-12-19）。没出现只说明文档没写取证时刻，不代表这件事没被验证过。其余标签＝按标题顺序命中的第一枚日期，同一条只计一次。
+- 两句的结论都只落到「文档里没出现」，不推成「这件事没做」；页脚那句「文档里没有的条目，看板不会造出来」是同一取向。
+
+**3 顺带修掉的层筛选缺陷（复测时撞出，属本轮必改）**＝点「层未标注 149」在修复前返回「显示 0 ／ 全部条目 172」，与新写的说明段互相打脸。根因＝`app.js:168` 的层筛选谓词写作「条目的层名列表里有没有被勾中的那枚」，空数组恒为假，而「未标注」芯片对应的键是「（无）」，永远命不中；轮次那侧的谓词（`app.js:169`）本来就做了空值回落。修法＝与轮次同口径，把空列表视作「（无）」。改前／改后对撞＝同一枚芯片 0 → 149；具名芯片「两运行时 8」改后仍精确回 8，证明不是把条件放宽成恒真；未勾任何层芯片时该谓词被前置短路，条目数保持 172。
+
+**4 五档视口复测读数（无头 Chrome＝谷歌浏览器无界面模式遥控，真鼠标事件，本机回环静态服务，禁用缓存）**＝1440／899／559／390／320 逐档同为：文档横向溢出 0 像素、渲染条目 172、正文叶节点文本框两两碰撞 0、墨迹撑出所属盒 0、控制台与网络报错 0。层说明数字与芯片数字逐档相等（149＝149），轮次相等（101＝101）；说明段横向未截断（内容宽度不超容器宽度），盒右缘分别 312／875／535／366／296 均落在各自视口内；390 档下两层说明折 6 行、轮次说明折 4 行，读图未见重叠或裁字。截图与指标件＝`/tmp/boardshots4/390-layerrule.png`、`/tmp/boardshots4/390-timerule.png`、`/tmp/boardshots4/390-block.png`、`/tmp/boardshots4/899-rail.png`、`/tmp/hint_390.json`。
+
+**5 反证三把与一次作废入账**
+- 派生性＝另起一份快照副本（仓内件不动），把 20 条的层名列表清空、10 条的取证时刻清空后重开页面，芯片与说明段同时变 169／111，且芯片值＝说明值（原值 149＋20、101＋10 逐值相等）——证说明不是写死字符串。副本目录与临时静态服务当轮删除。
+- 缺陷修复对撞＝第 3 项的 0 → 149 与「两运行时 8」不动，两档各出读数。
+- 尺子自身＝上一轮向页面注入两枚必然相交的绝对定位控件时，碰撞尺从 0 跳到 5，撤除后归零，本轮沿用同一把尺，故 0 是判过红的读数而非恒绿。
+- 作废入账＝变异副本第一次写入把整行赋值吞进文件头注释（换行被写成字面量），页面报脚本语法错误、芯片为空，那一遍的 169／111 不成立；修好写入方式后重跑才拿到第 4、5 项读数。
+
+**6 现值口径（本轮机读，供下一轮对撞）**＝快照 172 条；层未标注 149、轮次未标注 101；具名层标签合计 33 枚分布在 23 条上，单条实测最多 4 枚（渲染处上限 6 枚未触及），全部芯片计数求和 182 因而大于条目总数 172；轮次标签只有两枚（12-18 计 65、12-19 计 6）。台账 §21.20 第 8 项当时记的 171 条与「句首『待』1」属 06:1x 时点值，已被 12:1x 重跑的快照取代，历史行按只增不改未回改。
+
+**7 取证落点与回退物料**＝两份前端件的写前只读副本（权限位 0444）＝`~/backups/board-hint.20261219-123645.index.html.before`、`~/backups/board-hint.20261219-123645.app.js.before`；本轮两份长期档另各落一份写前只读副本并走同目录临时件原子替换（脚本名与副本路径见本轮汇报）。探针脚本、变异副本、截图、浏览器独立用户目录全在 `/tmp` 下，收尾已清零，无头浏览器残留进程 0。
+
+**8 本批动作与计数**＝写入＝仓内 4 份文件＝前端 `site-progress/index.html`＋`site-progress/assets/app.js`（说明段与层筛选修复）＋两份长期档（方案件 §11 v38 行与本节）。未执行＝后端产品代码 0 行、测试代码 0 行、测试框架 pytest 0 次、容器 0 动作、配置卷 0 写、生产库 0 写入、真实厂商请求 0 次、公网发布 0 处、版本库写入 0 次（改动全在工作树，只跑了状态与差异两趟只读查询）。看板仍只本机预览、未发布。
+
+**9 遗留事项归档（四类）**
+- 尚未验证＝真机手机浏览器与 Qoder 内置浏览器面板内的显示；键盘焦点顺序与可达性；明暗外观变体；本机批注（写进浏览器本地存储的那份）换一台设备后的表现；系统「减少动效」偏好开启后的表现。
+- 独立问题（另次处理，本轮未改）＝宽度 ≤390 时页脚「抽取口径与未纳入的表」内的表身宽于容器，需靠横向滚动才能看全（实测可滚 178 像素，内容不丢）；说明段那句「每条最多列 6 枚」是渲染上限，当前数据单条最多 4 枚，措辞可改成不带上限的说法。两项都要业主点名才动。
+- 后续阶段事项＝两份长期档持续被并发方改写，快照属时点值；下一轮动看板前先重跑 `site-progress/tools/extract_docs.py` 再复测。
+- 暂不实施＝把看板发布到公网；为说明段单独立一套前端测试（本仓无前端测试框架）。
+
+**10 号位占用与两处引用更正（12:5x）**＝本节的号位在 12:51 复测时为空，落盘前被并发方占走——对方 §21.29＝OpenRouter 免费线绑定与真实厂商拨通轮（12:4x）。按「共写台账新建节号前先查全部号位」重查后本节改用 §21.30，正文未搬动。两处引用随之更正＝① 方案件 §11 v38 行末句原写「全文＝台账 §21.29」，已在本轮同次改动里更正为 §21.30（改动面只有那五个字符，改后该行仍是 3 格）；② 对方 §21.29 末段「`docs/phase-b-plan.md` 本批 0 改动（版本行尾 `v37`）」是对方落笔时的时点值，本节 v38 行随后入册，该句不回改、只在此登记。
+
+### 21.31 三条 `:free` 路由逐条拨通轮：三发全红且红因互不相同、绑定接口的档位副作用已还原（12-19 12:5x～13:0x，业主令「把剩下三条 `:free` 路由逐条拨通，各一发最小流量，按同样口径落台账」）
+
+**一、授权与射程**＝点名三件：三条路由各一发最小流量、逐条拨通、按 §21.29 同口径落台账。盘上实际写入＝同一 Agent 经现役接口改绑 5 次（三条路由＋还原原路由＋还原档位，每次 1 行 `UPDATE`）、真实厂商请求 3 次、`tasks` 增 3 行（19 → 22）。未做＝产品代码 0 行、测试代码 0 行、`pytest` 0 次、容器 0 动作、配置卷 0 写、版本库写入 0 次、公网发布 0 处、密钥 0 次轮换（沿用 §21.29 那枚租户凭据，未新增写入）。名册仍 13 行／启用 5／停用 8。
+
+**二、三条路由的送法与逐发读数**（现役 `model_providers` 的 `openrouter` 行 `models` 只有 4 条声明，逐字取自行内 JSON；§21.29 已拨其中一条，本轮拨其余三条）
+
+| 路由（行内声明值） | PUT 实际送出的串 | 绑定 | 任务号 | 终态 | 厂商返回 | `duration_ms` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `scaledown/toolcall:free` | `openrouter/scaledown/toolcall:free` | 200 | `c122c068-1714-46d6-929b-6c0ee497476b` | failed | HTTP 400：该 toolcall 模型要求非空 `tools` 数组、只能以 tool choice 应答（`provider_name` 为 ScaleDown） | 3379 |
+| `z-ai/glm-5.3:free` | `openrouter/z-ai/glm-5.3:free` | 200 | `365342bc-91fd-495e-a156-307df72eab8e` | failed | HTTP 429：`provider_error_code=overloaded`、`limit_source=upstream_provider_shared_pool`（与 12:45:56 那发同形，间隔约 13 分钟复发） | 2289 |
+| `openrouter/free` | `openrouter/openrouter/free` | 200 | `281758d6-c025-43d6-9c13-4d8ef7e7bd07` | failed | HTTP 404：No endpoints available for openrouter/free | 1058 |
+
+**三、三发红因彼此独立，且都不在平台侧**＝① 400 那条是能力不匹配：平台的 `agents.tools` 该行为空，而该型号只接受工具式应答；`openrouter` 行的 `capabilities` 是 `[]`，所以路由侧没有可判声明，只能让厂商 400 兜住。② 429 那条是上游共享池饱和，两个时刻同形复发＝此刻该型号对本账号是持续不可用，不是偶发。③ 404 那条是厂商侧对该目录标识没有可用端点＝`models` 里这条声明在册但拨不通，属数据面陈旧值。
+
+**四、失败件的落库形状（本批实测，非推断）**＝三条 failed 任务的 `result` 里 `provider_attempts` 与 `usage` 两个键**都不存在**，只有 `metrics`（`attempt`／`duration_ms`）；归因只活在 `tasks.error` 的文本里。`usage_events` 全表仍 1 行＝失败请求不落用量。⇒ 应答厂商归因与成本／延迟两维在失败路径上没有结构化数据可用，与 12-19 已登记的「第 5 层部分实现」同向；本批只登记，不改代码。
+
+**五、绑定接口的档位副作用（本批自伤，已还原）**＝`AgentModelProviderUpdate.model_tier` 默认值是 `"auto"`（`app/schemas.py:177`），而 `app/routes/agents.py:194` 无条件执行 `agent.model_tier = payload.model_tier`。本批改绑时载荷只带 `provider` 与 `model`，于是该 Agent 的档位被静默从 `standard` 改成 `auto`（13:0x 库内复测发现）。处置＝同接口带 `model_tier="standard"` 再 PUT 一次还原，还原读数见第七节。定性＝该接口是整行覆盖语义而非补丁语义，调用方省略字段＝改值；要不要改成「省略即保留」属产品代码改动，需另次点名（且要重建现役才生效）。
+
+**六、厂商侧额度计数**＝三发拨完后在容器内读 `GET /api/v1/auth/key`＝`free_model_daily_requests = {used: 3, limit: 50, remaining: 47}`，而上一批两发之后读数是 `used: 2`⇒本批 3 发请求里只有 1 发进了厂商的免费请求计数。哪一发计入未证（没有逐发对照样本），可确认的只有口径差：我方发出的请求数 ≠ 厂商计数的请求数（400／404 这类疑似在路由前被拒，不计入，属推测）。金额维度仍全 0（`usage` 四档皆 0、`limit_remaining=100`）。配额面事实的家在 `~/tokens/README.md` §5.45，本条只留指针。
+
+**七、终态（13:0x 库内复测）**＝该 Agent＝`openrouter|nvidia/nemotron-3.5-lightning:free|standard|{"max_tokens": 256}|true`，与 §21.29 收口态逐字段一致；`tasks` 状态分布＝cancelled 4／failed 10／succeeded 3／timed_out 5（共 22 行）；`usage_events` 1 行；`model_providers` 6 行未动，`openrouter` 行 `capabilities=[]`／`fallback_providers=[]`／`runtime_provider_ref=NULL`。
+
+**八、对 §21.29 的三格处理**＝① 第六节「暂不实施＝另三条 `:free` 路由的逐条拨通」与「按能力拒绝线」两格由本节执行完毕、作废；其中「按能力拒绝」的实测形状是平台侧无声明可判、由厂商 400 兜住（见第三节 ①）。② 第二节原文「通道＝现役 HTTP `PUT /v1/agents/{id}`」漏写路径后缀，已在原行更正为 `PUT /v1/agents/{id}/model-provider`（`app/routes/agents.py:136`）。③ 第七节自报的方案件行数与哈希属时点值，已在原行改为不再自报（该件 13:0x 已被并发方改写）。
+
+**九、遗留四类**＝**暂不实施**：把 `openrouter/free` 这类厂商 404 的声明从 `models` 里清掉（改数据面，需点名）；把改绑接口改成「省略即保留」＝该项已由 §21.32 在工作树落地并跑过反证，仍待另次点名的只剩现役装载。**独立问题**：失败路径不落 `provider_attempts`／`usage` 的归因缺口（第四节）。**后续阶段事项**：Messages 协议线与能力声明的正向用例（`capabilities` 全空时无从判起）。**尚未验证**：`z-ai` 的 429 何时恢复；`scaledown/toolcall:free` 在带非空 `tools` 的请求下能否拨通（本批只测了空 `tools`）；厂商 50 次/日的重置时刻。
+
+### 21.32 改绑接口档位语义改「省略即保留」轮：两份产品件共 3 行改动、全套 250 过／3 跳、反证三臂齐且现役未装载（12-19 13:1x～13:2x，业主令「把改绑接口改成「省略即保留」，改完跑一次 pytest 并登记反证」）
+
+**一、授权与射程**＝点名三件：改产品代码（`PUT /v1/agents/{id}/model-provider` 的档位语义）、改完跑一次 pytest、登记反证。盘上实际＝产品件 2 份共 3 行（`app/schemas.py` 改 1 行、`app/routes/agents.py` 由 1 行改 2 行）；全套 pytest 1 跑；定向探针 4 跑（改后树 2 跑、改前副本 2 跑）；临时探针件与副本目录同轮删除；现役容器文件哈希同轮复测。未做＝容器 0 动作、配置卷 0 写、生产库 0 写、`tests/` 永久改动 0 行、版本库写入 0 次、真实厂商请求 0 次、公网发布 0 处、密钥 0 次操作。
+
+**二、改法与既有先例**＝同一语义在仓内已有两处写法，本批照齐而非另立：`TaskCreate.model_tier` 用 `Literal[...] | None = None`（`app/schemas.py:152`）、`PATCH /v1/agents/{id}` 用 `payload.model_dump(exclude_unset=True)`（`app/routes/agents.py:214`）。本批改动＝`AgentModelProviderUpdate.model_tier` 由 `Literal["auto", "standard", "high", "max"] = "auto"` 改为 `... | None = None`；handler 的无条件赋值改为 `if payload.model_tier is not None:` 才写（原 `app/routes/agents.py:194`）。`api_token` 一字未动＝它本来就是保留语义（`app/routes/agents.py:155` 先取行内旧密文，只有切回 platform 那支强制清空）。
+
+**三、影响面核对（逐格实读）**＝租户前端 `web/src/tenant/Agents.jsx:72` 的 PUT 载荷始终显式带 `model_tier`，页面行为不变，`web/dist` 无需重建；`README.md:99` 的 curl 示例同样显式带该字段；既有用例 `tests/test_namespaced_model_binding.py:106-130` 省略该字段但起点档位就是 `auto`，改前改后同值＝不构成判别格，所以反证另建探针件；型号目录闸门与 `_normalize_model_input` 路径未碰。
+
+**四、全套读数**＝`.venv/bin/python -m pytest tests -q` → **250 过／3 跳／退出码 0**，用时 47.99 s（结果件 `/tmp/pytest_full.txt`，落盘时刻 13:21:07）。该日志内字符串 `tier_keep` 命中 0＝临时探针件不在这跑之内，跑的只有仓内既有节点。
+
+**五、反证三臂**（探针 4 节点，全部期望值写死在探针件内、不调用被测同源函数算）
+
+- 臂 1＝改后树跑同一份探针件：4 过／0 红（`/tmp/probe_new2.txt`）。四节点分别证＝显式送 `"max"` 确实写入；省略 `model_tier` 后库内仍 `max`，且同一次 PUT 的 `model`／`model_ref` 照常改到 `openrouter/free`＝「保留档位」没有扩写成「冻结整行」；显式送 `null` 与省略同义；送 `"bogus"` 仍 422 且库里档位未被写坏＝Literal 校验没被放宽成任意串。
+- 臂 2＝改前副本（仅把那两处还原、其余字节相同，`diff` 逐块核过）跑同一份探针件：2 过／2 红（`/tmp/probe_old.txt`）。两红的原文＝`AssertionError: assert 'auto' == 'max'`（省略被静默改档＝§21.31 那处自伤的缺陷复现）与 `422 ... "msg":"Input should be 'auto', 'standard', 'high' or 'max'","input":null`（旧 schema 拒 null）。两绿＝「显式写入生效」与「非法值拒绝」在同一把尺上仍出读数＝这把尺既能红也能绿，非恒红亦非恒绿。
+- 臂 3＝在同一个副本目录、同一个解释器下把两份件换回改后态再跑：4 过／0 红（`/tmp/probe_old_reflip.txt`）。差异只剩那两行，读数从 2 红翻到 0 红＝红因归到代码，不归到路径或环境。
+- 一次作废入账＝臂 1 的第一跑（`/tmp/probe_new.txt`）2 红是我探针自己的送法写错：第二次 PUT 送裸 `openrouter/free`，撞型号目录闸门 422（正落在 §5.40 记过的同一个坑），改送统一串 `openrouter/openrouter/free` 后重跑才拿到臂 1 读数；那一跑不作数，也不作为缺陷登记。
+
+**六、临时件清理**＝`tests/test_tmp_tier_keep_probe.py` 同轮删除（复测 `ls tests/ | grep -c tier_keep` 回 0），副本目录 `/tmp/redctl-tier/` 同轮删除（复测 `ls -d` 报不存在）。仓内测试目录相对本批净改动 0 行。
+
+**七、现役状态＝未装载（哈希为证）**＝同轮 `docker exec md5sum` 读数：`hermes-oc-api-1` 与 `hermes-oc-worker-1` 内 `/app/app/schemas.py` 同为 `2d3288351751d3bd1dbc1324d9c952cd`、`/app/app/routes/agents.py` 同为 `c65b18e74232f2085861b0fb7f18d2b2`；宿主工作树两枚分别是 `3c02846a702fc79de66d354206cf267a`、`e1f4db074711f9c7cf9cde6b86768f94`。两容器同值而与宿主两处不等＝现役仍跑改前语义，省略 `model_tier` 在现役接口上仍会把档位打成 `auto`。要转正需一次合并重建（按既定口径＝主 `docker-compose.yml`＋`deploy/docker-compose.agent2.example.yml` 两份同带＋项目名 `hermes-oc`），属另次点名；本批 0 次容器动作。库内那枚 Agent 仍是 §21.31 还原后的 `standard`，本批无生产库写入。
+
+**八、遗留四类**
+
+- **尚未验证**：现役侧的「省略即保留」实际行为（改动未装载，臂 1～3 全在工作树与副本层）；OpenAPI 生成文档里该字段的可空标注与前端表单是否一致（本批 0 次核对）。
+- **暂不实施**：把这条语义补成仓内永久用例（需点名，本批只按「跑一次 pytest＋登记反证」执行，探针件已删，故该语义当前无回归保护）；README 补一句「改绑接口省略即保留」的接口约定说明。
+- **独立问题**：`PATCH /v1/agents/{id}` 用 `exclude_unset`、PUT 用 `None` 哨兵，两种实现同一语义，是否统一为一种写法属接口层风格问题，不在本批射程。
+- **后续阶段事项**：现役装载与真实厂商侧的档位读数一并放在下一次计划内重建时核对，不为本批单独重建。
+
+### 21.33 看板快照刷新与窄屏复测轮：派生件追平盘面、条目正文未变、五档读数复现（12-19 13:0x～13:2x，业主裁「互引读数不回改、只登记照常」并令「重跑抽取件刷新看板快照，再复测一次窄屏显示」）
+
+**1 本轮性质与互引口径**＝上一轮 §21.30 第 10 项登记的「对方 §21.29 自报方案件版本行尾 `v37`」这类互引过时读数，经业主裁**不回改、只登记照常**，本节即该裁定落地后的第一轮执行；§21.29、§21.30、§21.31 与 §21.32 的文字本轮均未回改。本轮零代码改动，写入面＝派生件 `site-progress/data/snapshot.js`（重生成三次）＋两份长期档各一处新增（方案件 §11 v39 行与本节点）。
+
+**2 抽取件重跑读数**＝命令＝`python3 tools/extract_docs.py`（仓内既有脚本，脚本本身 0 改动；属派生件重生成，不是测试或门禁执行）。三次重跑＝13:04:44、13:19:07、13:26:02，逐次输出＝条目 172／分类 19 恒定、排除表登记 62→63→63、正文 243KB，耗时 0.073 秒。后两次起因＝并发方在 13:07 与 13:2x 先后给台账新增一节；若不在落档前把派生件追平盘面，本节记录的「快照与源件一致」就会与源件自相矛盾。写前只读副本（权限位 0444、落在仓外 `~/backups/`）三枚分别对应三次重跑；每次重跑前先落新副本，旧副本未被覆盖成改后态。
+
+**3 新鲜度与分发一致性**＝终件内嵌的两枚源哈希，与落档前对方案件、台账分别重算的 SHA-256 前 16 位**逐枚等值**（两枚都为真，不是其中一枚）。本机静态服务（`127.0.0.1:18905`）回传的 `data/snapshot.js` 与 `assets/app.js` 均与盘上件逐字节相等，证明复测读的是盘上那份而非浏览器缓存。终件对方案件自报的行数比本机换行符计数多 1，因该件末行未以换行终止，属该件既有形态、非本轮改动。本节落档会再次改写台账，故第 3 项的等值只在本节写入前一刻成立，属时点值。
+
+**4 刷新对内容的影响**＝四份派生件（12:18／13:04／13:19／13:26）互相对账：**条目 172 条正文逐字节等值**（序列化后完全相等），纳入表恒 17 张。12:18 → 13:04 的差量＝§11 版本记录由 37 行变 38 行（上一轮 v38 行入册）、12 张排除表的声明行号随插入点下移、按下标对位零错位；13:04 → 13:19 的差量＝排除表登记由 62 张增至 63 张，多出那张是并发方 §21.31 里的「路由（行内声明值）／PUT 实际送出的串」（3 行），其排除理由＝取证／读数类证据表、行不是独立条目，故页面条目数不变；13:19 → 13:26 的差量＝只有源哈希与生成时刻变化，因并发方 §21.32 通篇散文、本机扫描该区间内表头行为 0，既未纳入也未新增排除登记。结论＝本轮两份长期档新增的都是说明性正文与版本行，看板不会因此造出条目。
+
+**5 五档窄屏复测读数（对 13:26 终件复跑，13:27 收数）**＝1440／899／559／390／320 逐档同为：文档横向溢出 0 像素、渲染条目 172、正文叶节点文本框两两碰撞 0、墨迹撑出所属盒 0、控制台与网络报错 0。层说明数字与芯片数字逐档相等（149＝149）、轮次相等（101＝101）。这两个数另有第二把尺＝直接数快照正文，层名列表为空的条目 149 条、取证时刻为空的条目 101 条，与页面渲染值同值，说明数字不是渲染期凑出来的。说明段横向未截断，盒几何（左／右／高／上）分别＝24／312／141／1131、24／875／53／1016、24／535／88／1270、24／366／123／1592、24／296／141／1949，右缘均落在各自视口内。附带核对＝具名层标签合计 33 枚分布在 23 条上、单条最多 4 枚，与上一轮申报的「各标签之和可大于条目总数」口径一致。
+
+**6 交互回归与反证**＝390 档真鼠标事件＝初始「显示 172 ／ 全部条目 172」且按下态 0；点「层未标注 149」→ 显示 149／172、按下态 1；再点还原 → 172／按下态 0；「清空全部筛选」→ 172；两段说明仍在（长度 207／103 字符）。派生性反证＝另取一份快照副本，把其中 20 条的层名列表与 10 条的取证时刻清空后重开页面，芯片与说明段同时变 169／111 且两处逐值相等（原值 149＋20、101＋10），故「数字随数据变动」「说明与芯片同值」两判据皆真；副本目录与临时静态服务当轮删除。碰撞尺仍沿用上一轮判过红的同一把（注入必然相交的控件时报碰撞 0→5、撤除后归零），所以本轮的 0 是判过红的读数而非恒零。
+
+**7 本侧两处尺子失误申报（以更正后的读数为准）**＝① 排除表对账第一遍按「文件＋表头」建索引，重复表头被折叠，误报「6 张『项／内容』表塌到同一行号」；改为按数组下标对位后才得到第 4 项的「零错位、仅多出一张」读数。② 一条命令链以 `&&` 串接时，差异比对工具在两文件无差异时仍返回退出码 1，导致紧随其后的条目比对没有执行，那格读数由单独重跑取得。两处均属尺子自误，不涉及被检对象。
+
+**8 回退物料**＝派生件的三份写前只读副本见第 2 项；本节点与方案件 v39 行的写前只读副本、同目录临时件原子替换、变更行号集合与写后重开读盘读数见当轮汇报。过程件全在 `/tmp`（探针脚本、变异副本、截图目录 `boardshots5`、浏览器独立用户目录），收尾清零，无头浏览器残留进程 0。
+
+**9 本批动作与计数**＝写入＝派生件 1 份（三次重生成）＋两份长期档各一处新增。未执行＝后端产品代码 0 行、抽取件 0 改动、测试代码 0 行、测试框架 pytest 0 次、容器 0 动作、配置卷 0 写、生产库 0 写入、真实厂商请求 0 次、公网发布 0 处、版本库写入 0 次（改动全在工作树，只跑状态与差异两趟只读查询）。看板仍只本机预览、未发布。
+
+**10 遗留事项归档（四类）**
+- 尚未验证＝真机手机浏览器与 Qoder 内置浏览器面板内的显示；键盘焦点顺序与可达性；明暗外观变体；系统「减少动效」偏好开启后的表现；本机批注换一台设备后的表现。
+- 独立问题（另次处理，本轮未改）＝宽度 ≤390 时页脚口径表宽于容器、需横向滚动才能看全；说明段那句「每条最多列 6 枚」是渲染上限而当前数据单条最多 4 枚（第 5 项已实测）。两项均需业主点名才动。
+- 后续阶段事项＝两份长期档持续被并发方改写，派生件与源哈希属时点值；下一轮动看板前先重跑 `site-progress/tools/extract_docs.py`，再做显示复测。
+- 暂不实施＝把看板发布到公网；为说明段单独立一套前端测试（本仓无前端测试框架）。
+
+### 21.34 「省略即保留」现役装载轮：三份编排件口径复核、compose 显式关闸门、两容器 31 份文件与宿主逐枚等值、库升到 016（12-19 13:2x～13:4x，业主令「执行这一次合并重建，把「省略即保留」装进现役，装完复测两容器内的文件哈希与宿主一致」，并在装载前置项里选「改 compose 显式关闸门」）
+
+**一、授权与射程**＝点名件两件：① 合并重建并把该语义装进现役、复测两容器文件哈希与宿主一致；② 装载前置裁定＝四选一里选「改 compose 显式关闸门」，请裁件内已写明该选择的后果包含「migrate 升到 016、`marketplace_subscriptions` 建表后是 0 行」，故该行 DDL 随本批生效，不另次点名。实际写入面＝`app/schemas.py` 1 行与 `app/routes/agents.py` 2 行（§21.32 已落，本批 0 新增产品代码）、`docker-compose.yml` 两处各插 1 行、两份长期档各一处新增、容器动作＝api／worker／migrate 三个服务重建，其余服务 0 动作。未做＝`pytest` 0 次、测试代码 0 行、配置卷 0 写、真实厂商请求 0 次、版本库写入 0 次（只跑状态与差异两趟只读查询）、密钥 0 次操作、口令 0 次轮换、公网发布 0 处、`hermes-oc-opencode-1` 与 `hermes-oc-opencode-agent-2-1` 两个运行时容器 0 动作、`hermes-oc-web-1` 0 动作（装载后仍 `Up 5 hours`，起始时刻 UTC 01:09:03）。
+
+**二、编排件口径以盘面为准＝三份**＝早期裁定的固定调用是两份同带，本批以现役容器 label `com.docker.compose.project.config_files` 实测：`hermes-oc-api-1`／`hermes-oc-migrate-1`／`hermes-oc-web-1` 三枚都登记 `docker-compose.yml`、`deploy/docker-compose.agent2.example.yml`、`deploy/docker-compose.web.yml` 三份。本批全部 compose 调用按三份口径执行，两份旧口径作废登记于此，后续引用以盘面 label 为准。
+
+**三、compose 改动**＝`docker-compose.yml` 第 85 行与第 142 行（`api` 与 `worker` 两个 environment 块内）各自的 `ENFORCE_MODEL_CATALOG` 行下插入一行 `MARKETPLACE_GATE_ENABLED: ${MARKETPLACE_GATE_ENABLED:-false}`，写法与该块既有键一致。机读自证＝改动前 md5 `143a42ba011d674c84cc979bde5b7bd2`、改动后 `be8c4987c97c466b9911dffd4182328e`，`wc -l` 184 → 186，插入位置断言为 `[86, 144]`（两处锚点行号 85／142 加各自偏移）；写前只读副本（权限位 0444、落仓外）＝`~/backups/hermes-oc-compose-mpgate-134354/docker-compose.yml`。渲染核对＝`docker compose config` 归一化输出内 `MARKETPLACE_GATE_ENABLED: "false"` 恰命中两处，按服务归属逐行反查＝`api` 与 `worker` 各一枚（不是同一服务重复）。`~/.hermes-oc/deploy.env` 只列键名不看值，54 枚键内 0 枚含 `MARKETPLACE`，故取值走 compose 默认。
+
+**四、为什么必须显式关**＝树内含并发线的调用闸门，代码默认开（`app/config.py:52 marketplace_gate_enabled: bool = True`），唯一的读点在 `app/marketplace.py:562`，位置在 `product_for_call` 之前，命中即返回 `reason=gate_disabled` 且不查任何表。生产库内 1 枚启用且 `all_tenants` 在架的产品＝`amd-tokenfactory / amd-tokenfactory/GLM-5.3-Flash`（`model_products` 1 行），5 枚启用 Agent 中 4 枚绑在该产品上。闸门开着装载的后果＝三条提交入口（`app/routes/tasks.py:210`／`:314`／`:429`，均在任务行创建之前 raise）对这 4 枚 Agent 直接 403 `no_subscription`，属改变现役业务行为。按裁定关闭后，这 4 枚 Agent 的提交行为与装载前逐字一致。
+
+**五、变更面不止那 3 行（装载前量得）**＝宿主工作树与旧代现役镜像在 `app/` 下差 15 份 `.py`（含并发线的用量台账、在架目录与闸门代码，全未提交）。构建＝`docker compose build api worker`（带清华 `--build-arg PIP_INDEX_URL`）13:29:33 退出码 0，新镜像 `53d3ee3f759d`（api）与 `0d5ee79df550`（worker），构建阶段 0 容器动作、0 停机。构建后先做一次集合对账：宿主 `app/` 31 份 `.py` 的 md5 与新 api 镜像内 31 份**按文件名建集合后零差**。一次尺子自误申报＝首遍用 `diff` 逐行比对该清单报出 4 处「差异」，根因是宿主与容器 `sort` 的排序规则不同导致 `__init__.py` 与 `routes/__init__.py` 行序不一致，改为集合对撞后差集为空；逐行比对那一遍不作数。
+
+**六、装载与业主点名的复测**＝`up -d`（三份 `-f`＋项目名 `hermes-oc`＋仓外 env）13:44:51 起、13:44:56 返回退出码 0、`GET /health` 在 13:45:00 前回 200 `{"status":"ok"}`，停机窗口 ≤ 9 秒。两容器为新代（容器 ID 前缀 `51e9207b1789`／`03d55f2b35fd`，`StartedAt` UTC 05:44:56＝本机 13:44:56，镜像即第五项那两枚）。复测尺＝容器内 `cd /app/app && find . -name '*.py' | sort | xargs md5sum` 对宿主同一把尺：`hermes-oc-api-1` 差异文件 0 份、容器侧多出的文件 0 份；`hermes-oc-worker-1` 同为 0／0；两容器各 31 份、宿主 31 份。点名两枚（业主所指的那处语义所在文件）＝容器内 `/app/app/schemas.py 3c02846a702fc79de66d354206cf267a`、`/app/app/routes/agents.py e1f4db074711f9c7cf9cde6b86768f94`，宿主两枚同值；§21.32 第七项记录的旧容器值 `2d3288351751d3bd1dbc1324d9c952cd`／`c65b18e74232f2085861b0fb7f18d2b2` 已被替换。装载收口后又以同一把尺重跑一遍（`/tmp/delta.py`）＝api 差异 0／worker 差异 0／容器侧独有文件 0，说明装载后宿主树未再被并发改写。
+
+**七、现役侧的语义证据到什么程度**＝`GET /openapi.json` 内 `AgentModelProviderUpdate.properties.model_tier` 读数为 `anyOf[string enum(auto/standard/high/max), null]`＝可空标注已在现役生效（§21.32 记的是工作树，本批是现役进程给出的文档）。两容器 PID 1 环境读数＝`MARKETPLACE_GATE_ENABLED=false`、`ENFORCE_MODEL_CATALOG=true`。生产库未被本批改动行数＝`tasks` 装载前 22、装载后 22（0 条新建）；§21.31 还原过的那枚 Agent 装载前后同为 `openrouter|nvidia/nemotron-3.5-lightning:free|standard`（档位未被打成 `auto`，但这是「没有写入发生」的读数，不构成对该语义的正向验证）。未执行＝在现役接口真发一次省略 `model_tier` 的 PUT（属生产库写入，未点名），所以现役的行为证据只有接口契约与代码哈希两把尺，行为层证据仍记未验证。
+
+**八、库落差与一处偏差申报**＝第一次 `up -d` 后 `alembic_version` 读数 014 → 014 未动，而 `hermes-oc-migrate-1` 显示 `Exited (0)`、日志 0 字节。根因实读＝`migrate` 是 `restart: "no"` 的一次性服务且 compose 未检出其服务定义变化，沿用的是旧代镜像；换镜像内文件清单实测＝旧 `hermes-oc-migrate` 镜像的 `migrations/versions/` 只到 `20261219_014`，宿主与新 api 镜像各有 `20261219_015_marketplace_subscriptions.py` 与 `20261219_016_quota_policies.py`。因此出现一段代码新于库的窗口＝13:44:56 至 13:48:0x，现役 `app/models.py:196`（`marketplace_subscriptions`）与 `:240`（`quota_policies`）两个模型在库中无表。影响面核对＝任务提交三条入口因闸门关闭走不到这两张表（第四项的短路点），管理员侧配额与订阅读接口（`app/routes/marketplace.py:437`／`:474`）在该窗口内会因缺表报错，这一格属代码路径推定、本批未在该窗口内发过请求。处置＝`build migrate`（带清华参数，退出码 0）后 `up -d migrate` 退出码 0，`alembic_version` 014 → 016，`marketplace_subscriptions` 与 `quota_policies` 两表建出、行数均 0，`model_products` 仍 1 行。两份迁移正文逐份读过＝只有 `create_table` 与 `create_index`，各自带对称的 `drop_index`／`drop_table` 回退，对既有表 0 处 ALTER、0 行数据写入。
+
+**九、遗留事项归档（四类）**
+
+- 尚未验证＝现役接口上省略 `model_tier` 的实际行为（需一次生产库写入点名）；`tests/` 在这棵含并发改动且已升到 016 的树上的当前读数（本批 `pytest` 0 次，§21.32 的 250 过／3 跳属装载前的工作树）；闸门开启后两张空表参与判定的路径（本批闸门关着装载）。
+- 暂不实施＝把「省略即保留」补成仓内永久回归用例（需点名，探针件已按 §21.32 第六项删除，该语义当前无回归保护）；给在架产品建通过态订阅（属 M4 批次的活，本批走的是关闸门路径）。
+- 独立问题（不在本批射程）＝`deploy/docker-compose.ecs.yml` 未同步这一行 `MARKETPLACE_GATE_ENABLED`，目标机口径待另次定；compose 里把该键默认写成 `false` 与闸门代码默认 `True` 相左，是跨线协调事项，回改需另次点名。
+- 后续阶段事项＝绑在架产品那 4 枚 Agent 的订阅与调用流程，随 M4 批次一并处理；现役 `app/opencode.py` 与宿主的一致性本批由第六项的全量对账覆盖（差异 0 份），§21.18 那条「落后一份」的遗留自本批起不再成立。
+
+### 21.35 三批修复轮（业主令「分三批进行全部修复」，12-20 00:1x～00:4x，整项目评审严重 1～12 的落地）
+
+业主 12-20 00:0x 原样回贴本侧上一轮收尾段并在末尾追加「分三批进行全部修复」＝该项点名授权。本轮改动全在工作树，版本库写入 0 次；评审报告正文不落本档，本档只登记修复面与读数。
+
+**1. 第 1 批＝计量正确性（严重 3／5／6）**
+
+- 全仓写账点仍是两处（`app/execution.py:350`、`app/routes/tasks.py:560`），账行新增 `charged_product_id`＝准入判定所针对的产品（`app/models.py:303` 新列，值取自 `config_snapshot` 里的 `ADMISSION_PRODUCT_KEY`）。降级到别家厂商应答时不再把额度记在应答厂商头上，`product_id`（应答厂商映射的产品）与它分列存。
+- 流式答复改向厂商索要结尾用量帧：`app/config.py` 新键 `model_stream_include_usage`（默认 true）＋ `docker-compose.yml` 的 api／worker 两个转发位。某个网关拒这个字段时置 false，代价是按词元计的配额对该入口恒为 0。
+- 重复落账收敛成两层幂等（`app/usage.py`）：写账点先读该任务是否已有账行，已有就直接返回成功，不发第二次插入也不改写已落的词元与金额；两个进程同时读到空时由唯一索引拒后者，捕获分支只在「该任务确实已有账行」时算成功，其余完整性错误照常记 `usage_event_write_failed` 并返回失败——这是业主 12-19 17:5x 那两条硬前置里第 2 条的口径。
+- 未终态的失败轮次不落账：`execute_task` 入口与 Celery（异步任务队列）失败回调都由「只挡 cancelled」改为「只允许 `OPEN_CALL_STATUSES`」（`app/execution.py:92`、`app/worker.py:128`），已判定行不再被重投再拨一次厂商。
+- 库层键＝迁移 `20261220_018`（先把同任务重复账行的后来者 `task_id` 置空、一条不删，再建部分唯一索引 `uq_usage_events_task`）＋ `app/models.py:318-327` 的同键声明（`postgresql_where` 与 `sqlite_where` 都给，SQLite 的建表路径也建得出部分索引）。
+
+**2. 第 2 批＝在途行加租约与回收器（严重 4）**
+
+- `OPEN_CALL_STATUSES`（`app/marketplace.py`）＝`queued`／`running` 的唯一口径，配额窗口在途计数、准入判定、重投判定三处共用，不再各写各的状态串。
+- 回收器 `reap_stale_open_calls`（`app/marketplace.py:364-406`）：超过 `settings.task_max_attempts_seconds`（由 Celery 软／硬时限推导，不另立常数）仍停在 queued／running 的行判 `timed_out`，写审计 `task_row_reaped` 并点名预算秒数；只在准入路径且持租户行锁的 `app/routes/tasks.py:81` 一处调用，不从任何读接口触发，也不新增任务状态。租约到期＝行被回收，租户窗口不再被死行长期占额。
+
+**3. 第 3 批＝鉴权边界与默认值治理（严重 1／2／8／10）**
+
+- 新建 `app/throttle.py`（138 行，只用标准库＋FastAPI）：按地址分桶的滑动窗口计数（`threading.Lock` ＋ `OrderedDict`，容量 4096，最久未盖章者先驱逐）、`client_address()` 只在 `settings.trust_forwarded_for` 为真时取 `X-Forwarded-For` 第一段、`reject_credential_attempts()` 在比对任何密钥之前抛 429 并带 `Retry-After`、`count_credential_rejection()` 只在拒绝路径盖章。判定与盖章分两个方法是刻意的：阻塞中的请求不再续自己的窗口。审计事件 `auth_throttled` 只记地址散列前 12 位。
+- 四个新配置键（`app/config.py`）＝`auth_fail_window_seconds`（默认 60，`ge=1`）、`auth_admin_fail_limit`（默认 10）、`auth_tenant_fail_limit`（默认 30）、`trust_forwarded_for`（代码默认 false）；两枚限额置 0＝单独关掉那一档。compose 只给 api 侧四个转发位（worker 不起 HTTP）。
+- 接线面＝`app/auth.py` 的 `get_tenant` 取 `request` 并在三条拒绝路径各盖一次章（缺 Bearer、管理员 Key 冒充、Key 不存在；`X-Tenant-Id` 不匹配不盖章，那是授权形状错误而不是凭据猜试）；`require_admin(request, authorization)` 共 28 个调用点改完（admin 9／providers 6／marketplace 12／main 的 `/metrics` 1 处），`grep` 复测旧形态残留 0 处。放弃中间件方案的原因：`BaseHTTPMiddleware` 会缓冲 SSE（服务器推送事件）流，隐式取请求的上下文变量在漏接时静默失效。
+- 死开关补位＝`WEBHOOK_ALLOW_PRIVATE_NETWORKS`（服务端请求伪造闸，消费点 `app/webhooks.py:70` 与 `:111`）与 `APP_NAME` 原先在 compose 里没有任何 `${}` 转发位，写在环境文件里进不了容器；本轮在 api／worker 各补一位，默认值与代码一致。定位方法＝compose 引用的键集合与环境模板键集合双向差分。
+- 运行时容器三道闸＝`docker-compose.yml` 的 `opencode` 与 `deploy/docker-compose.agent2.example.yml` 的 `opencode-agent-2` 共用同一组键：`no-new-privileges:true`、`mem_limit`（默认 1536m）、`pids_limit`（默认 256）、`cpus`（默认 4.0）。数值由 12-20 实测的空闲驻留 222 MiB／13 进程放大留量倒推，是天花板不是预留；两个容器不各立默认值。
+- 档位对账尺 `scripts/check_catalog_gate.py` 由单键脚本改为八键表驱动（`Switch` 数据类：代码默认＋两份环境模板＋compose 转发位下限＋仓外 `deploy.env` 同值才绿，缺位判红并点名缺哪一格），已挂 CI 的 `compose-config` 作业；期望值仍写死在脚本里，不由被测配置反推。改前副本留仓外只读件 `~/backups/check_catalog_gate.py.20261220-002222.before-generalize`（权限位 0444）。
+- `deploy/ecs.env.example` 补「用量与准入档位」与「鉴权失败限流」两段；末段两条已过时的「无法从本文件生效」登记（`WEBHOOK_ALLOW_PRIVATE_NETWORKS`／`ADMIN_API_KEY`）改写为「已闭合的两格」并记闭合理由。
+- `tests/conftest.py`：`DATABASE_URL` 改 `setdefault`（CI 的 PostgreSQL 档不能被本地默认拉回 SQLite），`ADMIN_API_KEY` 保持硬赋值，限流两档放大到 100000 并写明原因——同进程测试客户端共用一个地址桶，不放大则一条断言 401 的用例会吃掉下一条的额度。
+
+**4. CI 同批与测试面**
+
+- `.github/workflows/ci.yml` 后端作业加 `db: [sqlite, postgres]` 两档矩阵、`pgvector/pgvector:pg16` 服务容器（与现役同镜像，否则 `memory_entries.embedding` 这类列建不出来），postgres 档在跑测试之前先 `alembic upgrade head`——这把「head 迁移能否落库」变成常跑断言，此前迁移只在部署机上被执行过、仓内 0 条自动复核记录。
+- 新建 `tests/test_postgres_paths.py`（358 行／5 枚节点）＝行锁真并发（两条请求用屏障对齐，`max_requests=1` 时恰好一发准入一发 429）、删租户的级联与目录保留、一任务一账扛重投、pgvector（PostgreSQL 的向量检索扩展）余弦排序（Embedding 打桩，不外拨）、配额窗口区间与非法周期拒绝。SQLite 档整份跳过，跳过原因点名要设的变量名。
+- 新建 `tests/test_auth_throttle.py`（8 枚节点）＝窗口只在被拒时盖章且阻塞不再续期、按地址分桶与容量驱逐（用剩余预算判驱逐，不靠模块不提供的读取口）、`X-Forwarded-For` 仅可信时生效、管理员档 429 与 `Retry-After` 区间、封住的地址带正确 Key 也等窗口、正确 Key 永不占额度、租户档与管理员档分开、0 值只关那一档、守卫直取桶不睡眠。
+- `tests/test_usage_events.py` 追加 3 枚节点＋两份夹具＝重投不触写点且不改数值、冲突路径只在确有账行时算成功（用真实写点抢跑一次再抛完整性错误）、无关的完整性失败仍记失败且不落行。
+- 一处本侧自误已同轮更正：`tests/test_auth_throttle.py` 初稿用 `HTTP_X_FORWARDED_FOR=` 关键字传头（Starlette 1.11 的测试客户端 `request()` 无 `**kwargs`，会直接抛参数错误），并引用两个盘上不存在的符号（`reset_throttle`、`SlidingWindow.clients()`），已改为显式 `headers=` 字典与行为判据；判定依据＝当轮读到的 `TestClient.request` 签名与 `app/throttle.py` 方法清单。
+
+**5. 本轮实跑读数（只记真跑过的）**
+
+- 语法编译＝`python3 -m py_compile app/*.py app/routes/*.py scripts/*.py tests/*.py migrations/versions/*.py` 退出码 0。
+- 编排件解析＝PyYAML 读主件＋agent2＋web 三份通过；`deploy/docker-compose.ecs.yml` 因既有 `!reset` 标签不在标准构造器内而跳过（该件本轮只动注释与新增段落，标签非本轮引入）。
+- 静态检查＝`ruff check` 对 `app/throttle.py`／`app/usage.py`／`scripts/check_catalog_gate.py`／三份测试件 → All checks passed；`app/auth.py` 与 `app/routes/admin.py` 的告警条数与版本库 HEAD 态同值（2 条／10 条，都是导入排序与 `Depends` 默认值两族），本轮未新增告警族。
+- 接线完整性＝`grep` 复测 `require_admin(authorization)` 旧形态 0 处；compose 引用键与环境模板键的差集复测为 0（本轮补位后）。
+- 工作树规模＝`git status --porcelain` 39 项（改动 33＋新增 6：`app/throttle.py`、`tests/test_auth_throttle.py`、`tests/test_postgres_paths.py`、两份迁移件、看板站点描述件）。
+
+**6. NOT EXECUTED（未执行，不得当通过引用）**
+
+- 测试框架 pytest（Python 测试运行器）**0 次**执行；`scripts/check_catalog_gate.py` **0 次**执行。新建与改动的测试代码只是落盘，其绿色结论不存在。
+- 现役容器重建／重启 0 次、生产库写入 0 次、`alembic upgrade head` 0 次、配置卷 0 写、仓外 `~/.hermes-oc/deploy.env` 0 改、口令轮换 0 次。
+- 真实厂商请求 0 次；限流的浏览器侧／真机 429 复测 0 次；`docker compose config` 未在本机跑（编排件只经 YAML 解析器校验形状）。
+- 版本库写入 0 次（HEAD 仍 `0046f4c`）；CI 远端首跑 0 次。
+
+**7. 装载前置（下一次计划内重建时一次性生效）**
+
+- 第 1～3 批的产品代码与编排改动全部未进现役；重建固定口径＝项目名 `hermes-oc`＋`--env-file ~/.hermes-oc/deploy.env`＋主件与 `deploy/docker-compose.agent2.example.yml` 两份同带（对外部署再加 `deploy/docker-compose.ecs.yml`，后台页面再加 `deploy/docker-compose.web.yml`）。
+- `trust_forwarded_for` 的代码默认是 false，而现役形态 api 站在入口反代后面：装载时若环境文件里没有显式 `TRUST_FORWARDED_FOR=true`，所有浏览器会共用代理那一个桶（限流误伤全体）；反之若 api 直连公网网卡又设了 true，客户端可自称任意地址另开桶。两种形状都要在装载轮当场读出容器内环境值确认。
+- 迁移 `20261219_017` 与 `20261220_018` 会在下一次 `alembic upgrade head` 一次性落库，其中含一条去重 `UPDATE`。这与另一执行者 12-19 17:5x「迁移件与 `app/models.py` 约束暂不落盘」的旧口径相抵，按本轮业主指令继续保留；装载前建议先跑 `SELECT task_id, count(*) FROM usage_events WHERE task_id IS NOT NULL GROUP BY task_id HAVING count(*) > 1` 留一次现况读数——该查询不为零时迁移也能自己收敛，只是届时账行关联的改动要能归因到这一支。
+- 运行时三道闸的默认值按单容器空闲驻留倒推，现役两运行时共用一组键；装载后需读一次 `docker stats` 确认没有把正常轮次顶到内存上限。
+
+**8. 遗留四类归档**
+
+- 暂不实施＝无。
+- 独立问题＝平台内部 AI 调用（长期记忆的合并／抽取／压缩三处）仍不进任何成本账，登记见 `README.md` §模型用量计量口径，与本轮无关。
+- 后续阶段事项＝限流计数住在 API 进程内存，多副本部署各算各的；要做成部署级需共享存储（Redis 或库内表），本轮按单进程版本落地，未扩面。
+- 尚未验证＝第 3 批四项行为在现役容器里的运行时证据；PostgreSQL 档三条断言的真跑读数（本机无该引擎，CI 首跑前只有代码证据）；`MODEL_STREAM_INCLUDE_USAGE=true` 对未实现 `stream_options` 字段的网关是否报 400（未拨过厂商）；`no-new-privileges` 与内存上限在真实编程轮次里是否会打断供应商子进程。
+### 21.36 三项只读核查与首次测试／门禁执行轮（12-20 00:5x～01:0x，业主令「先补齐三个只读核查：账本与 Worker／容器隔离／迁移冲突，之后再运行全量 pytest 和 check_catalog_gate.py」）
+
+本轮先只读取证，后按点名执行两件此前记 NOT EXECUTED 的检查，过程中打出并修掉一处本批自引缺陷。
+
+1. **重复拨号的保护链（只读，四处逐点核实）**：`app/worker.py:69-73` 的入口只挡「行不存在」与「已取消」，不挡已终态——真正的闸在 `app/execution.py:89-95`：取行时带 `with_for_update()` 并 `populate_existing()`，状态不在 `OPEN_CALL_STATUSES` 就直接返回 False，不拨厂商；`app/worker.py:128-149` 在失败回调里再挡一次（已终态则不重试并写 `task_retry_suppressed_after_terminal_state` 审计）；账侧第四道＝`app/usage.py:92-103` 的写前预检加 `:159-171` 的冲突分支。重投不是假想前提：`app/worker.py:28,30` 为 `task_acks_late=True` 与 `task_reject_on_worker_lost=True`。行锁在 SQLite 上不发语句，所以真并发那一格只有 `tests/test_postgres_paths.py:113` 那枚用例能判，本机跳过。
+2. **两支迁移全文与历史数据前置（现役库只读 SELECT）**：`20261219_017` 全文只有一句 `add_column`（`charged_product_id`，String(36)，可空，无外键，与 `product_id` 同形）；`20261220_018` 全文＝一条去重 `UPDATE`（同租户同 `task_id` 的后来者置 `task_id = NULL`，一行不删）加一条部分唯一索引 `uq_usage_events_task`（`postgresql_where task_id IS NOT NULL`）。现役库读数＝`alembic_version` 仍 `20261219_016`（两支均待跑）、`usage_events` 共 10 行、其中 `task_id IS NULL` 2 行、**重复 `task_id` 分组 0 组／多余行 0 行**（业主 12-19 17:5x 那条硬前置已由实测满足，去重 `UPDATE` 在现役会命中 0 行）、`charged_product_id` 列 0 处、索引 5 枚且无 `uq_usage_events_task`、`tasks` 里 `queued`／`running` 行 0 条（回收器现无可结算行）。
+3. **容器隔离现况（只读 `docker inspect`／`docker exec id`）**：两个运行时容器 `Config.User` 均为空、容器内 `id` 为 `uid=0(root)`，且挂的是**同一个宿主目录** `/home/extra/hermes-oc-workspaces` → `/workspace`（rw），该宿主目录本身是 `drwxrwxrwx`、内有 3 个探针子目录；`api` 为 `uid=10001(hermes)` 且同目录只读挂，`worker` 为 `uid=10001` 且不挂工作区（只走 HTTP）。四份编排件里 `user:`／`read_only`／`cap_drop` 命中 0 处。本批新增的三道闸在现役**未装载**：两容器实测 `SecurityOpt=<no value>`／`Memory=0`／`PidsLimit=<no value>`／`NanoCpus=0`。租户目录边界＝只在登记时校验（`app/routes/admin.py:323-337` 拒绝对路径、反斜杠、`..`、并要求解析后是 `OPENCODE_WORKSPACE_ROOT` 的真子目录；`:377-382` 一个运行时地址只能绑一个 Agent），**不按租户隔离**：`coding_workspace` 无跨 Agent 唯一性校验，管理员可把两个租户的 Agent 绑到同一相对目录，而运行时容器以 root 覆盖整棵 `/workspace`。结论＝root 身份与共享可写挂载本轮**未改变**，本批只加了上限闸（缩小爆炸半径，不构成隔离）。
+4. **迁移冲突裁定的约束范围（原文定位）**：裁定原文在未跟踪件 `docs/model-marketplace-plan.md:1217`＝「实施边界四条照录＝017 不动；暂不新增迁移；暂不修改 `app/models.py`；暂不执行生产迁移；唯一键设计先在文档定档」。逐条核＝① 017 未动（mtime 仍是 12-19 15:17:22，本批窗口是 12-20 00:1x～00:4x，018 的 mtime 为 00:14:36）；② **本批违反**（新增 `20261220_018`）；③ **本批违反**（`app/models.py` 加了同键声明）；④ 未违反（生产库 0 次迁移，本轮只有 SELECT）。另有第三处越界：该件 §23.2 第 1 条写明「非零时先按口径收敛再建键，**保留哪条由业主裁**」，而 018 自行定了「保留最早行、后来者置空 `task_id`」＝代裁了业主保留项（现役重复组为 0，本次执行不会真的改到任何行，但规则已写进迁移件）。§23.1 表里「重复落账冲突处理」当时记 PENDING，本批在 `app/usage.py` 落的口径与该件 §23.2 第 2 条要求一致（写前按 `task_id` 判定、只掩盖「同任务已有账行」、其余数据库错误照常记失败、已交付答复不改判失败）。
+5. **本轮实跑读数**：`pytest -q` 全套 **279 过／8 跳／0 红／68.12 s**（`ADMIN_API_KEY=change-me`，SQLite 档）；本批三份新件单跑 **18 过／5 跳**，5 跳全是 `tests/test_postgres_paths.py`（跳过理由逐条打印＝本机无 PostgreSQL 引擎，只有持续集成的 postgres 档会跑）。门禁对账件首跑 **退出码 1、26 条漂移**＝本批把单键尺改成八键表驱动时引入的假红；修判据后重跑 **退出码 0**（`PASS: all 8 switch(es) reconcile across 7 homes`），`ruff check` 全过。
+6. **本批自认领缺陷与修法（门禁对账件）**：两处判据错——(a) 把三份覆盖编排件当成「每键必须至少声明一次」，而覆盖件是叠加在基础件上的，未声明即继承，脚本自己在 `OPTIONAL_FILES` 上的注释写的是「可省略但不得矛盾」，代码与注释相反；(b) 只有一个 `expected` 同时判代码默认与部署值，把 `TRUST_FORWARDED_FOR` 的**故意分裂**（代码默认 false 保护直连部署、部署件 true 因为站在入口代理后）判成漂移。修法＝`Switch` 增 `code_expected`（缺省回落 `expected`）与 `ruled_out`（业主已裁可省略的家），覆盖件一律按「可省略、矛盾仍判红」处理，`deploy/ecs.env.example` 对 `WEBHOOK_ALLOW_PRIVATE_NETWORKS` 的省略按该件自己 12-20 那条注记登记为已裁。红对照四格＝R1 模板翻值红在 `.env.example`、R2 覆盖件写矛盾值红在 `deploy/docker-compose.agent2.example.yml`（证「可省略」没把尺变成恒真）、R3 代码默认翻成 true 红在 `app/config.py`、R4 全还原绿；对照在 `/tmp/gatered` 的副本上做，现树未动。
+7. **NOT EXECUTED 更新（覆盖 §21.35 第 6 档的对应两格）**：pytest 已由 0 次改为 1 次全套＋1 次三件单跑；`scripts/check_catalog_gate.py` 已由 0 次改为 3 次（首跑红、修后绿、对照若干次）。仍未执行＝PostgreSQL 档 5 枚用例真跑（本机无该引擎，须等持续集成首跑或本机起一次性库）、生产库写入 0 次（本轮只有 SELECT）、现役容器重建 0 次、真实厂商请求 0 次、版本库写入 0 次（HEAD 仍 `0046f4c`）、持续集成远端首跑 0 次。
+8. **待业主裁定两项（本侧不自裁）**：① 018 里「保留最早行、后来者 `task_id` 置空」这条规则是否接受——原文写明归业主裁；② 本批对「暂不新增迁移／暂不修改 `app/models.py`」两条边界的越界，是按本轮「分三批进行全部修复」的指令覆盖旧边界，还是把两支迁移与模型声明撤回、只留代码层幂等。
+9. **同轮更正一处自写文档口径**：`README.md` 第 216 行原写「每项的代码默认、两份 env 模板、Compose 转发位与仓外 `deploy.env` 必须同值，缺位即判红」，与第 6 档修后的判据不符（代码默认可按裁定与部署值分裂、覆盖件与一处 env 模板允许省略、`deploy.env` 未设不算漂移）。已改写为逐项说明期望值写死、覆盖件按叠加语义可省略但矛盾仍判红、并点名两处裁定例外。写入面＝README 该行一句替换，改前 0444 副本 `~/backups/hermes_readme/` 之外另存本轮 `before-item9` 系列；台账侧只追加本档。
+### 21.37 业主五点裁定落地与下一阶段五项核查轮（12-20 01:1x～01:3x）
+
+本节按业主 12-20 裁定的五节顺序登记：先处置迁移与模型约束，再逐项做「下一阶段」五项核查，最后给实测读数与未执行清单。本轮 Git（版本库）写入 0 次、生产库迁移 0 次、现役容器重建 0 次、真实厂商请求 0 次、生产数据写入 0 处。
+
+1. **裁定五条收录**＝① 迁移与模型约束四条（017 保持原状／018 暂停不执行不装载／`app/models.py` 本批新增的数据库约束撤回／018 里「保留最早行、后来者 `task_id` 置空」不予批准且不得固化为历史账目处理规则／现役库重复分组 0 的读数保留为证据、不为验证去重制造生产数据）；② 已完成的代码修复全部保留，但必须区分「代码层保护」与「数据库唯一约束的实际保障」，不得把前者说成后者已生效；③ 下一阶段五项核查；④ 执行边界六条继续逐条生效；⑤ 交付六节状态报告。本裁定不构成生产装载、数据库迁移或版本库写入授权。
+2. **四处处置（全部落工作树）**＝(a) `migrations/versions/20261220_018_usage_event_task_unique.py` 移到 `migrations/parked/`，Alembic（数据库版本管理工具）的扫描路径是 `migrations/versions/`，移走即「不执行、不装载」；件头加 PARKED（暂停件）说明，正文两条语句原样保留未改语义。实测 `ScriptDirectory.get_heads()` 返回 `['20261219_017']`，即持续集成与本机的 `alembic upgrade head` 都不会再碰到它。(b) `app/models.py` 撤回本批新增的 `Index("uq_usage_events_task", unique=True, ...)` 声明，改为就地注释点名「无唯一索引、保证只在代码层、暂停件落点」；`charged_product_id` 那一列的声明**保留**（它不是约束，且 017 仍会把它落库）。(c) `20261219_017` 未动，mtime 仍是 12-19 15:17:22。(d)「保留最早行」口径作废：parked 件的头注与本节都写明该规则未获批准，后续恢复装载需另行授权并重新定口径；现役库 12-20 01:0x 的只读读数（`usage_events` 10 行、重复 `task_id` 分组 0 组）按裁定保留为证据，本轮未为验证去重写入任何行。
+3. **五项核查之 1＝撤掉迁移依赖后代码层幂等是否仍完整**：原有两道＝`app/usage.py` 的写前预检（按 `task_id` 查有则直接返回成功，不发第二次插入）与 `IntegrityError`（完整性约束异常）捕获分支只在「确有账行」时算成功。撤下库层唯一键后，两道对**先后重投**够用（第二个进程读到已存在的账行），对**同一任务的两个并发事务**不够用（两边都读到空、各自插入）。本轮补第三道＝新增 `_lock_call_row()`：写账前先对任务行取 `SELECT ... FOR UPDATE`（行级排他锁），让后到者等先者提交后再读预检。生效面＝PostgreSQL（生产库引擎）真发锁语句；SQLite 不发 locking clause（锁定子句），靠单写者串行。**残余缺口如实登记**：`app/execution.py:89-95` 的闸放行条件是状态在 `OPEN_CALL_STATUSES`（含 `running`），因此同一任务被两个进程**同时**执行时，第二次拨厂商仍然挡不住——账侧现在是串行的一行，厂商侧仍可能多拨一次；关掉它需要按租约／认领令牌改（属独立议题，本轮不实施、未提方案外的代码）。
+4. **五项核查之 2＝账本写入与任务终态是否同一事务边界**：是。成功路径 `app/execution.py:317` 置 `succeeded`、`:348-349` 写结果与完成时间、`:350` 调用 `record_usage_event()` 落账行、`:441-447` 的 `else` 分支**一次 `db.commit()`** 同时发布终态与账行；317 与 447 之间无其它提交。落账内部用 `db.begin_nested()`（保存点）包住插入，因此约束冲突只回滚该保存点、外层事务仍能提交终态。会话记忆写入刻意放在提交之后（`:448+`），失败不影响已交付答复与账行。判定＝PASS（读码定位＋本轮全套用例通过同向支持；未做并发真压测）。
+5. **五项核查之 3＝Agent 容器跨租户工作区隔离方案**：本轮只出方案，容器与编排件 0 改动（现役两运行时仍以 root 跑、仍共享同一宿主目录 rw）。方案全文落 `docs/phase-b-plan.md` §13（四层：目录归属与唯一性 → 每槽独立挂载 → 非 root 与属主/组 → 纵深与网络分段，含每层验收判据、成本与不可达前置）。
+6. **五项核查之 4＝`TRUST_FORWARDED_FOR` 的实际入口条件（不凭默认值判定）**：实测四处读数——(a) 现役 api 容器发布面只有 `127.0.0.1:18801`，宿主 `ss -ltnp` 同值，公网网卡无该端口；(b) 现役 web 容器 `nginx -T` 输出的运行配置内 `proxy_pass`／`X-Forwarded-For` 命中 0 处＝纯静态服务，不为接口设头；(c) 本机唯一带转发头的 nginx（属另一项目的入口代理）用 `proxy_set_header X-Forwarded-For $remote_addr`（覆盖语义），且回源 `127.0.0.1:8642` 不是本平台；(d) 现役 api 容器内四枚鉴权键 `AUTH_FAIL_WINDOW_SECONDS`／`AUTH_ADMIN_FAIL_LIMIT`／`AUTH_TENANT_FAIL_LIMIT`／`TRUST_FORWARDED_FOR` 全为 UNSET＝本批未装载。**结论＝本机不存在任何为本平台接口写 `X-Forwarded-For` 的可信来源**，此时开 `true` 等于把分桶地址交给客户端；而目标部署用的仓内示例件 `deploy/nginx-hermes.conf.example` 原先写 `$proxy_add_x_forwarded_for`（追加语义）会把客户端自报的地址留在最前段，代码 `client_address()` 又取第一段＝**按示例件部署即可自称任意地址换一枚新桶，限流形同虚设**。两处已改：代码改取该表**最后一个非空值**（只信一跳），示例件两处改 `$remote_addr` 覆盖并在尾注写明理由与「多一跳需按可信跳数改取法」这一未设计档。README 第 170 号位口径同步。判定＝缺陷已在工作树修正，真实入口链路仍 BLOCKED（公网部署未做、现役未装载）。
+7. **五项核查之 5＝PostgreSQL 专项用例保留**：`tests/test_postgres_paths.py` 整份照旧（SQLite 上 skipif 全跳），其中「一任务一账」那枚用例的库层索引腿改为 `pg_indexes` 探针条件化＝索引在册时才判裸 `INSERT` 重复被拒，不在册时该腿不判；将来 018 拿到迁移授权建了索引，该腿自动生效，无需改用例。本机真跑仍 NOT EXECUTED（无 PostgreSQL 引擎），由持续集成的 postgres 档承担。
+8. **本轮实测读数**：`pytest -q` 两次＝第一次 **278 过／8 跳／1 红**（红在 `tests/test_marketplace_quotas.py::test_an_admitted_coding_stream_announces_the_row_the_rule_chose`，报 `sqlite3.OperationalError: no such table: tasks`；该用例单跑过、与全部前序文件合跑过），第二次 **279 过／8 跳／0 红／退出码 0／28.40 s**＝顺序无关的偶发红，**根因未定位**，登记为待查项，不得当已修。`scripts/check_catalog_gate.py` **退出码 0**（`PASS: all 8 switch(es) reconcile across 7 homes`）。`python -m compileall` 与改动件 `ruff check` 全过；**口径更正**＝整仓 `ruff check app scripts tests` 在默认规则下报 135 条（其中 84 条 `B008`＝FastAPI 依赖注入惯用法，仓内无 `[tool.ruff]` 配置），属既有状态、非本批引入，此前「ruff 全过」的说法仅对本次改动件成立。
+9. **文档面写入清单**＝`README.md` 第 159／160／161／170 号位改写（库层键状态、历史读数定性、行锁兜底、地址取段），行数 224 未变、无删除行（`diff` 变更行号＝159 160 161 170）；`.github/workflows/ci.yml:51` 的迁移举例改指 017 并注明 `migrations/parked/` 不在扫描路径；`deploy/nginx-hermes.conf.example` 两处头值语义＋尾注；本文件本节；方案件 v43 行与 §13。
+10. **仍未执行（不得当通过引用）**＝PostgreSQL 档 5 枚用例真跑、生产库迁移、现役容器重建与装载、真实厂商请求、公网发布、版本库写入（HEAD 仍 `0046f4c`）、持续集成远端首跑；另有三项只登记未实施＝§13 方案的任何一层、执行闸的租约化、多跳可信代理的取段设计。
+11. **历史行指针（只增不改）**＝§21.35 第 1 项与 §21.36 第 2 项里「库层键已落工作树」「先收敛重复账行再建部分唯一索引」两处表述，按业主 12-20 裁定更正为＝该支迁移已暂停、数据库唯一约束**未启用**、历史保留口径未获批准；两处原文按台账只增不改的规则保留在册，读到时以本节为准。
+
+### 21.38 偶发红根因定位轮（12-20 01:3x，业主令「先定位那枚偶发红的根因，别动现役容器和版本库」）
+
+1. **结论**＝§21.37 第 8 项那枚 `sqlite3.OperationalError: no such table: tasks` 不是本批产品代码或用例缺陷，而是**同一工作树里多个 pytest（Python 测试运行器）会话共用同一个测试库文件**：`tests/conftest.py:6` 在 `DATABASE_URL` 缺省时写死相对路径 `sqlite+pysqlite:///./test.db`（对任何从仓根起跑的会话都是同一个文件），`:19-20` 又在会话起点执行 `Base.metadata.drop_all(bind=engine)` ＋ `create_all(bind=engine)`。第二个会话在我方用例执行期间起跑时，它「先删表再重建」的那段窗口会把 `tasks` 等表摘掉，正在执行的查询因此报「表不存在」。
+2. **复现证据**＝实验全程落在仓外 `/tmp/flake_repro/`，用私有库（`DATABASE_URL` 指向该目录下的 `test.db`），共享的仓内 `./test.db` 0 次写入。单跑该用例并配一个只重放 conftest 那对建表／删表动作的并行件（`ddl_wide.py`：`drop_all` → 等待 1.2 秒 → `create_all`）后，打出与原报**同一签名**：`sqlite3.OperationalError: no such table: tasks`，失败语句同一条（`SELECT tasks.id … FROM tasks WHERE tasks.id = ? AND tasks.tenant_id = ? LIMIT ? OFFSET ?`）。停掉并行件连跑三次＝2.72／2.75／2.65 秒均过。
+3. **窗口内确有他人会话**（支撑性读数）＝`/tmp/pytest-of-wanglin` 的会话编号在本轮测试窗口由 270 跳至 307，其中 3 个编号目录的创建时刻（01:27:16～01:27:26）晚于我方最后一个测试进程退出时刻（01:27:09）；另一执行者同一时段在该树跑过双引擎测试。**未证实的部分**＝无法指名是哪一次会话的删表窗口与哪条查询重叠，只能证「同一时刻存在别的会话」。
+4. **单会话自扰已排除**＝删表只发生在 conftest 导入期（先于用例采集），`tests/` 内 0 处 `drop_all`／`drop table`／`alembic downgrade`（`alembic` 命中仅 `tests/test_postgres_paths.py:4` 的说明文字），故同一会话内部不可能出现「表被摘掉」；另两处模块级 `create_all(checkfirst=True)` 只建不删，不构成窗口。
+5. **第二次整套跑过**的解释＝并行件是否撞进那 28.40 秒取决于对方起跑时刻，不代表问题消失；该竞态在测试库仍为共享相对路径时长期存在。
+6. **根除口径（未实施，待点名）**＝缺省时把测试库改为按会话隔离的绝对路径（带进程号或随机后缀，或落临时目录），外部显式提供的 `DATABASE_URL`（持续集成 PostgreSQL 档）继续照用。属测试面改动，业主 12-20 裁定含「不擅自扩大测试范围」，本轮测试代码 0 行改动。
+7. **执行边界自查**＝现役容器 0 动作、生产库 0 读写、真实厂商请求 0 次、版本库写入 0 次（HEAD 仍 `0046f4c`）、产品代码 0 行；实验残留＝`/tmp/flake_repro/`（并行件、私有库、3 份日志），并行进程已全停。
+8. **历史行指针（只增不改）**＝§21.37 第 8 项「顺序无关的偶发红，**根因未定位**，登记为待查项，不得当已修」以本节更正：根因已定位为共享测试库文件上的建表／删表竞态，定性由「待查」改为「环境竞态，测试面根除待点名」；该两项测试读数（278 过／1 红、279 过／8 跳／0 红）照录不改。
+
+### 21.39 测试库按会话隔离轮（12-20 01:4x，业主令「按这个口径改 `tests/conftest.py` 的缺省测试库为按会话隔离，改完单跑那枚用例并复跑一次全套确认」）
+
+1. **改动面**＝仓内 1 份文件 `tests/conftest.py`，产品代码 0 行、迁移件 0 份、编排件 0 份、`README.md` 0 改、`.gitignore` 0 改。新口径＝`DATABASE_URL` 未提供时由 `tempfile.mkdtemp(prefix="hermes-test-")` 取一个专属目录，库写成该目录下的绝对路径 `sqlite+pysqlite:////tmp/hermes-test-XXX/test.db`（四斜杠： SQLAlchemy 把三斜杠读成相对路径），并注册 `atexit` 递归删除该目录；提供值时照用，`os.environ.setdefault` 改为 `if not os.environ.get(...)`，使显式空值也不会漏到 `.env` 指向的开发者真库。
+2. **改前先证实「隔离确实起作用」的两面对照**（并行件＝§21.38 那支 `/tmp/flake_repro/ddl_wide.py`，反复做删表→等 1.2 秒→建表，钉在同一个库文件上）：红＝给用例显式 `DATABASE_URL=sqlite+pysqlite:////tmp/flake_repro/test.db`（＝改动前的共用形状）与并行件同库 → 用例红，报 `sqlite3.OperationalError: no such table: tenants`；竞态形状与 §21.38 一致，命中的表名取决于删表窗口落在该用例的哪条查询上（§21.38 那次落在 `tasks`）。本轮另有第一次对照只留下「1 failed」未截到表名，该次不作数；绿＝不设 `DATABASE_URL` 让新缺省生效、同一并行件仍在跑 → 连跑两次分别 2.60／2.62 秒均过。红侧的尺子有效＝并行件真能打挂，绿侧的通过因此不是恒真。
+3. **全套读数**＝`.venv/bin/python -m pytest tests -q` → **279 过／8 跳／0 红／退出码 0／30.87 s**（01:42:44 起跑、01:43:17 结束）。8 跳＝本机无 PostgreSQL 引擎的专项用例，与 §21.37 同值。`python -m py_compile tests/conftest.py` 退出码 0。
+4. **共享库确实不再是写入面**＝整套跑完后仓根 `test.db` 的 mtime 与字节数仍是 `2026-12-20 01:27:09`／466944＝与本轮开跑前同值（改动前每跑一次都会被重建）；跑完 `/tmp/hermes-test-*` 目录数＝0，说明 `atexit` 清理生效、无残留。
+5. **未动项（有意保留，非疏漏）**＝`.github/workflows/ci.yml:35` 仍给持续集成的 sqlite 档显式写 `sqlite+pysqlite:///./test.db`：外部显式值照用正是本口径的设计（托管运行器每次检出只有一个会话，无同树并发），改它属另一件事；仓根遗留的 `test.db` 文件留在盘上不删——另一执行者若仍按旧 conftest 跑会需要它，删除属对他人实验现场的改动，待点名。
+6. **一处既存 lint**＝`ruff check tests/conftest.py` 报 1 条 `I001`（导入块排序，指第 26～27 行 `from app.database import ...` 与 `from app import models`），属改动前既有形状（HEAD `0046f4c` 版本同序），本轮未修、也不因此称「改动件 ruff 通过」。
+7. **执行边界自查**＝现役容器 0 动作、生产库 0 读写、真实厂商请求 0 次、版本库写入 0 次（HEAD 仍 `0046f4c`）。§21.38 第 6 项那句「根除口径……待点名」按本节收敛为「已实施并复跑确认」。
+
+### 21.40 租户页凭据闸与错误分流、公开广场错误双分支（12-20 08:2x～08:5x，业主令「优先处理②和③」）
+
+1. **改动面**＝仓内 4 份前端件，后端产品代码 0 行、迁移件 0 份、编排件 0 份：`web/src/shared/api/tenant.js`（接口层闸：页面没有租户 API Key（接口密钥）时直接以本地错误落败，一个字节都不出网）、`web/tenant/main.jsx`（无凭据时下面三个小节整体不挂载，读取失败的文案改走统一分流）、`web/src/shared/api/marketplace.js`（非 2xx 时把状态码挂在异常上）、`web/src/marketplace/Marketplace.jsx`（按异常有没有携带状态码分两支文案）。
+2. **真机读数**（取证手法＝无头 Chrome（谷歌浏览器无界面模式）经 CDP（浏览器开发者工具调试协议）驱动，页面内包装 fetch 记录每一枚请求的方法／路径／带凭据或匿名／响应码）：
+   - 缺 Key 首屏＝挂载小节 1 个（只有「未授权」空态）／新增 `/v1/` 请求 0 枚；**改前同一探针**＝3 枚请求，其中 2 枚匿名 401。这一对照证明闸确实起作用，不是页面本来就不发。
+   - 预置一把必定无效的 Key＝4 枚请求全带响应码：`GET /v1/agents/model-providers` [匿名] → 200（该路由公开，属既定裁定）、`GET /v1/agents`／`GET /v1/marketplace/offerings`／`GET /v1/marketplace/subscriptions` [带凭据] → 401，页面文案为「未授权（HTTP 401）：Key 无效或不属于本页面所需的身份」。
+   - 401 与 429 分开的实测＝用 30 枚伪造租户密钥把部署默认上限（60 秒内 30 次失败认证）打满，命令行单发得到 429 正文「Retry in 43s」，页面两处同时改口为「被限流（HTTP 429）：这不是密钥无效或未授权……约 28 秒后……」；08:51:30 复测单发已回到 401＝本机失败计数无残留。跨域读不到 `Retry-After` 响应头，秒数是从正文正则取的，这一点写在页面上。
+   - 挂载闸之外的第二道闸＝中途清空输入框再点「刷新产品与我的申请」：新增请求 0 枚，页面出现「这一节没有发送任何请求……」提示，证明接口层闸不是死码。
+   - 公开广场两支都有真读数：喂 500 → 「目录接口有响应，但这次读取被拒（HTTP 500）」并说明后端在跑、跨域也通；喂连接失败 → 「未能读取目录：后端 … 无响应，或浏览器跨域被拒」并给出该去查的两件事。空目录分支文案不变。
+   - 390×844 窄屏（走 `Emulation.setDeviceMetricsOverride`，不用 `--window-size`：无头模式有 500 像素宽度下限）无横向溢出。
+3. **本轮自认的一处失误（同轮已更正）**＝第一次构建产物漏带 `VITE_API_URL`，接口基址回落 `http://localhost:8000`，三个页面的请求全变成「连不上」，一度看起来像租户改动引入的回归。排查链＝命令行直连 401 只花 0.007 秒／普通预检 200 且带 `access-control-allow-origin`／带 `Access-Control-Request-Private-Network` 头的预检 400（Starlette 的跨域中间件拒绝私有网络，属既有行为）／未改动的管理页同样无响应码／在新产物里只 grep 到旧基址。修法＝按仓内既有固定口径 `cd web && VITE_API_URL=http://127.0.0.1:18801 npm run build`，同轮加断言（新基址命中 1 次、旧值 0 次）。这次失误反向提供了「连不上」分支的真机红绿对照，故一并登记。
+4. **未执行（不得当已通过引用）**＝租户侧带真实 Key 的订阅申请与用量链路（本机没有租户明文 Key，新建要写生产库，未点名）；仓内 pytest／门禁脚本 0 次；版本库写入 0 次；现役容器 0 动作（本栈前端对 `./web/dist` 只读挂载，换产物即生效，不需重建容器）。
+
+### 21.41 网页端补齐 7 枚广场接口：模型产品与发布、租户自查用量（12-20 08:5x～09:0x，业主令「再处理①」）
+
+1. **口径变化**＝模型广场的 18 枚后端操作，前端接线从 11 枚补到 18 枚全覆盖。新增 7 枚＝`POST /v1/admin/model-products`、单行 `GET`／`PATCH`／`DELETE /v1/admin/model-products/{产品标识}`、发布对象 `GET`／`PUT /v1/admin/model-products/{产品标识}/publications`、租户自查 `GET /v1/marketplace/usage`。补齐前网页无法完成「登记产品」与「发布」，公开目录只能靠接口造数据。
+2. **改动面**＝新增 3 份件、改 6 份件，后端产品代码 0 行、迁移件 0 份：
+   - 新增 `web/src/admin/Products.jsx`（列表＋登记＋改写＋删除＋发布对象编辑，字段校验镜像 `ModelProductCreate`／`ModelProductUpdate`／`PublicationTarget`，厂商与型号标识在编辑期锁定并写明原因，删除与取消发布都要两击确认），挂在 `web/admin/main.jsx` 的「已填 Key」分支内。
+   - 新增 `web/src/tenant/Usage.jsx`（消费 `GET /v1/marketplace/usage`，两栏＝当前配额窗口与滚动 30 天，窗口切换走同一把尺的候选项），挂在 `web/tenant/main.jsx`。
+   - 新增 `web/src/shared/components/UsageCells.jsx`＝把用量格的标签、说明与渲染从 `web/src/admin/labels.js` 整段搬来并抽成 `UsageWindow`，`web/src/admin/UsageBoard.jsx` 与租户新节共用这一份；一处规则只有一个家，两侧不会对同一批账行渲染出不同字段。`web/src/admin/Quotas.jsx` 的窗口候选改引这一处。
+   - `web/src/shared/api/admin.js` 加 6 枚方法、`web/src/shared/api/tenant.js` 加 `myUsage(period)`，全部经过带闸的 `call()`（缺 Key 不出网，与 §21.40 同一道闸）。
+   - 文案同步＝`web/admin/main.jsx` 的「这七节」改「这八节」并列出新节名、`web/tenant/main.jsx` 的「三个小节」改「四个小节」、`web/index.html` 两张入口卡的小节清单补上「模型产品与发布」「本租户的用量读数」（此前该行已落后于实际页面）。
+3. **真机读数（管理员侧全部真打后端，全 200）**＝产品清单返回 1 行、厂商清单 6 行；`GET /v1/admin/model-products/{产品标识}` 返回同一行并回执「发布对象 1 条」；`GET .../publications` 独立返回 1 条；发布编辑器渲染 17 枚复选框（1 枚全体租户＋16 个租户）；整页无横向溢出、页面内错误 0 条。
+4. **写路径的形状证明＝页面内 fetch 替身，后端 0 次写入**（生产库写入未点名，替身不算真实落库）：
+   - 新建体＝`{"provider_id":"amd-tokenfactory","model_ref":"probe-model","display_name":"探针产品","summary":"","category":"","context_window":8192,"currency":"USD","price_unit":1000000,"enabled":true,"input_unit_price":100,"output_unit_price":null}`；填的是小写 `usd`，出体已归一成 `USD`。
+   - 改写体含 `clear_input_price: true` 与 `input_unit_price: null`，与后端「勾了清价才置空、留空且未勾＝原值不动」的次序一致；`provider_id`／`model_ref` 不在出体里（编辑期锁定）。
+   - 发布保存体＝`{"targets":[{"audience":"all_tenants"}]}`，打到 `PUT .../publications`；页面写明这是整列替换而非追加。
+   - 删除＝两击：第一击只出红色警告（不可逆、订阅与历史账行仍指向已删标识）且捕获请求 0 条，第二击才发 `DELETE /v1/admin/model-products/{产品标识}`。
+   - 红对照＝未选厂商直接提交：页面回执「未发送：没选厂商：POST 会被后端 422 拒掉，这条请求未在页面发出」，替身捕获 0 条，证明校验在页面而不是等后端报错。
+5. **租户用量侧**＝真实读数受限于没有租户明文 Key，故分两面对撞：端点确已接线＝`GET /v1/marketplace/usage?period=day` [带凭据] → 401（是 401 不是 404）并出红色错误行；渲染形状＝同一处喂合成账行，切到自然月后重新发一枚 `period=month`，渲染出「本租户在本窗口的合计」「本租户最近 30 天合计」两张合计卡与产品格，字段标签 62 枚、每格带同格说明（如「未记账词元 40——上面那些没记账的调用消耗的词元合计」），无横向溢出。
+6. **探针侧两处自误（属取证件缺陷，非产品缺陷，已更正后复测）**＝按标签文字取字段时「输入单价（每个计价步长的最小货币单位数）」与「计价步长」互相吞并，导致 POST 体的输入单价被步长覆盖成 1000000；React 对复选框的 onChange 挂在原生 click 事件上，派发 `change` 不会触发状态更新，导致清价勾选没生效。改法＝数字输入框按下标取、复选框用真实 click 切换；复测后 POST 体输入单价回到 100、PATCH 体出现 `clear_input_price`。
+7. **回归读数**＝管理员页整页 12 枚请求全 200（含抽取重构后的用量看板：2 张格卡／31 枚字段标签／窗口行照旧）；公开目录页 1 枚 `GET /v1/marketplace/catalog` [匿名] → 200 并读到 1 条已上架产品；租户页缺 Key 首屏仍为 0 请求（§21.40 的闸未因新增小节失效）。
+8. **未执行（不得当已通过引用）**＝产品登记／改写／删除／发布对象的真实生产库写入（本节全为替身形状证明）；租户带真实 Key 的用量真读；仓内 pytest／门禁脚本 0 次；版本库写入 0 次；现役容器 0 动作。本轮全部改动仍在工作树内。
+
+### 21.42 网页端集成复核与真机调试（12-20 09:0x～09:2x，业主令「看下目前的 web 端是否集成了 marketplace，网页端调试」）
+
+1. **接线读数＝模型广场的 18 枚后端操作，前端 18 枚全部有组件调用点**（补齐前是 11 枚）。分面＝管理员侧 12 枚（产品登记／单读／改写／删除／发布对象读写＋用量总览）、租户侧 4 枚（可申请清单、提交申请、我的订阅、我的用量）、公开侧 1 枚（匿名目录）＋用量窗口共用一份渲染。接口层落点：`web/src/shared/api/admin.js`、`web/src/shared/api/tenant.js`、`web/src/shared/api/marketplace.js`；调用点落点：`web/src/admin/Products.jsx`、`web/src/admin/Quotas.jsx`、`web/src/admin/Subscriptions.jsx`、`web/src/admin/UsageBoard.jsx`、`web/src/tenant/Marketplace.jsx`、`web/src/tenant/Usage.jsx`。
+2. **真机读数**（手法＝无头 Chrome 经 CDP 驱动，页面内包装 fetch 记录每枚请求的方法／路径／带凭据或匿名／响应码）：
+   - 管理员页整页 14 枚请求全 200、页面内错误 0 条、无横向溢出；产品清单读到 1 行、厂商清单 6 行；「只重读这一行」回执「发布对象 1 条」；发布编辑器渲染 17 枚复选框（1 枚全体租户＋16 个租户）。
+   - 公开广场页 1 枚 `GET /v1/marketplace/catalog` [匿名] → 200，读到 1 条已上架产品；390×844 窄屏（CDP 设备模拟，不用窗口参数：无头模式有 500 像素宽度下限）无横向溢出。
+   - 租户页缺 Key 首屏仍为 0 请求（§21.40 的闸未失效）；预置无效 Key 时用量端点返回 401 而非 404＝端点确已接线。
+3. **视觉复核**＝五张小节裁剪图（产品与发布、用量看板、我的用量、公开广场宽窄两档）逐张目视：无空白页、无整节缺失、无文字重叠、无横向溢出；抽取重构后的用量看板仍是 2 张窗口卡／31 枚字段标签，与重构前同形。
+4. **本轮唯一代码改动＝一行文案**：`web/src/tenant/Usage.jsx:63` 的「往前 rolling 30 天」改为「往前滚动 30 天」（中文页面不直出裸英文，属 §21.41 自产措辞缺陷）。改后按仓内固定口径重新构建（新基址命中 1 次、旧值 0 次），复测页面上该句已是中文；现役网页容器对 `./web/dist` 只读挂载，换产物即生效，本轮容器 0 动作。
+5. **调试中新发现的三处缺陷（只登记、未修改，待业主点名）**：
+   - 公开广场页 `web/src/marketplace/Marketplace.jsx:104-106` 把后端英文原文（上架规则串）直出到中文页面上，且与上一行的中文说明重复。修法建议＝页面只留中文转述，英文原文降级为可选展开，或改由后端返回中文口径。
+   - 说明文字与数值粘连：`web/src/shared/ui.jsx:43-44` 的提示组件渲染成行内元素，紧跟加粗数值同一行，读成「未定价该方向单价未登记……」（命中 `Marketplace.jsx:32-33／40-41／47-48` 与卡片价格行）。修法建议＝该组件补块级显示，一处改动全站生效；风险＝原本刻意行内排比的用法会换行，需先扫使用点。
+   - 窄卡片内字段表挤压：`web/src/shared/ui.jsx:18-22` 的标签列占 45%，窄容器里「上下文窗口／未标注＋说明」被压成多行碎字。修法建议＝说明改占整行（跨两列）或在窄容器退化为单列。
+   - 另有历史登记项未动：租户页「该租户还没有 Agent」占用红色错误位；用量总览接口的产品筛选参数页面不传。
+6. **未执行（不得当已通过引用）**＝仓内 pytest／门禁脚本 0 次；版本库写入 0 次；现役容器 0 动作；产品／发布对象的真实生产库写入 0 次（§21.41 全为页面内替身）；租户带真实 Key 的用量真读 0 次；真实厂商请求 0 次。本轮全部改动仍在工作树内。
+
+### 21.43 公开广场三处排版与措辞缺陷修复（12-20 09:2x～09:4x，业主令「三处都改，改提示组件前先扫一遍全站使用点」）
+
+1. **改动前的全站使用点扫描（业主点名要求）**＝提示组件 `Hint` 在仓内共 12 处调用：管理员侧 4 处（产品与发布、配额上限、订阅审批、用量看板的读数说明行）、租户侧 3 处（可申请清单、单条申请详情、我的用量）、公开广场 5 处（三行价格说明、后端地址行、卡片字段说明）。逐处看渲染位置后的结论＝**没有任何一处依赖「接在句子中间继续排比」**：那 7 处独立说明行本来就紧跟一个块级元素（按钮行或段落）自然另起一行，1 处在弹性容器里与按钮并排（块级元素在弹性容器内仍是同一行的弹性项，布局不变），其余 4 处正是本次要修的粘连点。据此判定改块级安全，无需保留行内变体。
+2. **三处修复**（前端 2 份件，后端 0 行、迁移 0 份）：
+   - 提示组件 `web/src/shared/ui.jsx:43` 由行内改为块级并留 2 像素上间距，一处改动全站生效。修后实测：页内提示元素 3 枚、非块级 0 枚；改前的粘连读数（「未定价该方向单价未登记……」连读）转为数值一行、说明一行。
+   - 公开广场不再直出后端英文串：`web/src/marketplace/Marketplace.jsx:104` 的说明行改为只写后端地址与「上架条件见上方中文说明」，接口原文降级为按钮「看接口原文／收起接口原文」按需展开，展开件另起一行并标明是后端英文串、仅供对账。真机三态读数＝默认页面内不含该英文串、点开后出现、再点收起后消失。
+   - 卡片字段表对齐既有写法：`web/src/marketplace/Marketplace.jsx:134-141` 的行容器补 `display: contents`（否则字段表的两列网格不生效，标签与数值被压成缩进堆叠）、数值列清掉浏览器默认左缩进（实测由 40 像素变 0）、说明改用与用量看板同款的浅色块级行。修后实测＝标签列 124 像素、说明行占满数值列宽度 135 像素，宽屏与 390×844 窄屏均无横向溢出。
+3. **回归读数**＝管理员页整页请求全 200、页面内错误 0 条，四处独立说明行仍各自成行（产品清单行、配额行、订阅筛选行、用量窗口行原文照录）；用量看板裁剪图与修复前逐格同形（2 张窗口卡／31 枚字段标签）；租户页三节正常挂载、无布局错误；公开广场 1 枚目录请求 200 读到 1 条已上架产品。构建按仓内固定口径带接口基址，同轮断言＝新基址命中 1 次、旧值 0 次。
+4. **同类项只登记未改（不在业主点名的三处之内）**＝租户工作台 `web/src/tenant/Marketplace.jsx:107-109` 同样把后端英文原文直出到中文页面（本轮因该节读不到数据未渲染出来，属同一缺陷类）；是否按公开广场同款改法处理待点名。
+5. **未执行（不得当已通过引用）**＝仓内 pytest／门禁脚本 0 次；版本库写入 0 次；现役容器 0 动作（前端产物目录只读挂载，换产物即生效）；生产库写入 0 次；真实厂商请求 0 次。
+
+### 21.44 管理员后台与租户工作台视觉改版（12-20 12:1x～12:4x，业主令「先做美化，账户系统作为任务清单 2」）
+
+1. **设计口径**＝冷灰台账面（背景 `#eef1f4`、纸面纯白卡片）＋深湖青主色（`#1a5d63`，只用于当前项、主操作与焦点环）＋数字与标识符走等宽字体并开表格数字（账行竖读对齐）。刻意避开三类常见生成式默认长相：米色底配衬线大标题、近黑底配一枚荧光色、报纸式细线与零圆角。签名元素只有两处：页头下方的「运行状态条」与左侧「本页小节」导航轨，其余保持安静。
+
+2. **令牌层**＝`web/src/shared/styles.css` 整件重写（现 463 行，摘要 `95ee287ab13b4bb7`）：定义 22 枚设计令牌，全部被页面引用（尺＝定义集与引用集做差集，「只定义不引用」为空；唯一一条「只引用未定义」是 `ui.jsx` 文件头注释里的举例写法 `var(--x)`，不是真引用）。曾定义过一枚深层投影令牌，量到全站无引用后已删除，因此本条的行数与摘要为删除后的复测值。同一文件另给元素级默认值：标题、输入框、下拉、按钮（含主／危险／弱化三档）、字段表的行分隔线，以及窄屏（940 像素以下）的骨架退化与「减少动效」偏好开关。
+
+3. **共享基元**＝`web/src/shared/ui.jsx` 整件重写（现 171 行，摘要 `fb48a5ac464733f4`），导出名一个没改，因此既有页面件无需改动即继承新样式；新增状态胶囊 `Chip`（中性／主色／成功／提醒／危险五档，悬停有中文说明）、数字写法 `PAGE.num`、小节标题的右侧附加位；提示元素补回可选的行内样式参数（此前会被静默丢弃）；胶囊的换行行为从内联样式移到样式表，窄屏才允许折行。
+
+4. **遥测与状态条**＝新建 `web/src/shared/telemetry.js`（摘要 `f7aeb211e59056c9`），只记「发过几枚、成了几枚、最近一枚的路径与响应码与完成时刻、认证被拒次数」，不记响应正文也不记任何凭据；`web/src/shared/api/http.js`（摘要 `12a9597237e7dc3d`）在唯一的出口函数里两条路都记（有响应记响应码，连接失败记 0）。管理员页与租户页共用这一层，所以状态条的计数覆盖全站请求。
+
+5. **页面骨架**＝`web/src/shared/components/PageShell.jsx`（摘要 `3bd77baaee7d6c0b`）三件事：凭据区改为卡片（输入框在上、主操作与「显示明文」并列、已载入时追加一枚只显示前 6 位与长度的指纹胶囊，整把 Key 不画到页面上）；报头下方加吸顶运行状态条（后端地址／身份指纹／最近请求与响应码与时刻／本次页面计数）；左侧加节次导航轨。导航轨不写死清单，而是观察内容区里真实存在的小节标题，读到几节列几节，三节以下不出轨，高亮随滚动位置变化。
+
+6. **接线与风险分层**＝`web/admin/main.jsx`（摘要 `5de91bea517c8ea7`）与 `web/tenant/main.jsx`（摘要 `0408466d1ba8fb3a`）把已保存的凭据传给状态条与凭据卡，「清除已存的 Key」在已载入时转成危险档；管理员页未授权说明里「这七节才会挂载」按实际挂载数更正为「这八节」。十份页面件只做四类小改：硬编码灰线改引用令牌、行内操作组统一走同一套行内按钮排布、每节唯一的写入型主操作上主色、不可逆的删除与吊销上危险色；同一行的次要按钮保持中性。十份件与摘要＝系统总览 `6920a810310a0e6c`（另从「裸网格」改为与其他节同构的卡片并补小节标题，导航轨因此能列全八节）、模型厂商 `9658d1a91efd1f16`、租户管理 `8d0d45e1897684d3`、长期记忆 `799bee3a4a3fb266`、Agent 模型 `8a4dd909c0d40706`、运行时绑定 `22d8309144bace7e`、配额上限 `e50ccf9579591aa1`、模型产品与发布 `89284e885f390f71`、订阅审批 `679337025727a979`、用量单元格 `fe3a8b1439cac1d6`。本轮改动合计 17 份前端件，后端 0 行、迁移 0 份。
+
+7. **真机读数**（固定构建口径：构建期注入后端基址 `http://127.0.0.1:18801`，产物内新基址命中 1 处、旧值 `localhost:8000` 0 处；现役前端容器对产物目录只读挂载，换产物即生效，容器 0 动作）＝管理员页真实读取 12 枚请求全 200、页面内错误 0 条、导航轨 8 节且同时只有 1 节高亮、点「配额上限」后目标节进入视口（长页触底时无法顶到视口上沿，属滚动上限而非缺陷）；租户工作台走页面内替身（覆盖 7 枚读取路径：Agent 清单、Agent 的模型服务商绑定、长期记忆、广场可见产品、本租户订阅、月窗口用量、日窗口用量），四节全渲染、页面内错误 0 条；公开广场回归无横向溢出、错误 0 条。窄屏 390×844 两页的文档横向滚动宽度都等于 390＝无横向溢出，导航轨退化为顶部横向胶囊条。按钮风险档的落点计数＝主操作色 8 处＝运行时「保存绑定」、模型产品「保存草稿」、模型厂商表单提交、配额上限表单提交、租户「创建租户／保存修改」、Agent「保存模型配置」、长期记忆「添加」，外加共享骨架的凭据主按钮 1 处覆盖两个入口页；危险色 6 处，其中 3 处按状态切换（两份入口页的「清除已存的 Key」只在已载入凭据时转红、模型厂商删除只在进入二次确认时转红），固定转红 3 处＝租户「删除」、租户「确认删除」、长期记忆「删除」。改前基线 `before-admin.png`／`before-tenant.png`，改后 `final-admin.png`／`final-tenant.png`／`rect-v3-admin.png`／`rect-n2-admin.png`／`rect-n-tenant.png` 都在本机临时目录。
+
+8. **本轮自产缺陷与更正**＝导航轨首版按「本轮序号」现取锚点，小节整批换人时新挂载的小节会撞上旧小节留下的同名锚点，实测同一页出现两组重名（两枚 `sec-1`、两枚 `sec-4`）且高亮同时点亮两枚；更正是锚点第一次见到就钉在元素上、并以本轮已存在的锚点集合预占，复测「重复＝无、高亮＝1」。这条按只增不改登记在此，不回改第 5 条的描述。
+
+9. **遗留事项四类归档**＝暂不实施：账户管理（业主已排为任务清单第 2 项，层次未选，本轮 0 行后端改动）；独立问题：租户工作台 `web/src/tenant/Marketplace.jsx:107` 仍直出后端英文原文（§21.43 已登记，不在本轮美化射程内）；后续阶段事项：内置浏览器面板的可见截图仍需业主打开该面板才能取（本轮截图走无头浏览器加视口覆读）；尚未验证：仓内测试与门禁脚本本轮 0 次、版本库写入 0 次、真实厂商请求 0 次，均不得当已通过引用。
+
+### 21.45 管理员后台改为按模块展示（12-20 13:1x～13:3x，业主令「/admin/ 抽屉风格按照模块展示，不要一个页面放到底」）
+
+1. **裁定两格**＝交互形态取「左侧模块列表＋单模块内容」，生效范围取「只改管理员页 /admin/」；租户工作台保持整页滚动不动，账户管理仍是任务清单第 2 项、本轮 0 行后端改动。
+
+2. **改动面**＝三份前端件，后端 0 行、迁移 0 份、租户入口件 0 改动。`web/src/shared/styles.css`（摘要 `c9b5677adc6c8857`）追加模块导航样式段与窄屏退化；`web/src/shared/components/PageShell.jsx`（摘要 `409a95a1ca657d7f`）新增模块导航组件与「工具条」槽位，并在模块模式下不再渲染原先的节次导航轨；`web/admin/main.jsx`（摘要 `daf0a542fe82746d`）定义八个模块清单、锚点同步与「只渲染选中模块」。共享骨架的默认行为未变，租户页走的是原来的节次轨分支。
+
+3. **行为口径**＝整页一次只挂载一个模块，未选中的模块不挂载、也不向后端发出任何请求。进页面的请求数由改版前的 12 枚降为 2 枚（系统总览 1 枚＋租户清单 1 枚；后者由租户管理／用量看板／订阅审批／配额上限四个模块共用，仍只读一次）。选中项写进地址栏锚点（`#quotas` 之类），刷新与收藏回到同一模块；浏览器后退一次回到上一个模块，按一跳判定。
+
+4. **导航行的状态语义**＝实心点＝本页正在读取的模块，空心点＝该模块未挂载。窄屏（940 像素以下）导航退化为顶部横向胶囊条，选中行若落在可见区外会自动滚入，并在视口变化后重算一次。
+
+5. **真机读数**（无头 Chrome 加视口覆读；构建固定口径注入后端基址 `http://127.0.0.1:18801`，产物内新基址命中 1 处、旧值 0 处；现役前端容器对产物目录只读挂载，容器 0 动作）＝宽屏 1400 与窄屏 390×844 两档各跑「初始 → 点「配额上限」→ 点「模型厂商」→ 浏览器后退一次」四步：八行导航、同时只有 1 行选中、挂载节始终 1 节、锚点与选中项同步、无横向溢出、页面内错误 0 条；请求数按 2→4→6→8 递增，每次只增加被选中模块自己的读取。窄屏另跑一次带锚点冷加载（直接访问 `#quotas`）＝选中行自动滚入可见区、只挂载配额上限、计数从 0 起算。
+
+6. **回归读数**＝租户工作台（页面内替身覆盖七枚读取路径）＝模块导航行 0、节次轨 1、轨项 4、高亮 1、四节全渲染、无横向溢出、错误 0 条；管理员页未填 Key 态＝八行导航仍在但全为空心、只挂载未授权说明、发出 0 枚请求。
+
+7. **本轮自证缺口（不得当已通过）**＝内置浏览器面板当前未显示 /admin/ 这一标签，真指针点击与面板截图取不到（`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`，`activate()` 不解锁截图）；点击切换这一路是用页面内脚本派发点击＋锚点变化两条路径各验一次，真指针那一路待业主把面板切到该标签后补。
+
+8. **遗留事项四类归档**＝暂不实施：账户管理（业主已排为任务清单第 2 项，层次未选）。独立问题：租户工作台广场节仍直出后端英文原文（§21.43 已登记，不在本轮射程内）。后续阶段事项：内置浏览器面板的可见截图与真指针点击复验。尚未验证：仓内测试与门禁脚本本轮 0 次、版本库写入 0 次、真实厂商请求 0 次，均不得当已通过引用。

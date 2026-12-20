@@ -14,6 +14,8 @@ from app.credentials import decrypt_credential
 from app.model_ref import ModelRef
 from app.models import Agent, ModelProvider
 from app.observability import audit
+from app.redact import public_error_text, vendor_body
+from app.webhooks import url_is_publicly_routable
 
 
 PLATFORM_PROVIDER_ID = "platform"
@@ -30,8 +32,50 @@ CAPABILITY_EMBEDDING = "embedding"
 PROVIDER_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,59}$")
 
 
+# Whether a failed call can be proven not to have cost anything. This is the fact the failover
+# loop needs: switching vendors after a call the vendor may already have served books the same
+# prompt twice, which is the failure mode the marketplace ledger cannot walk back.
+SPEND_NONE = "no_spend"
+SPEND_UNKNOWN = "unknown"
+
+
 class ModelProviderError(RuntimeError):
-    pass
+    """A model call that did not produce an answer.
+
+    ``spend`` states whether the platform can prove the vendor was never paid for it. Anything
+    raised before a byte is sent is ``SPEND_NONE``; a timeout, a truncation, a 5xx or an
+    unparseable success body is ``SPEND_UNKNOWN`` and must not be re-dialled elsewhere.
+    """
+
+    def __init__(self, message: str, *, spend: str = SPEND_UNKNOWN, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.spend = spend
+        self.status_code = status_code
+
+
+class ProviderRefusal(ModelProviderError):
+    """A refusal raised before the prompt left this process, so switching costs nothing extra.
+
+    Every call site of this class is a configuration or capability check; the failover loop reads
+    ``spend`` rather than the class, and the class exists so those checks cannot accidentally be
+    written with the unknown-spend default.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, spend=SPEND_NONE)
+
+
+def _spend_for_status(status: int) -> str:
+    """A status the vendor actually returned is a refusal it reports as unbilled; a lost request is not.
+
+    Every 4xx and 5xx arrives as a completed answer, so the chain may move on: the request either
+    failed validation or the vendor says it did not serve it. 408 and 425 are the two 4xx codes
+    whose meaning is "I may have been working on it", and they join the timeouts, dropped reads and
+    truncated streams on the unknown side, where a second dial would pay twice for one prompt.
+    """
+    if status in (408, 425):
+        return SPEND_UNKNOWN
+    return SPEND_NONE
 
 
 @dataclass(frozen=True)
@@ -47,6 +91,7 @@ class ProviderCredentials:
     capabilities: tuple[str, ...] = ()
     agent_provider_id: str | None = None
     agent_key_encrypted: str | None = None
+    agent_key_version: str | None = None
 
 
 _BUILTIN_PROVIDERS: dict[str, dict[str, Any]] = {
@@ -114,7 +159,7 @@ def supported_protocols() -> tuple[str, ...]:
 def adapter_for(protocol: str) -> WireAdapter:
     adapter = _ADAPTERS.get(protocol)
     if adapter is None:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"Protocol '{protocol}' has no registered adapter; "
             f"registered protocols: {', '.join(supported_protocols()) or 'none'}"
         )
@@ -144,7 +189,7 @@ def require_capability(credentials: ProviderCredentials, capability: str) -> Non
     )
     if not declared or capability in declared:
         return
-    raise ModelProviderError(
+    raise ProviderRefusal(
         f"Model provider '{credentials.provider_id}' does not declare the capability "
         f"'{capability}' it needs for this call; the row declares "
         f"{', '.join(declared)} only"
@@ -185,12 +230,44 @@ def supports_reasoning_effort(credentials: ProviderCredentials, model: str) -> b
     try:
         return bool(_compile_reasoning_pattern(pattern).search(model))
     except re.error as exc:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"Provider '{credentials.provider_id}' has an invalid reasoning_model_pattern "
             f"'{pattern}': {exc}"
         ) from exc
 
 
+def _spend_for_transport_error(exc: httpx.RequestError) -> str:
+    """Failures that never handed the request over cost nothing; later ones may have.
+
+    Connect- and pool-stage timeouts, refused sockets and proxy failures all mean the prompt was
+    never written to the vendor. A read timeout, a dropped connection mid-response, or a protocol
+    error all mean it was, which is exactly when a second dial would double-book the call.
+    """
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)):
+        return SPEND_NONE
+    return SPEND_UNKNOWN
+
+
+def _provider_refusal(
+    credentials: ProviderCredentials,
+    status: int,
+    body: str | None,
+) -> ModelProviderError:
+    """One wording for "the vendor answered and did not accept", with the body screened."""
+    return ModelProviderError(
+        f"Model provider '{credentials.provider_id}' returned HTTP {status}: "
+        f"{vendor_body(body)}",
+        spend=_spend_for_status(status),
+        status_code=status,
+    )
+
+
+def _transport_failure(credentials: ProviderCredentials, exc: httpx.RequestError) -> ModelProviderError:
+    kind = "request timed out" if isinstance(exc, httpx.TimeoutException) else f"request failed: {exc}"
+    return ModelProviderError(
+        f"Model provider '{credentials.provider_id}' {kind}",
+        spend=_spend_for_transport_error(exc),
+    )
 def parameters_for_attempt(
     attempt: "ProviderAttempt",
     parameters: dict[str, Any] | None,
@@ -215,7 +292,7 @@ def _openai_chat(
 ) -> dict[str, Any]:
     credentials = credentials or _default_credentials()
     if not credentials.api_key:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"No API token for provider '{credentials.provider_id}': set the provider-level "
             "token, the Agent token, or OPENAI_API_KEY for the platform provider"
         )
@@ -241,28 +318,23 @@ def _openai_chat(
         )
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' returned HTTP "
-            f"{exc.response.status_code}: {exc.response.text[:500]}"
-        ) from exc
-    except httpx.TimeoutException as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request timed out"
-        ) from exc
+        raise _provider_refusal(credentials, exc.response.status_code, exc.response.text) from exc
     except httpx.RequestError as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request failed: {exc}"
-        ) from exc
+        raise _transport_failure(credentials, exc) from exc
 
     data = response.json()
     choices = data.get("choices") or []
     if not choices:
-        raise ModelProviderError(f"Model provider '{credentials.provider_id}' returned no choices")
+        raise ModelProviderError(
+            f"Model provider '{credentials.provider_id}' returned no choices",
+            spend=SPEND_UNKNOWN,
+        )
     message = choices[0].get("message") or {}
     content = message.get("content")
     if not isinstance(content, str):
         raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' returned no text content"
+            f"Model provider '{credentials.provider_id}' returned no text content",
+            spend=SPEND_UNKNOWN,
         )
     usage = data.get("usage") or {}
     return {
@@ -281,10 +353,11 @@ async def _openai_stream(
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
     credentials: ProviderCredentials | None = None,
+    on_usage: Callable[[dict[str, Any]], None] | None = None,
 ) -> AsyncIterator[str]:
     credentials = credentials or _default_credentials()
     if not credentials.api_key:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"No API token for provider '{credentials.provider_id}': set the provider-level "
             "token, the Agent token, or OPENAI_API_KEY for the platform provider"
         )
@@ -296,8 +369,12 @@ async def _openai_stream(
         + list(context or [])
         + [{"role": "user", "content": prompt}],
         "stream": True,
-        **reserved_parameters(parameters, {"model", "messages", "stream"}),
+        **reserved_parameters(parameters, {"model", "messages", "stream", "stream_options"}),
     }
+    if on_usage is not None and settings.model_stream_include_usage:
+        # An OpenAI-compatible stream carries no counters unless the request asks for the
+        # final usage frame, so a booked streamed call would always read back as zero tokens.
+        payload["stream_options"] = {"include_usage": True}
     try:
         async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
             async with client.stream(
@@ -311,10 +388,7 @@ async def _openai_stream(
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")
-                    raise ModelProviderError(
-                        f"Model provider '{credentials.provider_id}' returned HTTP "
-                        f"{response.status_code}: {body[:500]}"
-                    )
+                    raise _provider_refusal(credentials, response.status_code, body)
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -325,6 +399,12 @@ async def _openai_stream(
                         chunk = json.loads(data)
                     except json.JSONDecodeError:
                         continue
+                    if on_usage is not None:
+                        # The usage frame is the one frame with no choices, so it has to be read
+                        # before the empty-choices guard below skips a frame.
+                        reported = chunk.get("usage")
+                        if isinstance(reported, dict) and reported:
+                            on_usage(reported)
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue
@@ -335,16 +415,11 @@ async def _openai_stream(
                 else:
                     raise ModelProviderError(
                         "Model provider stream closed before the [DONE] sentinel; "
-                        "the response was truncated"
+                        "the response was truncated",
+                        spend=SPEND_UNKNOWN,
                     )
-    except httpx.TimeoutException as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request timed out"
-        ) from exc
     except httpx.RequestError as exc:
-        raise ModelProviderError(
-            f"Model provider '{credentials.provider_id}' request failed: {exc}"
-        ) from exc
+        raise _transport_failure(credentials, exc) from exc
 
 
 def _openai_embedding(
@@ -354,7 +429,7 @@ def _openai_embedding(
 ) -> list[float]:
     credentials = credentials or embedding_credentials()
     if not credentials.api_key:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             "No API token for embeddings: neither EMBEDDING_API_KEY nor OPENAI_API_KEY is "
             f"configured (embedding endpoint: {credentials.api_base})"
         )
@@ -376,14 +451,9 @@ def _openai_embedding(
         )
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        raise ModelProviderError(
-            f"Embedding provider '{credentials.provider_id}' returned HTTP "
-            f"{exc.response.status_code}: {exc.response.text[:500]}"
-        ) from exc
-    except httpx.TimeoutException as exc:
-        raise ModelProviderError(f"Embedding provider '{credentials.provider_id}' request timed out") from exc
+        raise _provider_refusal(credentials, exc.response.status_code, exc.response.text) from exc
     except httpx.RequestError as exc:
-        raise ModelProviderError(f"Embedding provider '{credentials.provider_id}' request failed: {exc}") from exc
+        raise _transport_failure(credentials, exc) from exc
 
     data = response.json().get("data") or []
     embedding = data[0].get("embedding") if data else None
@@ -398,7 +468,8 @@ def _openai_embedding(
             f"Embedding provider '{credentials.provider_id}' returned {actual} value(s), "
             f"expected {expected} (EMBEDDING_DIMENSIONS must equal the pgvector width of "
             "memory_entries.embedding; a different width needs a column migration and a "
-            "one-off re-embed run)"
+            "one-off re-embed run)",
+            spend=SPEND_UNKNOWN,
         )
     return [float(value) for value in embedding]
 
@@ -516,7 +587,7 @@ def _anthropic_chat(
 ) -> dict[str, Any]:
     credentials = credentials or _default_credentials()
     if not credentials.api_key:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"No API token for provider '{credentials.provider_id}': set the provider-level "
             "token or the Agent token for this Messages-protocol vendor"
         )
@@ -564,10 +635,11 @@ async def _anthropic_stream(
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
     credentials: ProviderCredentials | None = None,
+    on_usage: Callable[[dict[str, Any]], None] | None = None,
 ) -> AsyncIterator[str]:
     credentials = credentials or _default_credentials()
     if not credentials.api_key:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"No API token for provider '{credentials.provider_id}': set the provider-level "
             "token or the Agent token for this Messages-protocol vendor"
         )
@@ -597,6 +669,15 @@ async def _anthropic_stream(
                         continue
                     kind = event or str(chunk.get("type") or "")
                     event = ""
+                    if on_usage is not None:
+                        # This protocol reports the input counters inside message_start and the
+                        # output counters on message_delta, so both frames feed one accumulator.
+                        reported = chunk.get("usage")
+                        if kind == "message_start":
+                            message = chunk.get("message") or {}
+                            reported = message.get("usage")
+                        if isinstance(reported, dict) and reported:
+                            on_usage(reported)
                     if kind == "content_block_delta":
                         delta = chunk.get("delta") or {}
                         # Only text_delta is answer body: reasoning deltas belong to the
@@ -641,7 +722,7 @@ def _anthropic_embedding(
     ``EMBEDDING_*`` deployment the vector layer is built on.
     """
     credentials = credentials or _default_credentials()
-    raise ModelProviderError(
+    raise ProviderRefusal(
         f"Model provider '{credentials.provider_id}' speaks protocol "
         f"'{credentials.protocol}', which exposes no embeddings endpoint, so it cannot serve "
         "memory vectors. Embeddings answer to their own deployment keys: set EMBEDDING_API_BASE, "
@@ -724,7 +805,7 @@ def effective_models(row: ModelProvider) -> list[str]:
 def resolve_provider(db: Session, provider_id: str) -> ModelProvider:
     requested = (provider_id or "").strip()
     if not requested:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"Provider identifier is empty: built-in providers are "
             f"{', '.join(builtin_ids())} plus any row in model_providers"
         )
@@ -732,7 +813,7 @@ def resolve_provider(db: Session, provider_id: str) -> ModelProvider:
     if row is None:
         row = _builtin_view(requested)
     if row is None:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"Unsupported model provider: '{requested}' is not a row in model_providers "
             f"and is not built in ({', '.join(builtin_ids())})"
         )
@@ -792,18 +873,19 @@ def model_catalog_refs(db: Session) -> list[ModelRef]:
 
 
 def provider_options(db: Session) -> list[dict[str, Any]]:
+    """The vendors a tenant may choose, and nothing about how the platform reaches them.
+
+    This payload answers an unauthenticated catalog read, so it stops at the choice itself: the
+    endpoint, protocol, credential state and fallback chain belong to ``ModelProviderOut`` on the
+    administrator surface, where every route is key-gated.
+    """
     return [
         {
             "id": row.id,
             "name": row.name or row.id,
             "models": effective_models(row),
-            "requires_api_token": row.id != PLATFORM_PROVIDER_ID and not row.api_key_encrypted,
-            "base_url": row.base_url,
-            "protocol": row.protocol,
             "capabilities": list(row.capabilities or []),
             "enabled": bool(row.enabled),
-            "api_token_configured": bool(row.api_key_encrypted),
-            "fallback_providers": list(row.fallback_providers or []),
         }
         for row in list_providers(db)
     ]
@@ -813,6 +895,7 @@ def provider_snapshot(agent: Agent) -> dict[str, str | None]:
     return {
         "model_provider": agent.model_provider,
         "model_api_key_encrypted": agent.model_api_key_encrypted,
+        "model_api_key_version": agent.model_api_key_version,
     }
 
 
@@ -820,12 +903,13 @@ def credentials_for_row(
     db: Session,
     row: ModelProvider,
     agent_key_encrypted: str | None = None,
+    agent_key_version: str | None = None,
 ) -> ProviderCredentials:
     if not row.enabled:
-        raise ModelProviderError(f"Model provider '{row.id}' is disabled")
+        raise ProviderRefusal(f"Model provider '{row.id}' is disabled")
     protocol = (row.protocol or DEFAULT_PROTOCOL).strip()
     if protocol not in _ADAPTERS:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"Model provider '{row.id}' declares protocol '{protocol}', which has no "
             f"registered adapter (registered: {', '.join(supported_protocols()) or 'none'})"
         )
@@ -852,20 +936,23 @@ def credentials_for_row(
         )
     base = (row.base_url or "").strip()
     if not base:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"Model provider '{row.id}' has no base_url; an administrator must set the "
             "vendor endpoint before this provider can be selected"
         )
     encrypted = agent_key_encrypted or row.api_key_encrypted
+    # The version is a property of the blob, not of the row it is stored on: an Agent token that
+    # predates a rotation decrypts under the key it was written with.
+    key_version = agent_key_version if agent_key_encrypted else row.api_key_version
     if not encrypted:
-        raise ModelProviderError(
+        raise ProviderRefusal(
             f"No API token for provider '{row.id}': neither the Agent token "
             "(agents.model_api_key_encrypted) nor the provider token "
             "(model_providers.api_key_encrypted) is configured"
         )
     return ProviderCredentials(
         api_base=base,
-        api_key=decrypt_credential(encrypted),
+        api_key=decrypt_credential(encrypted, key_version),
         provider=row.id,
         protocol=protocol,
         provider_id=row.id,
@@ -891,11 +978,15 @@ def provider_credentials(
     # fallback chain can route back to the Agent's own provider; attempt_chain is the step that
     # spends it, and only for the provider the token was typed for.
     stored = (snapshot or {}).get("model_api_key_encrypted", agent.model_api_key_encrypted)
-    agent_key = stored if (row.id != PLATFORM_PROVIDER_ID and agent_provider_id == row.id) else None
+    stored_version = (snapshot or {}).get("model_api_key_version", agent.model_api_key_version)
+    owns = row.id != PLATFORM_PROVIDER_ID and agent_provider_id == row.id
+    agent_key = stored if owns else None
+    agent_key_version = stored_version if owns else None
     return replace(
-        credentials_for_row(db, row, agent_key),
+        credentials_for_row(db, row, agent_key, agent_key_version),
         agent_provider_id=agent_provider_id,
         agent_key_encrypted=stored,
+        agent_key_version=stored_version,
     )
 
 
@@ -954,9 +1045,15 @@ def attempt_chain(db: Session, primary: ProviderCredentials, model: str) -> list
                 continue
             # Only the Agent's own provider may reuse the Agent token, and it is reused as the
             # stored blob (never as the decrypted primary key) so it stays bound to that vendor.
-            agent_key = primary.agent_key_encrypted if provider_id == primary.agent_provider_id else None
+            owns = provider_id == primary.agent_provider_id
+            agent_key = primary.agent_key_encrypted if owns else None
+            agent_key_version = primary.agent_key_version if owns else None
             chain.append(
-                ProviderAttempt(provider_id, candidate, credentials_for_row(db, row, agent_key))
+                ProviderAttempt(
+                    provider_id,
+                    candidate,
+                    credentials_for_row(db, row, agent_key, agent_key_version),
+                )
             )
         except ModelProviderError as exc:
             chain.append(ProviderAttempt(provider_id, model, detail=str(exc), outcome="skipped"))
@@ -1025,6 +1122,7 @@ async def chat_completion_stream(
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
     credentials: ProviderCredentials | None = None,
+    on_usage: Callable[[dict[str, Any]], None] | None = None,
 ) -> AsyncIterator[str]:
     credentials = credentials or _default_credentials()
     require_capability(credentials, CAPABILITY_CHAT)
@@ -1036,6 +1134,7 @@ async def chat_completion_stream(
         parameters=parameters,
         context=context,
         credentials=credentials,
+        on_usage=on_usage,
     ):
         yield chunk
 
@@ -1086,17 +1185,36 @@ def chat_completion_with_failover(
                 credentials=attempt.credentials,
             )
         except ModelProviderError as exc:
-            attempt.outcome = "failed"
+            attempt.outcome = "failed" if exc.spend == SPEND_NONE else "unknown"
             attempt.detail = str(exc)
+            if exc.spend == SPEND_UNKNOWN and index + 1 < len(pending):
+                # The vendor may have served this call before it failed, so the next provider in
+                # the chain would be paid a second time for one prompt. Stopping here keeps the
+                # ledger honest at the cost of one unavailable answer, which is the trade the
+                # marketplace booking rule asks for.
+                audit(
+                    "model_provider_failover_stopped",
+                    provider=attempt.provider_id,
+                    withheld=pending[index + 1].provider_id,
+                    detail=public_error_text(exc),
+                )
+                raise ModelProviderError(
+                    f"Provider attempt {index + 1}/{len(pending)} "
+                    f"({attempt.provider_id}/{attempt.model}) ended with an unknown outcome, so "
+                    f"no further provider was dialled; the call may need reconciling against "
+                    f"'{attempt.provider_id}': {_summarise(ledger)}",
+                    spend=SPEND_UNKNOWN,
+                ) from exc
             if index + 1 >= len(pending):
                 raise ModelProviderError(
-                    f"All {len(pending)} provider attempt(s) failed: {_summarise(ledger)}"
+                    f"All {len(pending)} provider attempt(s) failed: {_summarise(ledger)}",
+                    spend=exc.spend,
                 ) from exc
             audit(
                 "model_provider_failover",
                 from_provider=attempt.provider_id,
                 to_provider=pending[index + 1].provider_id,
-                detail=str(exc)[:500],
+                detail=public_error_text(exc),
             )
             continue
         attempt.outcome = "succeeded"
@@ -1114,6 +1232,7 @@ async def chat_completion_stream_with_failover(
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
     on_attempt: Callable[[AttemptLedger], None] | None = None,
+    on_usage: Callable[[dict[str, Any]], None] | None = None,
 ) -> AsyncIterator[str]:
     ledger = AttemptLedger(list(chain))
     pending = [attempt for attempt in ledger.attempts if attempt.credentials is not None]
@@ -1127,27 +1246,45 @@ async def chat_completion_stream_with_failover(
                 parameters=parameters_for_attempt(attempt, parameters),
                 context=context,
                 credentials=attempt.credentials,
+                on_usage=on_usage,
             ):
                 emitted = True
                 yield chunk
         except ModelProviderError as exc:
-            attempt.outcome = "failed"
+            attempt.outcome = "failed" if exc.spend == SPEND_NONE else "unknown"
             attempt.detail = str(exc)
             # A switch after the first chunk would interleave two vendors' partial answers
-            # in one client-visible stream, so only a clean start may move on.
-            if emitted or index + 1 >= len(pending):
+            # in one client-visible stream, so only a clean start may move on. An unknown spend
+            # stops the chain for the same reason the non-stream path does: the next provider
+            # would be dialled for a prompt the current one may already have served.
+            stop_reason = (
+                ", output was already streamed so no switch is possible" if emitted
+                else ", the call ended with an unknown outcome so no further provider was dialled"
+                if exc.spend == SPEND_UNKNOWN
+                else ", no further attempt is configured"
+                if index + 1 >= len(pending)
+                else ""
+            )
+            if emitted or exc.spend == SPEND_UNKNOWN or index + 1 >= len(pending):
+                if exc.spend == SPEND_UNKNOWN and not emitted and index + 1 < len(pending):
+                    audit(
+                        "model_provider_failover_stopped",
+                        provider=attempt.provider_id,
+                        withheld=pending[index + 1].provider_id,
+                        detail=public_error_text(exc),
+                    )
                 raise ModelProviderError(
                     f"Provider attempt {index + 1}/{len(pending)} "
                     f"({attempt.provider_id}/{attempt.model}) failed"
-                    + (", output was already streamed so no switch is possible" if emitted else "")
-                    + (", no further attempt is configured" if index + 1 >= len(pending) else "")
-                    + f": {_summarise(ledger)}"
+                    + stop_reason
+                    + f": {_summarise(ledger)}",
+                    spend=exc.spend,
                 ) from exc
             audit(
                 "model_provider_failover",
                 from_provider=attempt.provider_id,
                 to_provider=pending[index + 1].provider_id,
-                detail=str(exc)[:500],
+                detail=public_error_text(exc),
             )
             if on_attempt:
                 on_attempt(ledger)
@@ -1161,11 +1298,21 @@ async def chat_completion_stream_with_failover(
 def validate_base_url(value: str) -> str:
     parts = urlsplit(value)
     if parts.scheme not in ("http", "https"):
-        raise ModelProviderError(f"Provider base_url scheme '{parts.scheme or 'none'}' is not http or https")
+        raise ProviderRefusal(f"Provider base_url scheme '{parts.scheme or 'none'}' is not http or https")
     if not parts.hostname:
-        raise ModelProviderError("Provider base_url has no host")
+        raise ProviderRefusal("Provider base_url has no host")
     if parts.username or parts.password:
-        raise ModelProviderError("Provider base_url must not embed credentials")
+        raise ProviderRefusal("Provider base_url must not embed credentials")
+    # The platform dials this URL with an administrator's vendor token attached, so an address
+    # that points back inside the deployment is both a request-smuggling surface and a way to
+    # make the API present an internal service to a caller. Same screen the webhook path uses.
+    if not settings.model_provider_allow_private_networks and not url_is_publicly_routable(value):
+        raise ProviderRefusal(
+            f"Provider base_url '{parts.hostname}' resolves inside this network: address literals "
+            "in private, loopback, link-local or reserved ranges are refused, as is any "
+            "localhost name. Set MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS=true only for a deployment "
+            "whose vendor endpoint is deliberately internal."
+        )
     return value.strip().rstrip("/")
 
 

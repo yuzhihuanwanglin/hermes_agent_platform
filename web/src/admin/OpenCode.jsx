@@ -116,7 +116,7 @@ export default function OpenCode({ reloadSeq }) {
           <input value={opencodeUrl} onChange={(event) => setOpencodeUrl(event.target.value)} placeholder="http://opencode:4096" />
         </label>
         <div style={PAGE.row}>
-          <button type="submit">保存绑定</button>
+          <button type="submit" data-tone="primary">保存绑定</button>
           <button type="button" onClick={() => loadStatus(agentId)}>
             检查状态
           </button>

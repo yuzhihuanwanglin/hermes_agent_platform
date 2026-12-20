@@ -9,20 +9,22 @@ from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
+from app.marketplace import OPEN_CALL_STATUSES
 from app.memory import (
     build_memory_context,
     extract_long_term_memories,
     save_conversation,
 )
 from app.model_tiers import model_parameters_for_tier, select_model_tier
+from app.observability import audit
 from app.config import settings
 from app.models import Agent, FileAsset, Task, utcnow
 from app.opencode import OpenCodeCancelled, model_reference_text, opencode_completion
 from app.providers import (
-    ModelProviderError,
     chat_completion_with_failover,
     model_attempts,
 )
+from app.redact import public_error_text
 from app.routing import max_mixed_request_steps
 from app.usage import record_usage_event
 
@@ -88,7 +90,9 @@ def execute_task(
     task = db.query(Task).filter(Task.id == task.id).with_for_update().populate_existing().first()
     if task is None:
         return False
-    if task.status == "cancelled":
+    if task.status not in OPEN_CALL_STATUSES:
+        # Cancelled, or already settled by a redelivery that finished ahead of this one: running it
+        # again would spend a second vendor call on a row the tenant has already been told about.
         return False
     backend = task.config_snapshot.get("execution_backend", "hermes")
     model = task.config_snapshot.get("model", agent.model)
@@ -344,7 +348,7 @@ def execute_task(
             task_result["warnings"] = result["warnings"]
         task.result = task_result
         task.completed_at = utcnow()
-        record_usage_event(
+        booked = record_usage_event(
             db,
             task,
             reported_provider=result.get("provider"),
@@ -353,6 +357,10 @@ def execute_task(
             provider_attempts=provider_attempts,
             duration_ms=task_result["metrics"]["duration_ms"],
         )
+        if not booked:
+            # The answer stands, but the row says out loud that its ledger write did not land.
+            task_result["usage_write_failed"] = True
+            task.result = dict(task_result)
         logger.info(
             "Task execution succeeded",
             extra={
@@ -400,7 +408,17 @@ def execute_task(
         db.refresh(task)
         if task.status == "cancelled":
             return False
-        task.error = str(exc)
+        # ``tasks.error`` is what a tenant polls and what a Webhook delivers, so it carries the
+        # redacted text; the audit row keeps the vendor wording for whoever has to diagnose it.
+        audit(
+            "task_execution_failed",
+            task_id=task.id,
+            tenant_id=task.tenant_id,
+            agent_id=agent.id,
+            attempt=attempt,
+            detail=str(exc)[:500],
+        )
+        task.error = public_error_text(exc)
         previous_result = task.result if isinstance(task.result, dict) else {}
         task.result = {
             **previous_result,
@@ -432,19 +450,34 @@ def execute_task(
         if re_raise:
             raise
     else:
-        backend = task.config_snapshot.get("execution_backend", "hermes")
+        # One commit publishes the terminal state and the ledger row staged above together, so a
+        # call is never "charged but still running" nor "failed but charged". The memory
+        # bookkeeping runs afterwards on purpose: an answer the vendor already delivered keeps its
+        # ledger row even when a conversation entry cannot be stored, instead of escaping this
+        # block and letting the retry path either re-dial the vendor or publish a failed row.
+        db.commit()
         if agent.memory_mode != "none":
-            save_conversation(
-                db=db,
-                tenant_id=task.tenant_id,
-                agent_id=agent.id,
-                memory_session_id=memory_session_id,
-                prompt=prompt,
-                output=result["output"],
-                memory_mode=agent.memory_mode,
-                model=model,
-                credentials=credentials,
-            )
+            try:
+                save_conversation(
+                    db=db,
+                    tenant_id=task.tenant_id,
+                    agent_id=agent.id,
+                    memory_session_id=memory_session_id,
+                    prompt=prompt,
+                    output=result["output"],
+                    memory_mode=agent.memory_mode,
+                    model=model,
+                    credentials=credentials,
+                )
+            except Exception:
+                logger.exception("Could not store the conversation for task %s", task.id)
+                audit(
+                    "task_conversation_write_failed",
+                    task_id=task.id,
+                    tenant_id=task.tenant_id,
+                    agent_id=agent.id,
+                )
+                db.rollback()
             if agent.memory_mode == "long_term":
                 try:
                     extract_long_term_memories(
@@ -456,9 +489,16 @@ def execute_task(
                         result["output"],
                         credentials=credentials,
                     )
-                except (ModelProviderError, ValueError):
+                except Exception:
+                    # Nothing after the commit may reach the retry path: the vendor already
+                    # answered, so a throwing extraction must not cost a second dial.
                     logger.exception("Could not extract long-term memories for task %s", task.id)
-        db.commit()
+                    audit(
+                        "task_memory_extract_failed",
+                        task_id=task.id,
+                        tenant_id=task.tenant_id,
+                        agent_id=agent.id,
+                    )
         return True
     return False
 

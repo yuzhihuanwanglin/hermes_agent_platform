@@ -266,7 +266,7 @@ export default function Tenants({ tenants, tenantsError, onMutated, onReloadTena
                   {row.api_key || "接口未回该字段"} — {TENANT_FIELD_HINTS.api_key_mask}
                 </dd>
               </dl>
-              <div style={{ ...PAGE.row, marginTop: 12 }}>
+              <div className="row-actions" style={{ marginTop: 12 }}>
                 <button type="button" onClick={() => openEditForm(row)} disabled={saving}>
                   编辑
                 </button>
@@ -278,13 +278,13 @@ export default function Tenants({ tenants, tenantsError, onMutated, onReloadTena
                     取消删除
                   </button>
                 ) : (
-                  <button type="button" onClick={() => remove(row)} disabled={saving}>
+                  <button type="button" data-tone="danger" onClick={() => remove(row)} disabled={saving}>
                     删除
                   </button>
                 )}
               </div>
               {confirmId === row.id && (
-                <div style={{ border: `1px solid ${TONE.danger}`, borderRadius: 10, padding: 12, marginTop: 12 }}>
+                <div style={{ ...PAGE.cardDanger, marginTop: 12, marginBottom: 0 }}>
                   <strong style={{ color: TONE.danger }}>
                     二次确认：删除租户「{row.name}」（标识 {row.id}）
                   </strong>
@@ -297,7 +297,7 @@ export default function Tenants({ tenants, tenantsError, onMutated, onReloadTena
                     我已确认不再需要租户「{row.name}」，并知道删除后无法恢复
                   </label>
                   <div style={{ marginTop: 8 }}>
-                    <button type="button" onClick={() => remove(row)} disabled={saving}>
+                    <button type="button" data-tone="danger" onClick={() => remove(row)} disabled={saving}>
                       {blockers?.id === row.id ? "再次尝试删除（上一次 409 显示仍有依赖）" : "确认删除"}
                     </button>
                   </div>
@@ -308,7 +308,7 @@ export default function Tenants({ tenants, tenantsError, onMutated, onReloadTena
         </div>
       )}
       {form && (
-        <form onSubmit={submitForm} style={{ marginTop: 16, borderTop: "1px solid #e5e7eb", paddingTop: 16 }}>
+        <form onSubmit={submitForm} style={{ marginTop: 16, borderTop: "1px solid var(--line-soft)", paddingTop: 16 }}>
           <h3>{form.mode === "create" ? "新建租户" : `编辑租户 ${form.tenantId}`}</h3>
           <label style={PAGE.labelBlock}>
             租户名称
@@ -364,7 +364,7 @@ export default function Tenants({ tenants, tenantsError, onMutated, onReloadTena
             </p>
           )}
           <div style={PAGE.row}>
-            <button type="submit" disabled={saving}>
+            <button type="submit" data-tone="primary" disabled={saving}>
               {saving ? "提交中..." : form.mode === "create" ? "创建租户" : "保存修改"}
             </button>
             <button type="button" onClick={closeForm} disabled={saving}>

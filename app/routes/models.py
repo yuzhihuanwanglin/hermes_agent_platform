@@ -2,8 +2,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.auth import get_tenant
 from app.database import get_db
 from app.model_ref import ModelRef
+from app.models import Tenant
 from app.providers import (
     DEFAULT_PROTOCOL,
     PLATFORM_PROVIDER_ID,
@@ -53,7 +55,13 @@ def _entry(ref: ModelRef, db: Session, *, capability: str) -> dict:
 
 
 @router.get("")
-def list_models(db: Session = Depends(get_db)):
+def list_models(db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
+    """The catalog this deployment will serve, behind the same Bearer key as a task submission.
+
+    Every other route under ``/v1`` refuses an unauthenticated caller, and this one names vendors,
+    protocols and whether a token is configured -- the OpenAI convention of an open model list is not
+    worth publishing the vendor registry to anyone who can reach the port.
+    """
     data = [_entry(ref, db, capability="chat") for ref in model_catalog_refs(db)]
     data.append(_entry(ModelRef(None, settings.embedding_model), db, capability="embedding"))
     return {"data": data, "enforced": settings.enforce_model_catalog}

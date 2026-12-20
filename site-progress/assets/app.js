@@ -138,13 +138,24 @@
   chipGroup("f-cats", facet(null, function (it) { return [it.category]; }), state.cats, "类别");
   chipGroup("f-buckets", facet(BUCKET_ORDER, function (it) { return [it.bucket]; }), state.buckets, "状态");
   chipGroup("f-owner", facet(["是", "否"], function (it) { return [it.ownerGate ? "是" : "否"]; }), state.owner, "卡业主");
-  chipGroup("f-layers", facet(null, function (it) { return it.layers; }), state.layers, "层");
-  chipGroup("f-times", facet(null, function (it) { var d = dayOf(it); return d ? [d] : []; }), state.times, "轮次");
+  var layerFacet = facet(null, function (it) { return it.layers; });
+  var timeFacet = facet(null, function (it) { var d = dayOf(it); return d ? [d] : []; });
+  chipGroup("f-layers", layerFacet, state.layers, "层");
+  chipGroup("f-times", timeFacet, state.times, "轮次");
+
+  function nullCount(list) {
+    var hit = list.filter(function (f) { return f.k === "（无）"; })[0];
+    return hit ? hit.n : 0;
+  }
 
   document.getElementById("bucket-rule").textContent =
       "归类只看状态标签句首字，映射：已／未／待／部分／不／无／现 ＋ 词表 PASS·FAIL·BLOCKED·PENDING·DONE·NOT EXECUTED·收敛·暂缓·冻结·成立；取不到即「原句其他」，无状态即「未标注」。";
   document.getElementById("open-rule").textContent =
       "「前置未收敛」＝归类落在 未／待／部分／不／FAIL／BLOCKED／PENDING／NOT EXECUTED 的条目；「原句其他」与「未标注」不计入，避免替文档下结论。";
+  document.getElementById("layer-rule").textContent =
+      "「层未标注 " + nullCount(layerFacet) + "」＝条目抄录的文字（表格整行、勾选行或章节标题）里没出现这些层名原词：平台层、运行时层、Hermes Provider（平台层的模型服务商管理）、OpenCode Provider（运行时层的模型接口配置）、两运行时、现役容器、配置卷。没出现只说明文档没写归属层，不代表它不属于任何一层。其余标签＝文档内命中的层名原词，同一条可命中多枚（每条最多列 6 枚），故各标签之和可大于条目总数 " + S.items.length + "。";
+  document.getElementById("time-rule").textContent =
+      "「轮次未标注 " + nullCount(timeFacet) + "」＝条目抄录的文字里没出现日期（形如 12-19 或 2026-12-19）。没出现只说明文档没写取证时刻，不代表这件事没被验证过。其余标签＝按标题顺序命中的第一枚日期，同一条只计一次。";
 
   /* ---------- 过滤 + 排序 ---------- */
   function anyTrue(o) { return Object.keys(o).some(function (k) { return o[k]; }); }
@@ -154,7 +165,7 @@
     if (anyTrue(state.cats) && !state.cats[it.category]) return false;
     if (anyTrue(state.buckets) && !state.buckets[it.bucket]) return false;
     if (anyTrue(state.owner) && !state.owner[it.ownerGate ? "是" : "否"]) return false;
-    if (anyTrue(state.layers) && !it.layers.some(function (l) { return state.layers[l]; })) return false;
+    if (anyTrue(state.layers) && !(it.layers.length ? it.layers : ["（无）"]).some(function (l) { return state.layers[l]; })) return false;
     if (anyTrue(state.times) && !state.times[dayOf(it) || "（无）"]) return false;
     if (state.open && !isOpen(it)) return false;
     if (state.noted && !(notes[it.id] && notes[it.id].text)) return false;

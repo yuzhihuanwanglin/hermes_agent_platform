@@ -1,6 +1,6 @@
 import secrets
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -8,6 +8,7 @@ from app.database import get_db
 from app.observability import audit
 from app.models import Tenant
 from app.security import api_key_hash
+from app.throttle import count_credential_rejection, reject_credential_attempts
 
 
 def _bearer_credentials(authorization: str | None) -> str:
@@ -25,12 +26,19 @@ def _is_admin_key(candidate: str) -> bool:
 
 
 def get_tenant(
+    request: Request,
     db: Session = Depends(get_db),
     authorization: str | None = Header(default=None),
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id"),
 ) -> Tenant:
-    credentials = _bearer_credentials(authorization)
+    reject_credential_attempts("tenant", request)
+    try:
+        credentials = _bearer_credentials(authorization)
+    except HTTPException:
+        count_credential_rejection("tenant", request)
+        raise
     if _is_admin_key(credentials):
+        count_credential_rejection("tenant", request)
         audit(
             "admin_key_tenant_route_rejected",
             method="tenant",
@@ -50,6 +58,7 @@ def get_tenant(
         .first()
     )
     if tenant is None:
+        count_credential_rejection("tenant", request)
         raise HTTPException(status_code=401, detail="Invalid API key")
     if x_tenant_id and x_tenant_id != tenant.id:
         raise HTTPException(status_code=403, detail="X-Tenant-Id does not match this API key")

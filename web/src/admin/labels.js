@@ -164,59 +164,6 @@ export function providerFormFromRow(row) {
   };
 }
 
-export const USAGE_PERIOD_LABELS = {
-  day: "自然日（本机时区零点到次日零点）",
-  month: "自然月（本月一号零点到下月一号零点）",
-};
-
-export const USAGE_LABELS = {
-  product_name: "产品",
-  currency: "币种",
-  tenant_name: "租户",
-  calls: "调用数",
-  input_tokens: "输入词元",
-  output_tokens: "输出词元",
-  total_tokens: "总词元",
-  priced_calls: "已定价调用",
-  cost_minor_units: "金额",
-  calls_without_cost: "未记账调用",
-  tokens_without_cost: "未记账词元",
-  avg_latency_ms: "平均耗时",
-  p50_latency_ms: "中位耗时",
-  p95_latency_ms: "95 分位耗时",
-  fallback_attempts: "降级重试次数",
-  calls_with_fallback: "发生降级的调用",
-  answered_by_other_product: "由别的产品应答",
-};
-
-export const USAGE_HINTS = {
-  product_name:
-    "这一格归属的产品＝账行的记账产品（charged_product_id，网关没判定时回落到应答产品）；写「未列入名册」＝这笔调用没有任何产品条目覆盖。",
-  currency: "该产品配置的计价币种。金额是最小货币单位，USD 下 1＝0.01 美元；产品已删除时币种为空，金额只剩数值。",
-  tenant_name: "这一格用量归属的租户。",
-  calls: "该窗口内 usage_events 的账行数：一次调用一行，同一笔调用的重试不另计。",
-  input_tokens: "厂商上报的输入词元合计；厂商没报数时记 0，这不等于没有消耗。",
-  output_tokens: "厂商上报的输出词元合计；口径同上。",
-  total_tokens: "这一格全部账行的总词元之和，也是 /metrics 里 hermes_usage_tokens_total 的同一份来源。",
-  priced_calls: "账行里已经算出金额的调用数。「调用数」减这一格＝未记账的笔数。",
-  cost_minor_units: "只累加已定价的账行，单位是最小货币单位（配合「币种」读）。未定价的产品在这里是 0，不代表免费。",
-  calls_without_cost:
-    "金额没入账的调用数：产品没配单价，或厂商没报词元数。这一格不为 0 时，金额列读低是本页已声明的结果。",
-  tokens_without_cost: "上面那些没记账的调用消耗的词元合计，用来说明金额列少算了多少流量。",
-  avg_latency_ms: "这一格全部调用耗时的算术平均，单位毫秒。",
-  p50_latency_ms: "把这一格的耗时排序后取第 50% 位置的那一次真实读数（最近秩，不做插值）。",
-  p95_latency_ms: "同上取 95% 位置：这一格里 95% 的调用不比这个数更慢。",
-  fallback_attempts:
-    "同一笔调用额外拨了几次别家厂商（每行的 attempt_count 减 1 后求和）。一次降级只让这一格加 1，「调用数」不变。",
-  calls_with_fallback: "「调用数」里发生过降级应答的有几笔。",
-  answered_by_other_product:
-    "应答产品的记账对象与本格不一致的账行数：配额扣在请求的那家、账记在应答的那家时，差额在这里显形。",
-};
-
-export function usageCellTitle(cell) {
-  return [cell.product_name || "未列入名册的调用", cell.tenant_name || "租户已删除或未知"].join(" · ");
-}
-
 export const SUBSCRIPTION_STATUS_LABELS = {
   pending: "待审批（租户此时调用该产品会被拒，返回 403）",
   approved: "已通过（该租户可调用该产品，仍受配额上限约束）",

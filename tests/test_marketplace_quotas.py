@@ -18,8 +18,9 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.database import SessionLocal
 from app.main import app
-from app.models import QuotaPolicy, Task, UsageEvent, utcnow
+from app.models import ModelProduct, QuotaPolicy, Task, UsageEvent, utcnow
 from app.providers import ModelProviderError
+from app.schemas import TaskOut
 
 client = TestClient(app)
 ADMIN = {"Authorization": "Bearer change-me"}
@@ -46,7 +47,7 @@ def _tenant(api_key: str, name: str) -> str:
     return created.json()["id"]
 
 
-def _vendor(vendor_id: str) -> str:
+def _vendor(vendor_id: str, models: list[str] | None = None) -> str:
     created = client.post(
         "/v1/admin/model-providers",
         headers=ADMIN,
@@ -54,7 +55,7 @@ def _vendor(vendor_id: str) -> str:
             "id": vendor_id,
             "name": f"{vendor_id} 内部名",
             "base_url": "http://127.0.0.1:8099/v1",
-            "models": [PROBE_MODEL],
+            "models": list(models or [PROBE_MODEL]),
             "api_token": "mkt4-vendor-token",
             "enabled": True,
         },
@@ -81,13 +82,13 @@ def _agent(api_key: str, vendor_id: str, name: str) -> str:
     return agent_id
 
 
-def _product(vendor_id: str) -> str:
+def _product(vendor_id: str, model_ref: str = PROBE_MODEL) -> str:
     created = client.post(
         "/v1/admin/model-products",
         headers=ADMIN,
         json={
             "provider_id": vendor_id,
-            "model_ref": PROBE_MODEL,
+            "model_ref": model_ref,
             "display_name": f"配额探针 {vendor_id}",
             "summary": "入队拦截用",
             "category": "probe-quota",
@@ -213,6 +214,19 @@ def _task_count(world: dict) -> int:
     db = SessionLocal()
     try:
         return db.query(Task).filter(Task.tenant_id == world["tenant_id"]).count()
+    finally:
+        db.close()
+
+
+def _tasks(world: dict) -> list[Task]:
+    db = SessionLocal()
+    try:
+        return (
+            db.query(Task)
+            .filter(Task.tenant_id == world["tenant_id"])
+            .order_by(Task.created_at.asc(), Task.id.asc())
+            .all()
+        )
     finally:
         db.close()
 
@@ -430,7 +444,7 @@ def test_only_the_product_the_gate_judged_makes_an_in_flight_call_count():
     assert "2 booked in usage_events + 1 task(s) still queued or running" in _detail(tied)
 
 
-def test_a_streamed_answer_books_one_ledger_row_and_no_task_row():
+def test_a_streamed_answer_books_one_row_under_a_task_row_of_its_own():
     world = _setup("streambook")
 
     async def answer(**_kwargs):
@@ -446,26 +460,36 @@ def test_a_streamed_answer_books_one_ledger_row_and_no_task_row():
     assert response.status_code == 200, _detail(response)
     assert "[DONE]" in response.text
 
+    rows = _tasks(world)
+    assert len(rows) == 1, "a streamed answer runs under a task row of its own"
+    task = rows[0]
+    assert task.status == "succeeded", _detail(response)
+    assert task.completed_at is not None, "the row leaves the in-flight set with the answer"
+    assert task.result["output"] == "first half second half"
+    assert task.result["streamed"] is True
+    assert task.config_snapshot["marketplace_product_id"] == world["product_id"]
+
     events = _events(world)
     assert len(events) == 1, "a streamed answer must reach the ledger exactly once"
     row = events[0]
-    assert row.task_id is None, "a streamed answer has no task row to point at"
+    assert row.task_id == task.id, "the ledger row names the in-flight row it replaced"
     assert row.product_id == world["product_id"]
     assert row.provider_name == world["vendor_id"]
     assert row.attempt_count == 1
     assert row.vendor_reported_usage is False
     assert (row.input_tokens, row.output_tokens, row.total_tokens) == (0, 0, 0)
     assert row.cost_minor_units is None, "an unreported token figure must not book a cost of zero"
-    assert _task_count(world) == 0
 
-    # and the row the stream booked is a row the request ceiling sees
+    # status and ledger row publish in one commit, so the window reads the call once, not twice
     assert _put_quota(world, "day", max_requests=1).status_code == 201
     refused = _call(world)
     assert refused.status_code == 429, _detail(refused)
-    assert "already holds 1 request(s)" in _detail(refused)
+    detail = _detail(refused)
+    assert "already holds 1 request(s)" in detail, "a published stream must not count twice"
+    assert "booked in usage_events" not in detail, "the streamed row still reads as in flight"
 
 
-def test_a_stream_that_never_completes_books_nothing():
+def test_a_stream_that_never_completes_books_nothing_and_spends_no_ceiling():
     world = _setup("streamfail")
 
     async def truncated(**_kwargs):
@@ -481,7 +505,122 @@ def test_a_stream_that_never_completes_books_nothing():
     assert response.status_code == 200, _detail(response)
     assert "event: error" in response.text
     assert _events(world) == []
-    assert _task_count(world) == 0
+
+    rows = _tasks(world)
+    assert len(rows) == 1, "the admitted row exists so that it can be settled"
+    assert rows[0].status == "failed", "an unfinished stream must not stay in the in-flight set"
+    assert "before the [DONE] sentinel" in (rows[0].error or "")
+    assert rows[0].completed_at is not None
+
+    # settled and unbooked, so a ceiling of 1 is still open for the next call
+    assert _put_quota(world, "day", max_requests=1).status_code == 201
+    assert _call(world).status_code == ACCEPTED, "a failed stream must not spend the window"
+
+
+def test_an_in_flight_stream_already_spends_the_ceiling_it_was_admitted_under():
+    world = _setup("streaminflight")
+    assert _put_quota(world, "day", max_requests=1).status_code == 201
+    parked: list[int] = []
+    readings: list[str] = []
+
+    async def answer(**_kwargs):
+        yield "first half "
+        # The vendor is dialing and nothing is booked yet. This is the reading F-1 lost: a second
+        # call taken here used to see an empty window and pass.
+        refused = _call(world)
+        parked.append(refused.status_code)
+        readings.append(_detail(refused))
+        yield "second half"
+
+    with patch("app.providers.chat_completion_stream", answer):
+        response = client.post(
+            "/v1/tasks/stream",
+            headers={"Authorization": f"Bearer {world['api_key']}"},
+            json={"agent_id": world["agent_id"], "input": {"prompt": "Hello"}, "route": "assistant"},
+        )
+    assert response.status_code == 200, _detail(response)
+    assert parked == [429], "a streamed call that has not landed yet must still fill the ceiling"
+    assert "0 booked in usage_events + 1 task(s) still queued or running" in readings[0]
+
+    # once the answer is published the same single call is what the window holds
+    assert len(_events(world)) == 1
+    assert _tasks(world)[0].status == "succeeded"
+
+
+def test_an_error_other_than_the_vendors_releases_the_admitted_stream_row():
+    world = _setup("streamabort")
+    assert _put_quota(world, "day", max_requests=1).status_code == 201
+
+    async def breaks(**_kwargs):
+        yield "half an answer"
+        raise RuntimeError("the response body was closed")
+
+    with patch("app.providers.chat_completion_stream", breaks):
+        with pytest.raises(RuntimeError, match="response body was closed"):
+            client.post(
+                "/v1/tasks/stream",
+                headers={"Authorization": f"Bearer {world['api_key']}"},
+                json={"agent_id": world["agent_id"], "input": {"prompt": "Hello"}, "route": "assistant"},
+            )
+
+    assert _events(world) == [], "an answer that never completed books nothing"
+    rows = _tasks(world)
+    assert len(rows) == 1
+    assert rows[0].status == "failed", "the admitted row has to leave the in-flight set on any exit"
+    assert "ended before it was published" in (rows[0].error or "")
+    assert _call(world).status_code == ACCEPTED, "the released row spends no ceiling"
+
+
+def test_a_stream_whose_conversation_write_fails_is_still_booked_once():
+    world = _setup("streamconv")
+
+    async def answer(**_kwargs):
+        yield "a complete answer"
+
+    with patch("app.providers.chat_completion_stream", answer), patch(
+        "app.routes.tasks.save_conversation", side_effect=RuntimeError("conversation store is down")
+    ):
+        response = client.post(
+            "/v1/tasks/stream",
+            headers={"Authorization": f"Bearer {world['api_key']}"},
+            json={"agent_id": world["agent_id"], "input": {"prompt": "Hello"}, "route": "assistant"},
+        )
+    assert response.status_code == 200, _detail(response)
+    assert "a complete answer" in response.text
+
+    events = _events(world)
+    assert len(events) == 1, "a lost conversation entry may not drop the ledger row for a real call"
+    task = _tasks(world)[0]
+    assert task.status == "succeeded", "the terminal state publishes before the memory bookkeeping"
+    assert task.result["output"] == "a complete answer"
+
+
+def test_a_cancel_during_a_stream_leaves_the_cancel_terminal_and_books_nothing():
+    world = _setup("streamcancel")
+
+    async def answer(**_kwargs):
+        yield "first half "
+        rows = _tasks(world)
+        assert len(rows) == 1, "the streamed call is admitted as a task row before it dials"
+        client.post(
+            f"/v1/tasks/{rows[0].id}/cancel",
+            headers={"Authorization": f"Bearer {world['api_key']}"},
+        )
+        yield "second half"
+
+    with patch("app.providers.chat_completion_stream", answer):
+        response = client.post(
+            "/v1/tasks/stream",
+            headers={"Authorization": f"Bearer {world['api_key']}"},
+            json={"agent_id": world["agent_id"], "input": {"prompt": "Hello"}, "route": "assistant"},
+        )
+    assert response.status_code == 200, _detail(response)
+
+    assert _events(world) == [], "an answer the caller cancelled is not booked"
+    rows = _tasks(world)
+    assert rows[0].status == "cancelled", "the cancel stays terminal over a stream that finished anyway"
+    assert _put_quota(world, "day", max_requests=1).status_code in (200, 201)
+    assert _call(world).status_code == ACCEPTED, "a cancelled row spends neither the ledger nor the window"
 
 
 def test_no_quota_row_at_all_leaves_the_approved_call_open():
@@ -637,6 +776,142 @@ def test_the_coding_stream_route_is_refused_before_its_task_row_exists(monkeypat
     assert _task_count(world) == 0
 
 
+def _f4_prelude(monkeypatch, tmp_path, slug):
+    """A coding-runtime Agent plus a routing rule that hands the prompt to a different vendor.
+
+    ``task_max_attempts_seconds`` is pinned to 2 s because the coding stream waits on that same
+    budget: left at its default an admitted stream would poll a row no worker ever picks up for
+    the whole Celery budget. Every refusal asserted below is decided on the admission path, seconds
+    after the row it counts was stamped, so the 2 s budget cannot be what frees the ceiling.
+    """
+    import app.routing as routing_module
+
+    runtime_host = f"mkt4-{slug}-opencode"
+    workspace = f"mkt4-{slug}-agent"
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_workspace_root", str(tmp_path))
+    monkeypatch.setattr(settings, "opencode_runtime_hosts", runtime_host)
+    monkeypatch.setattr(settings, "opencode_timeout_seconds", 3)
+    monkeypatch.setattr(settings, "opencode_health_timeout_seconds", 1)
+    monkeypatch.setattr(type(settings), "task_max_attempts_seconds", property(lambda self: 2), raising=False)
+    (tmp_path / workspace).mkdir()
+
+    world = _setup(slug)
+    configured = client.patch(
+        f"/v1/admin/agents/{world['agent_id']}/coding-runtime",
+        headers=ADMIN,
+        json={"workspace_path": workspace, "opencode_url": f"http://{runtime_host}:4096"},
+    )
+    assert configured.status_code == 200, configured.text
+    # a model the Agent itself never names, so "the row records the routed model" is a reading and
+    # not a tautology
+    routed_model = "mkt4-f4-routed-model"
+    routed_vendor = _vendor(f"mkt4-{slug}-routed", models=[routed_model])
+    routed_product = _product(routed_vendor, routed_model)
+    _publish(routed_product, [{"audience": "all_tenants"}])
+    _approve(world["api_key"], routed_product)
+    monkeypatch.setitem(
+        routing_module._RULES,
+        "model_routes",
+        routing_module._compile_model_routes(
+            [{"name": "f4-rule", "pattern": "f4trigger", "provider": routed_vendor, "model": routed_model}],
+            "unit-test",
+        ),
+    )
+    return world, routed_vendor, routed_model, routed_product
+
+
+def _assert_routed_selection(task, routed_vendor, routed_model, routed_product):
+    snapshot = task.config_snapshot
+    assert snapshot["model_provider"] == routed_vendor, "the routing rule's vendor is what got admitted"
+    assert snapshot["model"] == routed_model, "the row carries the model the rule chose, not the Agent's"
+    assert snapshot["marketplace_product_id"] == routed_product, "the ceiling spent is the routed product's"
+    assert snapshot["model_route"]["name"] == "f4-rule"
+    assert snapshot["execution_backend"] == "opencode"
+
+
+def test_an_admitted_coding_stream_announces_the_row_the_rule_chose(monkeypatch, tmp_path):
+    """One entry point decides vendor and model for every task route: the stream branch's own row."""
+    world, routed_vendor, routed_model, routed_product = _f4_prelude(monkeypatch, tmp_path, "f4stream")
+    headers = {"Authorization": f"Bearer {world['api_key']}"}
+    quota_of_route = {"tenant_id": world["tenant_id"], "product_id": routed_product}
+    assert client.put(
+        "/v1/admin/marketplace/quotas", headers=ADMIN, json={**quota_of_route, "period": "day", "max_requests": 2}
+    ).status_code == 201
+
+    with (
+        patch("app.routes.tasks.execute_task_by_id.apply_async"),
+        patch("app.providers.chat_completion", return_value={"output": "noted"}) as answer,
+    ):
+        streamed = client.post(
+            "/v1/tasks/stream",
+            headers=headers,
+            json={
+                "agent_id": world["agent_id"],
+                "input": {"prompt": "please f4trigger a code change"},
+                "route": "coding",
+            },
+        )
+
+    assert streamed.status_code == 200, streamed.text[:400]
+    assert '"status": "queued"' in streamed.text, "the coding stream announces the row it enqueued"
+    assert answer.call_count == 0, "a coding call is handed to the worker, never dialled at enqueue time"
+    rows = _tasks(world)
+    assert len(rows) == 1, "one admitted coding stream opened exactly one row"
+    assert rows[0].status == "queued"
+    _assert_routed_selection(rows[0], routed_vendor, routed_model, routed_product)
+
+
+def test_a_coding_call_spends_the_routed_product_on_both_routes(monkeypatch, tmp_path):
+    """The async route's row is what the stream route is refused against, and the refusal is instant.
+
+    The Agent's own vendor keeps a ceiling of 0 throughout, so a coding call that gets through is
+    being judged against the routing rule's product -- the same product the next call is refused on.
+    """
+    world, routed_vendor, routed_model, routed_product = _f4_prelude(monkeypatch, tmp_path, "f4own")
+    headers = {"Authorization": f"Bearer {world['api_key']}"}
+    prompt = "please f4trigger a code change"
+
+    assert _put_quota(world, "day", max_requests=0).status_code == 201
+    with patch("app.providers.chat_completion", return_value={"output": "noted"}):
+        blocked = _call(world)
+    assert blocked.status_code == 429, _detail(blocked)
+
+    quota_of_route = {"tenant_id": world["tenant_id"], "product_id": routed_product}
+    assert client.put(
+        "/v1/admin/marketplace/quotas", headers=ADMIN, json={**quota_of_route, "period": "day", "max_requests": 1}
+    ).status_code == 201
+
+    with (
+        patch("app.routes.tasks.execute_task_by_id.apply_async"),
+        patch("app.providers.chat_completion", return_value={"output": "noted"}) as answer,
+    ):
+        queued = client.post(
+            "/v1/tasks",
+            headers=headers,
+            json={"agent_id": world["agent_id"], "input": {"prompt": prompt}, "route": "coding", "mode": "async"},
+        )
+        refused = client.post(
+            "/v1/tasks/stream",
+            headers=headers,
+            json={"agent_id": world["agent_id"], "input": {"prompt": prompt}, "route": "coding"},
+        )
+
+    assert queued.status_code == 202, _detail(queued)
+    assert answer.call_count == 0, "a coding call is handed to the worker, never dialled at enqueue time"
+    rows = _tasks(world)
+    assert len(rows) == 1, "the refused stream opened no row and the admitted coding call did"
+    assert rows[0].status == "queued"
+    _assert_routed_selection(rows[0], routed_vendor, routed_model, routed_product)
+
+    detail = _detail(refused)
+    assert refused.status_code == 429, detail
+    assert "already holds 1 request(s)" in detail
+    assert "0 booked in usage_events + 1 task(s) still queued or running" in detail, (
+        "both routes read the same in-flight count"
+    )
+
+
 def test_switching_the_gate_off_restores_every_call_without_a_subscription():
     world = _setup("gateoff", approved=False)
     assert _call(world).status_code == 403
@@ -725,3 +1000,277 @@ def test_the_database_itself_refuses_a_second_row_or_an_out_of_shape_ceiling():
         assert db.query(QuotaPolicy).filter(QuotaPolicy.id == row["id"]).one().max_requests == 4
     finally:
         db.close()
+
+
+# --------------------------------------------------------------------------- #
+# Failover attribution: the window a call spends is the window the gate judged,
+# not the window belonging to whichever vendor ended up answering.
+# --------------------------------------------------------------------------- #
+
+
+def _with_fallback(slug: str, *, in_price: int, out_price: int) -> dict:
+    """The M4 world plus a second vendor reachable only by fallback, priced differently.
+
+    Different prices make a row that billed the wrong window visible in the money figure as well
+    as in the two product columns, so an attribution mistake cannot hide behind equal prices.
+    """
+    world = _setup(slug)
+    answering = f"{world['vendor_id']}-b"
+    _vendor(answering)
+    created = client.post(
+        "/v1/admin/model-products",
+        headers=ADMIN,
+        json={
+            "provider_id": answering,
+            "model_ref": PROBE_MODEL,
+            "display_name": f"降级应答 {answering}",
+            "summary": "降级扣额验证",
+            "category": "probe-failover",
+            "input_unit_price": in_price,
+            "output_unit_price": out_price,
+        },
+    )
+    assert created.status_code == 201, created.text
+    _publish(created.json()["id"], [{"audience": "all_tenants"}])
+    linked = client.patch(
+        f"/v1/admin/model-providers/{world['vendor_id']}",
+        headers=ADMIN,
+        json={"fallback_providers": [answering]},
+    )
+    assert linked.status_code == 200, _detail(linked)
+    assert linked.json()["fallback_providers"] == [answering]
+    world["answering_vendor_id"] = answering
+    world["answering_product_id"] = created.json()["id"]
+    return world
+
+
+def _answer(world: dict) -> dict:
+    return {
+        "output": "answered by the fallback",
+        "model": PROBE_MODEL,
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        "provider": world["answering_vendor_id"],
+    }
+
+
+def _post_task(world: dict):
+    return client.post(
+        "/v1/tasks",
+        headers={"Authorization": f"Bearer {world['api_key']}"},
+        json={"agent_id": world["agent_id"], "input": {"prompt": "Hello"}, "mode": "sync"},
+    )
+
+
+def _book_row(world: dict, *, product_id: str, charged: str | None, vendor_id: str) -> None:
+    """Write one ledger row directly, the way history looks before or after a rule change."""
+    db = SessionLocal()
+    try:
+        db.add(
+            UsageEvent(
+                tenant_id=world["tenant_id"],
+                product_id=product_id,
+                charged_product_id=charged,
+                provider_name=vendor_id,
+                model_ref=PROBE_MODEL,
+                input_tokens=10,
+                output_tokens=5,
+                total_tokens=15,
+                vendor_reported_usage=True,
+                cost_minor_units=1,
+                latency_ms=1,
+                attempt_count=1,
+                created_at=utcnow(),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_a_failover_answer_is_charged_to_the_product_the_gate_judged():
+    world = _with_fallback("foattr", in_price=3_000_000, out_price=4_000_000)
+
+    with patch("app.providers.chat_completion", side_effect=[ModelProviderError("primary is down"), _answer(world)]):
+        response = _post_task(world)
+
+    assert response.status_code == ACCEPTED, _detail(response)
+    assert response.json()["status"] == "succeeded", response.json().get("error")
+
+    rows = _events(world)
+    assert len(rows) == 1, "one call books one row whatever vendor answered"
+    row = rows[0]
+    assert row.product_id == world["answering_product_id"], "the cost follows the vendor that answered"
+    assert row.charged_product_id == world["product_id"], "the window follows the product the gate judged"
+    assert row.provider_name == world["answering_vendor_id"]
+    assert row.attempt_count == 2, "both vendor calls are visible even though one row was booked"
+    # price_unit is 1_000_000, so the fallback's own prices give 10*3 + 5*4 minor units.
+    assert row.cost_minor_units == 50, "the money figure is read from the answering product"
+
+    assert _put_quota(world, "day", max_requests=1).status_code in (200, 201)
+    refused = _call(world)
+    assert refused.status_code == 429, _detail(refused)
+    assert "already holds 1 request(s)" in _detail(refused)
+    assert world["product_id"] in _detail(refused), "the refusal names the judged product"
+    assert len(_events(world)) == 1, "a call refused at the gate books nothing"
+
+
+def test_a_window_counts_the_charged_product_and_a_legacy_row_falls_back_to_its_own():
+    world = _setup("coattribution")
+    answering = f"{world['vendor_id']}-b"
+    _vendor(answering)
+    b_product = _product(answering)
+    _publish(b_product, [{"audience": "all_tenants"}])
+    _approve(world["api_key"], b_product)
+
+    # one row that answered on the fallback vendor but was charged to the judged product, plus one
+    # row written before the attribution column existed, which names only the answering product.
+    _book_row(world, product_id=b_product, charged=world["product_id"], vendor_id=answering)
+    _book_row(world, product_id=b_product, charged=None, vendor_id=answering)
+
+    assert _put_quota(world, "day", max_requests=1).status_code in (200, 201)
+    judged = _call(world)
+    assert judged.status_code == 429, _detail(judged)
+    assert "already holds 1 request(s)" in _detail(judged), "only the attributed row counts here"
+
+    agent_b = _agent(world["api_key"], answering, "MKT4 coattribution fallback agent")
+    claimed = client.put(
+        "/v1/admin/marketplace/quotas",
+        headers=ADMIN,
+        json={"tenant_id": world["tenant_id"], "product_id": b_product, "period": "day", "max_requests": 1},
+    )
+    assert claimed.status_code in (200, 201), _detail(claimed)
+    answering_window = _call({**world, "agent_id": agent_b, "product_id": b_product})
+    assert answering_window.status_code == 429, _detail(answering_window)
+    assert "already holds 1 request(s)" in _detail(answering_window), "the row charged elsewhere is not counted"
+    assert b_product in _detail(answering_window)
+
+
+def test_a_streamed_failover_books_the_judged_product_once():
+    world = _with_fallback("fstream", in_price=3_000_000, out_price=4_000_000)
+    calls: list[str] = []
+
+    async def answer(**_kwargs):
+        calls.append(_kwargs.get("credentials").provider_id)
+        if len(calls) == 1:
+            raise ModelProviderError("primary streamed nothing")
+            yield ""
+        yield "fallback answer"
+
+    with patch("app.providers.chat_completion_stream", answer):
+        response = client.post(
+            "/v1/tasks/stream",
+            headers={"Authorization": f"Bearer {world['api_key']}"},
+            json={"agent_id": world["agent_id"], "input": {"prompt": "Hello"}, "route": "assistant"},
+        )
+
+    assert response.status_code == 200, _detail(response)
+    assert "fallback answer" in response.text
+    assert calls == [world["vendor_id"], world["answering_vendor_id"]], "the switch runs before any chunk lands"
+
+    rows = _events(world)
+    assert len(rows) == 1, "a streamed failover books exactly one row"
+    assert rows[0].task_id == _tasks(world)[0].id, "the row points at the streamed call it booked"
+    assert rows[0].product_id == world["answering_product_id"]
+    assert rows[0].charged_product_id == world["product_id"]
+    assert rows[0].provider_name == world["answering_vendor_id"]
+    assert rows[0].attempt_count == 2
+
+    assert _put_quota(world, "day", max_requests=1).status_code in (200, 201)
+    refused = _call(world)
+    assert refused.status_code == 429, _detail(refused)
+    assert "already holds 1 request(s)" in _detail(refused), "the streamed row spends the judged window"
+    assert "booked in usage_events" not in _detail(refused), "two dials must not spend two requests"
+    assert _tasks(world)[0].result["provider_attempts"][-1]["outcome"] == "succeeded"
+
+
+def test_a_product_withdrawn_mid_call_keeps_the_attribution_the_gate_stamped():
+    world = _with_fallback("fmidflight", in_price=3_000_000, out_price=4_000_000)
+    seen: list[int] = []
+
+    def fake(**_kwargs):
+        seen.append(1)
+        if len(seen) == 1:
+            # The shelf changes while the call is in flight, which is what an operator does between
+            # admission and booking; the row written afterwards must still follow the snapshot.
+            db = SessionLocal()
+            try:
+                row = db.query(ModelProduct).filter(ModelProduct.id == world["product_id"]).one()
+                row.enabled = False
+                db.commit()
+            finally:
+                db.close()
+            raise ModelProviderError("primary is down")
+        return _answer(world)
+
+    with patch("app.providers.chat_completion", side_effect=fake):
+        response = _post_task(world)
+
+    assert response.status_code == ACCEPTED, _detail(response)
+    assert len(seen) == 2, "the fallback answered after the judged vendor failed"
+    row = _events(world)[0]
+    assert row.charged_product_id == world["product_id"], "the row keeps the product admission judged"
+
+    # the withdrawal really landed: the next call is no longer judged, so it carries no attribution
+    # at all and only names the answering product. Without this contrast the assertion above could
+    # be read as a gate that never looked at the shelf.
+    later = _ok(world)
+    assert later.status_code == ACCEPTED
+    rows = _events(world)
+    assert len(rows) == 2
+    assert rows[1].charged_product_id is None, "a call the gate did not judge is charged to nothing"
+    assert rows[1].product_id == world["product_id"], "an enabled-off product still bills its own row"
+
+
+def test_the_body_a_tenant_reads_names_no_admission_stamp_and_no_credential():
+    world = _setup("bodykeys")
+    created = _ok(world)
+    snapshot = created.json()["config_snapshot"]
+
+    # what the caller needs to interpret its own call
+    assert snapshot["model_provider"] == world["vendor_id"]
+    assert snapshot["model"] == PROBE_MODEL
+    assert snapshot["model_api_key_configured"] is False
+    # what belongs to the platform: the product the gate judged against, the credential the worker
+    # dials with, and the runtime addressing of the Agent
+    for internal in ("marketplace_product_id", "model_api_key_encrypted", "opencode_base_url", "coding_workspace"):
+        assert internal not in snapshot, f"{internal} is an internal snapshot key"
+
+    stored = _tasks(world)[0].config_snapshot
+    assert stored["marketplace_product_id"] == world["product_id"], "the row still books the judged product"
+    assert "model_api_key_encrypted" in stored, "the worker still reads the credential from the row"
+
+    # the read paths project the same way as the enqueue response
+    again = client.get(f"/v1/tasks/{created.json()['id']}", headers={"Authorization": f"Bearer {world['api_key']}"})
+    assert again.status_code == 200, again.text
+    assert "marketplace_product_id" not in again.json()["config_snapshot"]
+
+
+def test_a_snapshot_key_nobody_listed_is_not_visible_by_default():
+    """The projection lists what may leave the API, so a key added later is hidden until named."""
+    projected = TaskOut.model_validate(
+        {
+            "id": "task-1",
+            "tenant_id": "tenant-1",
+            "agent_id": "agent-1",
+            "status": "succeeded",
+            "mode": "sync",
+            "priority": 50,
+            "input": {},
+            "progress": 100,
+            "webhook_url": None,
+            "result": None,
+            "error": None,
+            "config_snapshot": {
+                "model": PROBE_MODEL,
+                "model_tier": "standard",
+                "a_key_invented_next_release": "internal value",
+                "marketplace_product_id": "product-1",
+                "model_api_key_encrypted": "a-fernet-blob",
+            },
+        }
+    )
+    assert projected.config_snapshot == {
+        "model": PROBE_MODEL,
+        "model_tier": "standard",
+        "model_api_key_configured": True,
+    }

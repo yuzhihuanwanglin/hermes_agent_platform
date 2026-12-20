@@ -272,7 +272,7 @@ export default function Providers({ reloadSeq }) {
                 <dt style={{ color: TONE.muted }}>密钥</dt>
                 <dd style={{ margin: 0 }}>{PROVIDER_TOKEN_STATES[String(row.api_token_configured)]}</dd>
               </dl>
-              <div style={{ ...PAGE.row, marginTop: 12 }}>
+              <div className="row-actions" style={{ marginTop: 12 }}>
                 <button type="button" onClick={() => openEditForm(row)} disabled={saving}>
                   编辑
                 </button>
@@ -286,9 +286,9 @@ export default function Providers({ reloadSeq }) {
                 ) : (
                   <button
                     type="button"
+                    data-tone={confirmDeleteId === row.id ? "danger" : undefined}
                     onClick={() => remove(row)}
                     disabled={saving}
-                    style={{ color: confirmDeleteId === row.id ? TONE.danger : undefined }}
                   >
                     {confirmDeleteId === row.id ? "确认删除" : "删除"}
                   </button>
@@ -321,7 +321,7 @@ export default function Providers({ reloadSeq }) {
             setField("fallback_providers", next);
           }
           return (
-            <form onSubmit={submitForm} style={{ marginTop: 16, borderTop: "1px solid #e5e7eb", paddingTop: 16 }}>
+            <form onSubmit={submitForm} style={{ marginTop: 16, borderTop: "1px solid var(--line-soft)", paddingTop: 16 }}>
               <h3>{creating ? "新建模型厂商" : `编辑模型厂商 ${form.providerId}`}</h3>
               {creating
                 ? providerField("providerId", "厂商标识（创建后不可改）", form.providerId, {
@@ -461,7 +461,7 @@ export default function Providers({ reloadSeq }) {
                 <small style={{ color: TONE.muted }}>{PROVIDER_FIELD_HINTS.enabled}</small>
               </label>
               <div style={PAGE.row}>
-                <button type="submit" disabled={saving}>
+                <button type="submit" data-tone="primary" disabled={saving}>
                   {saving ? "提交中..." : creating ? "创建厂商" : "保存修改"}
                 </button>
                 <button type="button" onClick={() => setForm(null)} disabled={saving}>

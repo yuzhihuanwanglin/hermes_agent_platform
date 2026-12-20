@@ -52,6 +52,9 @@ class Agent(Base):
     model_provider: Mapped[str] = mapped_column(String(60), default="platform")
     model_tier: Mapped[str] = mapped_column(String(20), default="auto")
     model_api_key_encrypted: Mapped[str | None] = mapped_column(Text)
+    # Which MODEL_CREDENTIAL_* key decrypts the blob above; a rotation leaves old rows readable
+    # only because this says which version they were written under.
+    model_api_key_version: Mapped[str | None] = mapped_column(String(16))
     model_parameters: Mapped[dict] = mapped_column(JSON, default=dict)
     tools: Mapped[list] = mapped_column(JSON, default=list)
     memory_mode: Mapped[str] = mapped_column(String(30), default="session")
@@ -88,6 +91,8 @@ class ModelProvider(Base):
     base_url: Mapped[str | None] = mapped_column(String(2048))
     protocol: Mapped[str] = mapped_column(String(60), default="openai-chat-completions")
     api_key_encrypted: Mapped[str | None] = mapped_column(Text)
+    # See ``agents.model_api_key_version``: the key version this row's token was written under.
+    api_key_version: Mapped[str | None] = mapped_column(String(16))
     models: Mapped[list] = mapped_column(JSON, default=list)
     capabilities: Mapped[list] = mapped_column(JSON, default=list)
     reasoning_model_pattern: Mapped[str | None] = mapped_column(String(500))
@@ -285,6 +290,9 @@ class UsageEvent(Base):
     in flight and meter nothing. ``product_id`` names the product the answering vendor
     and model map to, and is null for a call no listing covers; it carries no foreign key
     because the ledger is append-only and a product row may be deleted later.
+    ``charged_product_id`` is the product the admission gate judged the call against, which is the
+    one a quota window decrements; it differs from ``product_id`` only when a failover answered on
+    another vendor, and stays null when the gate judged nothing (switched off, or never listed).
     """
 
     __tablename__ = "usage_events"
@@ -297,6 +305,7 @@ class UsageEvent(Base):
         String(36), ForeignKey("tasks.id", ondelete="SET NULL"), index=True
     )
     product_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    charged_product_id: Mapped[str | None] = mapped_column(String(36))
     provider_name: Mapped[str] = mapped_column(String(60), nullable=False)
     model_ref: Mapped[str] = mapped_column(String(200), nullable=False)
     input_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -311,6 +320,10 @@ class UsageEvent(Base):
 
 Index("ix_usage_events_tenant_created", UsageEvent.tenant_id, UsageEvent.created_at)
 Index("ix_usage_events_product_created", UsageEvent.product_id, UsageEvent.created_at)
+# No unique index on ``task_id`` here on purpose: the owner's 12-20 ruling keeps that constraint out
+# of this batch, so one-row-per-task is enforced by the task row lock and the pre-write check in
+# ``app/usage.py`` rather than by the schema. ``migrations/parked/20261220_018_*.py`` holds the
+# deferred schema rule.
 
 
 class TaskStatus(str, Enum):

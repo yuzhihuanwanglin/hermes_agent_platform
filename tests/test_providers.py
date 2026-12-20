@@ -4,6 +4,7 @@ import logging
 import threading
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -674,7 +675,11 @@ def test_protocol_directory_is_derived_from_the_registry_not_a_hardcoded_list():
     assert supported_protocols() == ("anthropic-messages", "openai-chat-completions")
     from app.routes.providers import read_protocols
 
-    directory = read_protocols(authorization="Bearer change-me")
+    # require_admin only reads the request through app.throttle.client_address, so a bare
+    # headers/client stand-in is what the endpoint actually needs here.
+    directory = read_protocols(
+        SimpleNamespace(headers={}, client=None), authorization="Bearer change-me"
+    )
     assert directory == {
         "protocols": ["anthropic-messages", "openai-chat-completions"],
         "default": "openai-chat-completions",

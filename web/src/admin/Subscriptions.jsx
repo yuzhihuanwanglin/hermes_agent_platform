@@ -134,7 +134,7 @@ export default function Subscriptions({ reloadSeq, tenants, onMutated }) {
                 <span
                   style={{
                     color:
-                      row.status === "approved" ? TONE.ok : row.status === "pending" ? "#b45309" : TONE.danger,
+                      row.status === "approved" ? TONE.ok : row.status === "pending" ? "var(--warn)" : TONE.danger,
                   }}
                 >
                   {SUBSCRIPTION_STATUS_LABELS[row.status] || `未识别的状态值 ${row.status}`}

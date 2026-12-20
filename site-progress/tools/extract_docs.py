@@ -20,8 +20,8 @@ DOCTIME = re.compile(r"2026-12-\d{2}|\b12-\d{2}\b|\b\d{2}:\d[0-9x]\B|\b\d{2}:5x"
 STATUS_TOKENS = [
     "已实现（工作树）", "部分实现", "未实现", "已落地", "已完成", "未完成",
     "已裁已落地", "已裁暂缓", "已裁", "已收敛", "收敛", "暂缓", "待重议", "冻结",
-    "未执行", "未验证", "未修", "待点名", "待业主", "PENDING", "NOT EXECUTED",
-    "BLOCKED", "PASS", "FAIL", "DONE", "待办",
+    "未执行", "已执行", "未验证", "未修", "已修", "待点名", "待业主", "PENDING", "NOT EXECUTED",
+    "BLOCKED", "PASS", "FAIL", "DONE", "待办", "未落地", "未开始", "部分完成", "已首跑",
 ]
 STATUS_RE = re.compile("|".join(re.escape(t) for t in STATUS_TOKENS))
 OWNER_RE = re.compile(r"业主点名|待业主|由业主|业主提供|业主裁|业主本人|待业主裁")
@@ -97,6 +97,10 @@ def status_from(cells, status_col=None):
         m = STATUS_RE.search(c)
         if m:
             return m.group(0), clean(c), bucket(m.group(0)), "第 %d 格内嵌标记「%s」" % (n + 1, m.group(0))
+    # 文档也把状态词写在编号格里（如「B-02-a（已完成：…）」），故第 1 格作最后兜底，仅在其余格无标记时取。
+    m = STATUS_RE.search(cells[0]) if cells else None
+    if m:
+        return m.group(0), clean(cells[0]), bucket(m.group(0)), "第 1 格（编号格）内嵌标记「%s」" % m.group(0)
     return None, None, "未标注", "该表无状态列且行内无词表标记，按「文档未标注」处理"
 
 
@@ -346,12 +350,13 @@ def main():
             "excluded": excluded,
             "statusVocab": STATUS_TOKENS,
             "notes": [
-                "有「状态／结论／判定」列的表按该列取状态；无状态列的表按行内嵌标记命中，命中不到即留空。",
+                "有「状态／结论／判定」列的表按该列取状态；无状态列的表按行内嵌标记命中（先第 2 格起、再兜底第 1 格编号），命中不到即留空。",
                 "§11 版本记录整表不入条目：它是文档自身的变更日志，不是项目事项。",
                 "汇报档／五分档标签只在文档某档成员格里点名到该条目编号时才挂，未点名留空。",
                 "冲突读数（如「仍有 8 红」与「95 过／0 红」）各自成条并列显示，不择一。",
                 "有状态列的表：标签＝该列首句截断（≤26 字），句子中段出现的 PASS／FAIL 不参与归类，避免把"
-                "「不能标记测试 PASS」读成 PASS；无状态列的表：取行内词表标记；两处都取不到＝未标注。",
+                "「不能标记测试 PASS」读成 PASS；无状态列的表：先取第 2 格起的行内词表标记，取不到再兜底取第 1 格（编号格）；"
+                "两处都取不到＝未标注。",
                 "筛选用的「状态归类」只看标签句首字（已／未／待／部分／不／成立…），归类映射在本看板图例内公开。",
             ],
         },

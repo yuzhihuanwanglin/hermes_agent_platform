@@ -23,8 +23,13 @@ export function clearTenantKey() {
   writeTenantKey("");
 }
 
+export const TENANT_KEY_MISSING_MESSAGE =
+  "这一节没有发送任何请求：页面里还没有租户 API Key。空着发出去只会让后端把这台机器记成一次失败认证，攒够上限就整档限流，所以在页面就拦下。请填入 Key 后点上方的「读取我的 Agent」。";
+
 function call(path, options) {
-  return send(path, { ...options, token: readTenantKey() });
+  const token = readTenantKey();
+  if (!token) return Promise.reject(new Error(TENANT_KEY_MISSING_MESSAGE));
+  return send(path, { ...options, token });
 }
 
 export const tenantApi = {
@@ -43,6 +48,8 @@ export const tenantApi = {
   listOfferings: () => call("/v1/marketplace/offerings"),
   listSubscriptions: () => call("/v1/marketplace/subscriptions"),
   createSubscription: (body) => call("/v1/marketplace/subscriptions", { method: "POST", body }),
+  // 本租户自己的用量读数：窗口由 period 选，租户身份只从这把 Key 判
+  myUsage: (period) => call(`/v1/marketplace/usage?period=${encodeURIComponent(period)}`),
 };
 
 export { errorText as tenantErrorText, readJson };

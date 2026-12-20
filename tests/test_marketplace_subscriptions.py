@@ -12,8 +12,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.config import settings
 from app.database import SessionLocal
 from app.main import app
+from app.marketplace import subscription_entry
 from app.models import MarketplaceSubscription
 
 client = TestClient(app)
@@ -413,8 +415,13 @@ def test_one_row_per_pair_and_the_decision_shape_are_database_enforced():
 
 
 def test_a_subscription_whose_product_row_vanished_still_lists():
-    """On the enforced side the row goes with the product (FK CASCADE); this covers a detached
-    reference so the listing reports it instead of failing."""
+    """The degraded entry is graded on every engine; the row's own fate legitimately differs.
+
+    PostgreSQL honours ``ondelete="CASCADE"`` so the subscription leaves with its product, while
+    SQLite does not enforce foreign keys at all, so the detached row survives and has to list. The
+    fallback copy is therefore asserted through ``subscription_entry`` directly, which both engines
+    run, and only the row count is read per engine.
+    """
     vendor = _vendor("mkt3-detached")
     product_id = _product(vendor)
     _publish(product_id, [{"audience": "all_tenants"}])
@@ -424,6 +431,11 @@ def test_a_subscription_whose_product_row_vanished_still_lists():
 
     db = SessionLocal()
     try:
+        degraded = subscription_entry(db.get(MarketplaceSubscription, created["id"]), None)
+        assert degraded["display_name"] == "(product removed)", degraded
+        assert degraded["tenant_id"] == tenant_id, degraded
+        assert degraded["model_name"] == "" and degraded["category"] == "" and degraded["currency"] == ""
+        assert degraded["priced"] is False, degraded
         db.execute(text("DELETE FROM product_publications WHERE product_id = :p"), {"p": product_id})
         db.execute(text("DELETE FROM model_products WHERE id = :p"), {"p": product_id})
         db.commit()
@@ -431,10 +443,13 @@ def test_a_subscription_whose_product_row_vanished_still_lists():
         db.close()
 
     rows = _rows_for(product_id)
-    assert [row.id for row in rows] == [created["id"]], "the subscription row itself stays"
-
-    entry = next(row for row in _mine(tenant_key) if row["id"] == created["id"])
-    assert entry["display_name"] == "(product removed)"
-    assert entry["tenant_id"] == tenant_id
-    assert entry["model_name"] == "" and entry["category"] == "" and entry["currency"] == ""
-    assert entry["priced"] is False
+    if settings.database_url.startswith("postgresql"):
+        assert rows == [], "the product cascade takes the subscription row with it"
+        assert [row for row in _mine(tenant_key) if row["id"] == created["id"]] == []
+    else:
+        assert [row.id for row in rows] == [created["id"]], "the subscription row itself stays"
+        entry = next(row for row in _mine(tenant_key) if row["id"] == created["id"])
+        assert entry["display_name"] == "(product removed)"
+        assert entry["tenant_id"] == tenant_id
+        assert entry["model_name"] == "" and entry["category"] == "" and entry["currency"] == ""
+        assert entry["priced"] is False

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { adminApi, adminErrorText } from "../shared/api/admin.js";
-import { QUOTA_FIELD_HINTS, USAGE_PERIOD_LABELS } from "./labels.js";
+import { QUOTA_FIELD_HINTS } from "./labels.js";
+import { USAGE_PERIOD_LABELS } from "../shared/components/UsageCells.jsx";
 import { ErrorLine, Hint, PAGE, SectionTitle, StatusLine, TONE } from "../shared/ui.jsx";
 
 const DIMENSIONS = [
@@ -299,7 +300,7 @@ export default function Quotas({ reloadSeq, tenants, onMutated }) {
       {form && (
         <form
           onSubmit={submitForm}
-          style={{ marginTop: 16, borderTop: "1px solid #e5e7eb", paddingTop: 16 }}
+          style={{ marginTop: 16, borderTop: "1px solid var(--line-soft)", paddingTop: 16 }}
         >
           <h3>新增／改写一行上限</h3>
           <p style={{ color: TONE.muted, fontSize: 13 }}>
@@ -366,7 +367,7 @@ export default function Quotas({ reloadSeq, tenants, onMutated }) {
             </p>
           )}
           <div style={PAGE.row}>
-            <button type="submit" disabled={saving}>
+            <button type="submit" data-tone="primary" disabled={saving}>
               {saving ? "提交中..." : "提交这一行"}
             </button>
             <button type="button" onClick={() => setForm(null)} disabled={saving}>

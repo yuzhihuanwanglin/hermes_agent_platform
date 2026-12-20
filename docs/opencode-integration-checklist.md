@@ -2769,3 +2769,46 @@ auto 命中高复杂度但不支持推理时退 standard 并记原因、规则�
 7. **本轮自证缺口（不得当已通过）**＝内置浏览器面板当前未显示 /admin/ 这一标签，真指针点击与面板截图取不到（`NATIVE_BROWSER_VIEWPORT_UNAVAILABLE`，`activate()` 不解锁截图）；点击切换这一路是用页面内脚本派发点击＋锚点变化两条路径各验一次，真指针那一路待业主把面板切到该标签后补。
 
 8. **遗留事项四类归档**＝暂不实施：账户管理（业主已排为任务清单第 2 项，层次未选）。独立问题：租户工作台广场节仍直出后端英文原文（§21.43 已登记，不在本轮射程内）。后续阶段事项：内置浏览器面板的可见截图与真指针点击复验。尚未验证：仓内测试与门禁脚本本轮 0 次、版本库写入 0 次、真实厂商请求 0 次，均不得当已通过引用。
+
+### 21.46 组一 K1～K9 落地轮（业主令「组一 9 项零裁定、零依赖，且全是『绝不双扣、绝不泄露』那一类——现在就能开工，执行」，12-20 14:0x～15:0x，改动全在工作树）
+
+1. **射程与授权口径**＝本批只含 K1～K9 的产品代码与部署件落地。仓内测试（pytest，Python 测试运行器）与门禁对账脚本的执行、版本库写入、现役容器重建、生产库迁移都不在本批授权内，按 `01-role-and-authority.md` §五.4 第 6 条与入口 `AGENTS.md` §4 另行逐次点名。本轮全部取证走仓外 `/tmp` 一次性探针；探针不是仓内用例，其读数不得引用为「测试通过」。
+
+2. **九项落点（宿主工作树锚点按本轮实读行号）**
+   - K1 未知花费不再重拨＋异常按可重试性分类＝`app/providers.py:38-39` 两枚标记（`SPEND_NONE="no_spend"`／`SPEND_UNKNOWN="unknown"`）、`:68` 按厂商回包状态定档、`:239` 按传输异常定档（连接被拒／连接池超时＝可证明未计费，读超时／半路断线＝未知）、`:1166` 起降级链遇未知即停并在 `:1196` 记 `model_provider_failover_stopped` 审计，流式腿同闸在 `:1271`；`app/worker.py:152-175` 未知花费不排重试、直接落 `failed` 并记 `task_retry_suppressed_unknown_spend`。四种协议适配器（OpenAI 对话、OpenAI 流式、Embedding 向量、Anthropic 对话）的失败出口统一改判，200 但正文空或不可解析也按未知处理。
+   - K2 并发判定移进同一把租户锁＝`app/routes/tasks.py:140-151` 的 `_admit_task_call`（锁租户行 → 回收在途 → 容量 → 市场闸，一条序列一个家）＋`:113` 的 `_assert_tenant_capacity`。异步提交（`:732`）与流式（`:177`、`:416`）三条入口此前各算各的，其中流式分支完全缺并发检查；两份锁前计数已删。
+   - K3 厂商响应体脱敏＝新建 `app/redact.py`（`scrub:34`／`vendor_body:53`／`public_error_text:87`，只保留 `type`、`code` 与脱敏后的 `message`，掩蔽 Authorization／api_key／Bearer／`sk-` 前缀／24 位以上十六进制／32 位以上 base64）。两条出口分别接上：任务行 `app/execution.py:421`，Celery 终态 `app/worker.py:174` 与 `:191`，流式错误帧与 422 走 `app/routes/tasks.py` 的 `event_stream` 收尾。
+   - K4 厂商端点复用 Webhook 的内网拒绝＝`app/webhooks.py:119` 导出解析器无关的 `url_is_publicly_routable`，`app/providers.py:1298` 的 `validate_base_url` 拒非 http(s)、无主机、内嵌凭据、私网／回环／链路本地／保留地址字面量与 `localhost` 系名字；逃生开关 `MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS`（默认 false，`app/config.py:62`）。
+   - K5 凭证加密键版本化＝`app/credentials.py:19` `active_key_version()`、`:61` 写入时打当前版本、`:68` 解密按行内版本取键，旧钥由 `MODEL_CREDENTIAL_LEGACY_KEYS` 提供；两份列 `agents.model_api_key_version`／`model_providers.api_key_version` 见 `app/models.py:57` 与 `:95`，迁移 `migrations/versions/20261220_019_credential_key_version.py`（可空列，头指针 `20261219_017`）；写侧在 `app/routes/providers.py` 与 `app/routes/agents.py` 建行、改值、清值三处盖章；轮换工具 `scripts/rotate_credential_key.py`（默认干跑，`--apply` 才重写，任何路径都不打印明文／密文／密钥）。
+   - K6 鉴权失败计数移出进程＝`app/throttle.py:88` `SharedSlidingWindow`（Redis 有序集，读与写两侧都修剪），`:137` `_shared_for_settings()` 懒建、连不上时按 5 秒背off 并记 `auth_throttle_store_unavailable`，判定取本机与共享两档的较大值，写入两档各盖一次；未配置 `AUTH_FAIL_STORE_URL` 时行为与改前逐字相同。
+   - K7 `/v1/models` 补鉴权＝`app/routes/models.py:58` 加 `Depends(get_tenant)`。
+   - K8 管理员键去默认值＝`app/config.py:15` `admin_api_key: str | None = None`（不再有 `change-me`），未配置时管理员面一律 401（`app/routes/admin.py:36-45`），`app/main.py:31` 的 `/health` 报 `admin_key_configured`，`app/routes/marketplace.py:332` 对空值安全。启动期硬断言未做，原因见第 6 档。
+   - K9 拒绝出口补机器可读位＝`app/routes/tasks.py:56` `_gate_headers`（`X-Hermes-Reason`、`X-Hermes-Quota-Policy`、`X-Hermes-Quota-Period`、`X-Hermes-Window-Start/End`、配额档才给 `Retry-After`、`X-Hermes-Calls-Used`、`X-Hermes-Tokens-Used`）；并发拒绝带 `X-Hermes-Reason／-Concurrency-Limit／-Open`；鉴权限流带 `Retry-After`＋`X-Hermes-Reason: credential_rejections_exceeded`＋`X-RateLimit-Limit/Remaining/Reset`（`app/throttle.py:248-256`）。`app/marketplace.py:120-137` 的 `MarketplaceError` 增带完整判定。
+
+3. **部署件与对账尺**＝`docker-compose.yml` 的 api 与 worker 两段各补凭证三键与厂商内网键，鉴权四键只有 api 段转发位；`.env.example` 与 `deploy/ecs.env.example` 同步键行并带中文释义；`scripts/check_catalog_gate.py` 的开关表由 8 枚增至 12 枚，另把「期望值为空串」的声明形状（`KEY=`）与 `str` 类型默认值纳入解析。
+
+4. **取证读数（四份一次性探针，同一轮跑，三份 SQLite 库先删后建）**＝`/tmp/nnn_group1_probe.py` 42 项／0 红（K2 满槽拒绝与腾槽放行、K3 脱敏与四种直取反证、K4 七个 URL 双向＋逃生开关开合、K5 轮换与旧钥缺位措辞、K6 延迟式假 Redis 管道的窗口／修剪／降级、K9 六种表头组合、外加第 5 档差分 4 项）；`/tmp/nnn_spend_probe.py` 25 项／0 红（分类表 8 项＋两厂商链在四种失败下的实际拨号次数＝500 与连接被拒各拨 2 次、读超时与半路断线各拨 1 次，再加 200 空正文／200 非正文两种未知）；`/tmp/nnn_leak_probe.py` 6 项／0 红（真路由栈上把厂商 401 正文注入，验 `tasks.error`、轮询出参、SSE（服务器推送事件流）错误帧三条出口都不含三枚诱饵，且仍说得出 `api_key_disabled`）；`/tmp/nnn_wire_probe.py` 42 项／0 红（K7 带钥 200／不带钥 401、K8 未配置时历史默认键也 401 且配回即 200、K6 三次拒绝后第四次 429 并带全套表头＋管理面与租户面预算互不流、K2 满槽 429 表头在真 HTTP 响应上仍在、C-3 的 403 判定经路由包裹后表头不丢且不建任务行、K1 未知花费只拨一次而可证明未计费拨满三次）。四份合计 115 项／0 红。
+
+5. **尺子有效性（差分与反证）**＝探针里的「不含明文」判定不是恒真：同一条检测函数喂原始厂商正文会命中全部三枚诱饵；脱敏对普通散文（「upstream rejected the request after 3 retries」）、短十六进制（`1a2b3c`）、不含长 token 的 URL 一律逐字放行，只对 32 位十六进制出手。K1 的拨号计数在两态间读数不同（1 次对 3 次），不是同值尺。K6 的窗口用会延迟到 `execute()` 才落地的假管道，才暴露出改前那处把修剪结果当计数用的真缺陷（详见第 6 档）。
+
+6. **本轮自认失误与更正（只增不改）**
+   - K6 首稿在持锁状态内调用会再次取锁的失败上报，且「首次」标记恒真；改法＝失败在锁内只记录、出锁再审计，背off 判定改读 `_shared_down_until`。
+   - K6 的 `blocked_seconds` 按 `pipe.execute()[:2]` 解包，把修剪结果当计数用，导致「已封顶」被判成「未阻塞」；由 K6 探针打出后改为按入队顺序解三值并加空判。
+   - K8 原计划的「启动期硬断言」未做：`tests/conftest.py:20` 与 `.github/workflows/ci.yml:57` 都把 `ADMIN_API_KEY` 写成 `change-me`，加硬断言会让全套用例与持续集成在测试同步授权之前先红。替代落点＝去掉代码默认值使管理员面缺键即 401，并把该键列入待点名同步项。
+   - 一次 `Edit` 的替换文本漏回 `app/execution.py` 的 `from app.opencode import ...` 行，被同轮重读发现并补回；探针自身的形状错误（关键字参数、假 Redis 不延迟、替身缺异步上下文协议、SQLite 建表早于模型导入）共 5 处已改，属探针缺陷而非产品缺陷。
+
+7. **新增测试同步债（登记不改，待点名）**＝K4 生效后，仓内以私网字面量当厂商端点的夹具会被 422 拒掉：`tests/test_api.py` 8 处（形如 `http://127.0.0.1:9/{provider_id}/v1`）、`tests/test_marketplace_catalog.py:37`、`tests/test_marketplace_quotas.py:57`、`tests/test_marketplace_subscriptions.py:43`、`tests/test_phase_b_e2e.py:139-154`（本机假厂商）。K7 生效后，`tests/test_catalog_derive.py:67` 与 `:215` 的无钥 `/v1/models` 调用由 200 变 401。本轮 0 次 pytest，故以上均为静态推断而非实测红数。
+
+8. **新登记缺陷与配置偏离（不改、不并入本轮验收）**
+   - N-7 厂商端点的内网拒绝只看 URL 文本，拨号时不做解析后 IP 绑定，故一个域名在登记后改指 `169.254.169.254` 仍能拨通（Webhook 腿已有 `resolve_webhook_target` 的拨号期钉 IP，厂商腿没有）。属 K4 的第二条腿，未列在业主批准的 9 项内。
+   - N-8 鉴权限流按客户端地址分桶，同一出口地址（企业 NAT、共享反代）里一个乱试的租户会连累同址的合法租户；本轮实测确认该行为存在并已在 429 正文里写明「from this client address」。是否改按「地址＋所出示密钥」双键分桶待裁。
+   - 配置偏离：`scripts/rotate_credential_key.py` 与迁移 `20261220_019` 都已落工作树但 0 次执行，现役库仍无 `*_api_key_version` 两列，现役代码仍是改前镜像——K5 的读侧对无列库会走「版本为空＝用当前密钥」这条兜底，不构成故障，但现役装载仍未发生。
+   - 接口面既存形状（本轮未改）：`AgentCreate`（`app/schemas.py:37`）没有 `model_provider` 字段，上送该键被静默忽略，厂商归属只能由 `model` 串的 `vendor/` 前缀推导；探针首遍因此把闸判成放行，改前缀后同一条判定立刻 403。
+
+9. **未执行（NOT EXECUTED，不得当已通过引用）**＝仓内 pytest 0 次、`scripts/check_catalog_gate.py` 全套 0 次（只在自己的探针里调它的解析函数验过 12 枚键 0 漂移）、迁移 `20261220_019` 对生产库 0 次、现役容器重建／重启 0 次、`scripts/rotate_credential_key.py` 0 次、真实厂商请求 0 次、版本库写入 0 次、公网发布 0 处、前端 0 改动（本轮九项均为后端与部署件，管理页尚未展示新增表头）。
+
+10. **遗留事项四类归档**＝暂不实施：N-7 的拨号期钉 IP、N-8 的双键分桶、K8 的启动期硬断言。独立问题：`AgentCreate` 无厂商字段而上送被静默忽略。后续阶段事项：现役装载（凭证两列＋九项代码一起进下一次计划内重建）、轮换工具的干跑与 `--apply`、第 7 档两份测试同步。尚未验证：本轮 0 次仓内测试与门禁，第 7 档的红数是静态推断。
+
+11. **回滚依据**＝两份长期档本轮写入前的 0444 副本落在仓外 `~/backups/`（文件名带 `before-k-batch` 与时间戳）；产品代码与部署件在工作树，未提交，回滚由业主按文件处置；新建件共 4 份（`app/redact.py`、`scripts/rotate_credential_key.py`、`migrations/versions/20261220_019_credential_key_version.py`、以及本节的台账位），删除即回到改前态。四份探针与三份 SQLite 库文件已按常例随本轮清理。
+
+12. **落档后盘面更正（12-20 15:0x，只增不改）**＝本节写入前一分钟，业主已把本批九项连同前几轮改动合并提交进版本库（同轮只读 `git status`／`git log` 实读＝除两份长期档外工作树无待提交改动，`app/redact.py`、`app/throttle.py`、`scripts/rotate_credential_key.py`、迁移 `20261220_019` 均已在索引中）。因此本节标题与第 11 档的「改动全在工作树、未提交」自本条起按「已由业主提交」读取，方案件 §11 v46 行同此不回改；本侧版本库写入仍为 0 次，提交动作由业主执行，提交号不入本台账。现役装载状态不因该提交改变＝现役容器仍是改前镜像代，K1～K9 对现役未生效，迁移 019 对生产库仍未执行，第 9 档的未执行清单照旧成立。

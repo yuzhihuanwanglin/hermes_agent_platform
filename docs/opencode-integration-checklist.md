@@ -2889,3 +2889,21 @@ auto 命中高复杂度但不支持推理时退 standard 并记原因、规则�
 7. **未执行（NOT EXECUTED，不得当已通过引用）**＝现役容器重建／重启 0 次（第 ③ 档未开工）、迁移 `20261220_019` 对生产库 0 次、`scripts/rotate_credential_key.py` 0 次、真实厂商请求 0 次、PostgreSQL 档本机 0 跑（9 跳即该腿缺引擎）、前端 0 改动、推送 0 次；版本库写入在本节写回之前为 0 次，业主点名的那次提交登记在 §21.50，合并重建登记在 §21.51。
 
 8. **遗留事项四类归档（裁定时点＝2026-12-21 01:5x）**＝暂不实施：管理面 429 表头用例、真实消息通道下的重试投递用例、N-7 拨号期钉 IP、N-8 双键分桶、K8 启动期硬断言。独立问题：`AgentCreate` 无厂商字段而上送被静默忽略；`app/throttle.py:77-78` 的同一个滑动窗口赋值重复写了两行（纯观感，未改）。后续阶段事项：第 ③ 档合并重建（§21.46 的九项代码＋凭证两列＋Messages 腿＋脱敏修正一起进，本轮四枚用例不涉及运行时）。尚未验证：本轮四枚用例只在 SQLite 档跑过，PostgreSQL 腿未跑。
+
+### 21.50 提交轮（业主原样回贴 §21.48 的下一步那句、经选项确认「按序全做」并加「执行」＝第②档点名：把工作树改动提交一次）
+
+1. **动作与边界**＝`git add` 逐枚点名 13 份路径（`app/providers.py`、`app/redact.py`、9 份 `tests/` 件、`docs/opencode-integration-checklist.md`、`docs/phase-b-plan.md`），一次 `git commit`，**推送 0 次**（未获点名），`git status --porcelain` 提交后为 0 行；未用目录级或 `-A` 添加，未用 `--no-verify`。提交号按既定口径不写入本台账。
+2. **提交前的物料扫描**＝对全部新增行按凭据形状检索（`sk-` 长串、`ghp_`、`github_pat_`、`AIza`、PEM 私钥头、`password=`、`token=`、`AKIA`）＝命中 3 处，逐条读原文判定＝均为脱敏规则自身的正则与其释义文字（`app/redact.py` 的新模式行、该行上方注释、§21.47 对该模式的描述），无真实厂商物料或平台口令入 diff。
+3. **本轮提交涵盖的代码面**＝§21.46 的九项加固＋§21.47 的两处 Messages 与脱敏缺口＋§21.48 的三枚反向用例＋§21.49 的四枚缺口用例；两份长文档的 §21.47～§21.49 与 v47～v49 三行同批入库（核对过 docs 的 diff 新增行只含本侧节号与行号，无并发方正文）。
+4. **本轮自认失误（需业主裁定，不自行处置）**＝为核 compose 的构建参数写了 `/tmp/ocfg.txt` 并 `grep -A`，两次输出把**现役 `ADMIN_API_KEY` 与生产库口令的明文带进了会话输出**（时间 01:50:5x）。盘上落点＝仅该临时件，已在同轮物理删除（`find /tmp -maxdepth 1 -name 'ocfg*'` 复测残留 0 个），未进任何仓内文件、未进日志持久层。是否轮换请点名——§14.9 那条「假密钥不清、口令不轮换」的既定裁定针对的是上一批的假物料，本轮这两枚是 `~/.hermes-oc/deploy.env` 的现役值，不在该裁定的射程内，故只登记不代裁。
+
+### 21.51 合并重建轮（同一次点名的第③档：把全部改动装进现役并让迁移 `20261220_019` 对生产库跑一次）
+
+1. **改前现役读数（同轮实测，不是推断）**＝容器内 `app/providers.py` 前 16 位 `b5df2c82074c049c` ≠ 宿主 `9dad567e651ad7b0`；容器内 `app/` 只有 22 份 `.py` 且**无 `redact.py`**＝现役确为改前镜像代；生产库 alembic 版本读数 `20261219_017`。
+2. **执行**＝固定写法（项目名 `hermes-oc`＋`--env-file ~/.hermes-oc/deploy.env`＋同时带 `docker-compose.yml` 与 `deploy/docker-compose.agent2.example.yml`＋清华 `--build-arg PIP_INDEX_URL`）。build api／worker／migrate 用时 22 秒（01:51:36～01:51:58，`COPY app` 层非缓存）；`up -d` 用时约 5 秒（01:52:02～01:52:07）＝api／worker 各重启一次、`hermes-oc-migrate-1` 退出码 0、postgres／redis／两运行时容器未被重建（仍 Up 21 小时／2 天）。
+3. **迁移**＝库内 alembic 版本由 `20261219_017` 变 `20261220_019`，新列按名命中＝`agents.model_api_key_version`（K5 的密钥版本列）。本轮对生产库的写入面＝该 schema 变更，业务行 0 写。
+4. **装载对账**＝宿主 `app/` 全部 33 份 `.py` 与 api、worker 两容器逐枚 sha256 前 16 位同值（排序后 `comm -3` 双向 0 行；首用 `diff` 报的 3 行差异经复核实为容器内 `find` 的排序差异，非正文差异）；两容器 `app/*.py` 计数 23＝含新增的 `redact.py`；抽查的 `providers.py`/`redact.py`/`worker.py`/`throttle.py`/`execution.py`/`routes/tasks.py` 六枚与宿主同值。
+5. **运行时读数**＝api 与 worker 两容器内：`ENFORCE_MODEL_CATALOG=true`、`MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS=false`、鉴权三值 `10 / 30 / 60`、`AUTH_FAIL_STORE_URL=''`（＝本轮 K6 的跨进程存储位缺省仍走进程内滑窗）、凭据加密键已配置；四件（api／worker／opencode／opencode-agent-2）的死注入 `OPENCODE_CONFIG_CONTENT` 全部 absent；`http://127.0.0.1:18801/health` 200；两运行时 `/config` 200，provider 标识 `hermes` 下模型集 `[gpt-4.1, gpt-4o-mini]`、api 主机 `api.openai.com`。
+6. **一处观测（只登记不判缺）**＝`ADMIN_API_KEY` 只投给 api 服务，worker 容器内 `settings.admin_api_key` 为空；worker 不服务 HTTP 鉴权面，未见读取调用点，故不当作配置偏离。
+7. **未执行（NOT EXECUTED，不得当已通过引用）**＝真实厂商业务调用 0 次（本轮无新 Token 投递，现役拨号链未动）、`scripts/rotate_credential_key.py` 0 次、前端镜像未重建（§21.46 起前端 0 改动）、推送 0 次、PostgreSQL 档的仓内用例 0 跑（9 跳仍是缺引擎那条腿）。
+8. **遗留事项四类归档（裁定时点＝2026-12-21 01:5x）**＝暂不实施：管理面 429 表头用例、真实消息通道下的重试投递用例、N-7 拨号期钉 IP、N-8 双键分桶、K8 启动期硬断言、现役 `AUTH_FAIL_STORE_URL` 是否启用共享窗口。独立问题：本轮会话输出里出现的两枚现役凭据是否轮换（待业主点名）。后续阶段事项：轮换工具的干跑与 `--apply`、`site-progress/` 看板对 §21.46～§21.49 的读数刷新。尚未验证：真实厂商首轮业务调用（现役装载后仍 0 次）、PostgreSQL 腿。

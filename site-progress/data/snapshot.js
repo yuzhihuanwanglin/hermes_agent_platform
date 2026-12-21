@@ -1,25 +1,25 @@
 // 生成件，请勿手改；重跑 tools/extract_docs.py 覆盖
 window.HERMES_SNAPSHOT = {
- "generatedAt": "2026-12-19 13:26:02",
+ "generatedAt": "2026-12-21 06:52:29",
  "note": "本快照由 tools/extract_docs.py 从两份 markdown 逐行抽取生成；状态值一律取文档原词，抽取不到状态的条目为「文档未标注」，看板不推断、不改写、不合并冲突读数。",
  "sources": [
   {
    "key": "plan",
    "label": "阶段B 方案件",
    "path": "docs/phase-b-plan.md",
-   "line_count": 929,
-   "bytes": 225003,
-   "sha16": "672d28f9716144ab",
-   "mtime": "2026-12-19 12:56:41"
+   "line_count": 984,
+   "bytes": 287349,
+   "sha16": "71b128c6bb922b7b",
+   "mtime": "2026-12-21 06:52:20"
   },
   {
    "key": "ledger",
    "label": "未完成需求清单（台账）",
    "path": "docs/opencode-integration-checklist.md",
-   "line_count": 2507,
-   "bytes": 471216,
-   "sha16": "6769ebc34c32f251",
-   "mtime": "2026-12-19 13:24:51"
+   "line_count": 3081,
+   "bytes": 665628,
+   "sha16": "bec5bb34843fad7b",
+   "mtime": "2026-12-21 06:52:20"
   }
  ],
  "rules": {
@@ -251,82 +251,82 @@ window.HERMES_SNAPSHOT = {
     "file": "plan",
     "line": 522,
     "header": "版本 / 日期 / 变更",
-    "rows": 38,
+    "rows": 62,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 581,
+    "line": 605,
     "header": "号 / 项目 / 业主口径（原样收录） / 本侧补充事实（06:1x～06:3x 只读实测）",
     "rows": 11,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 612,
+    "line": 636,
     "header": "号 / 前置项 / 现况读数（本轮实测） / 发布前必须由业主裁的问题",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 625,
+    "line": 649,
     "header": "号 / 事项 / 已完成的半边 / 缺的证据 / 责任方",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 656,
+    "line": 680,
     "header": "功能 / 裁定",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 679,
+    "line": 703,
     "header": "功能项 / 后端接口与位置 / 复核到的行为事实 / 实施状态",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 701,
+    "line": 725,
     "header": "功能（§12.7 编号沿用） / 页面落点 / 可见判据 / 本轮状态",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 742,
+    "line": 766,
     "header": "核对项 / 本轮实读结果 / 时刻",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 801,
+    "line": 825,
     "header": "件 / 状态 / 内容要点",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 870,
+    "line": 894,
     "header": "落点 / 动作 / 要点",
     "rows": 11,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 886,
+    "line": 910,
     "header": "组合 / 改动后 / 改动前现役镜像",
     "rows": 5,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
    },
    {
     "file": "plan",
-    "line": 898,
+    "line": 922,
     "header": "功能区 / 入口 / 读数",
     "rows": 6,
     "why": "取证／读数／哈希类证据表，行不是独立条目，仅作为对应条目的证据出处"
@@ -632,7 +632,7 @@ window.HERMES_SNAPSHOT = {
   "C项裁定": 8,
   "状态五分（另侧）": 5,
   "清单勾选": 38,
-  "缺陷": 6
+  "缺陷": 8
  },
  "items": [
   {
@@ -5317,6 +5317,58 @@ window.HERMES_SNAPSHOT = {
    "evidence": null,
    "anchor": null,
    "tier": "状态五分：1 平台层代码"
+  },
+  {
+   "id": "ledger:defect:N-7",
+   "key": "N-7",
+   "title": "- N-7 厂商端点的内网拒绝只看 URL 文本，拨号时不做解析后 IP 绑定，故一个域名在登记后改指 169.254.169.254 仍能拨通（Webhook 腿已有 resolve_webhook_target 的拨号期钉 IP，厂商腿",
+   "category": "缺陷",
+   "status": "未执行",
+   "statusRaw": "- N-7 厂商端点的内网拒绝只看 URL 文本，拨号时不做解析后 IP 绑定，故一个域名在登记后改指 169.254.169.254 仍能拨通（Webhook 腿已有 resolve_webhook_target 的拨号期钉 IP，厂商腿",
+   "bucket": "句首「未」",
+   "statusFrom": "本节正文第 2808 行命中「未执行」",
+   "source": {
+    "file": "ledger",
+    "line": 2803,
+    "table": null,
+    "row": null,
+    "section": "台账内无同名章节标题，仅正文提及（状态取正文第 2808 行）"
+   },
+   "docTime": null,
+   "raw": "- N-7 厂商端点的内网拒绝只看 URL 文本，拨号时不做解析后 IP 绑定，故一个域名在登记后改指 169.254.169.254 仍能拨通（Webhook 腿已有 resolve_webhook_target 的拨号期钉 IP，厂商腿",
+   "deps": [],
+   "ownerGate": false,
+   "layers": [],
+   "desc": "缺陷编号 N-7；出处口径＝台账内无同名章节标题，仅正文提及（状态取正文第 2808 行）",
+   "evidence": null,
+   "anchor": null,
+   "tier": null
+  },
+  {
+   "id": "ledger:defect:N-8",
+   "key": "N-8",
+   "title": "- N-8 鉴权限流按客户端地址分桶，同一出口地址（企业 NAT、共享反代）里一个乱试的租户会连累同址的合法租户；本轮实测确认该行为存在并已在 429 正文里写明「from this client address」。是否改按「地址＋所出示密",
+   "category": "缺陷",
+   "status": "未执行",
+   "statusRaw": "- N-8 鉴权限流按客户端地址分桶，同一出口地址（企业 NAT、共享反代）里一个乱试的租户会连累同址的合法租户；本轮实测确认该行为存在并已在 429 正文里写明「from this client address」。是否改按「地址＋所出示密",
+   "bucket": "句首「未」",
+   "statusFrom": "本节正文第 2808 行命中「未执行」",
+   "source": {
+    "file": "ledger",
+    "line": 2804,
+    "table": null,
+    "row": null,
+    "section": "台账内无同名章节标题，仅正文提及（状态取正文第 2808 行）"
+   },
+   "docTime": null,
+   "raw": "- N-8 鉴权限流按客户端地址分桶，同一出口地址（企业 NAT、共享反代）里一个乱试的租户会连累同址的合法租户；本轮实测确认该行为存在并已在 429 正文里写明「from this client address」。是否改按「地址＋所出示密",
+   "deps": [],
+   "ownerGate": false,
+   "layers": [],
+   "desc": "缺陷编号 N-8；出处口径＝台账内无同名章节标题，仅正文提及（状态取正文第 2808 行）",
+   "evidence": null,
+   "anchor": null,
+   "tier": null
   }
  ]
 };

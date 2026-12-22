@@ -92,6 +92,13 @@ SWITCHES = (
         "轮换后仍需能解旧行的密钥表，空＝只有当前密钥可解",
     ),
     Switch(
+        "OPENCODE_TURN_TIMEOUT_SECONDS",
+        "opencode_turn_timeout_seconds",
+        "240",
+        2,
+        "编码一轮的整轮墙钟预算（非首字节计时；超时后不自动重投厂商）",
+    ),
+    Switch(
         "AUTH_FAIL_STORE_URL",
         "auth_fail_store_url",
         "",

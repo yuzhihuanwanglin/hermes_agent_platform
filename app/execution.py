@@ -139,12 +139,18 @@ def execute_task(
                 if task.status == "cancelled":
                     raise OpenCodeCancelled("OpenCode task was cancelled")
                 previous = task.result if isinstance(task.result, dict) else {}
-                partial_output = previous.get("partial_output", "")
-                if not isinstance(partial_output, str):
+                if previous.get("attempt") == attempt:
+                    partial_output = previous.get("partial_output", "")
+                    if not isinstance(partial_output, str):
+                        partial_output = ""
+                else:
+                    # A retry replays the prompt, so inheriting the earlier attempt's transcript would
+                    # publish the same text twice; each attempt owns its own partial output.
                     partial_output = ""
                 task.result = {
                     "partial_output": partial_output + delta,
                     "streaming": True,
+                    "attempt": attempt,
                 }
                 db.commit()
 

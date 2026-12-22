@@ -42,6 +42,7 @@ def execute_task_by_id(self, task_id: str) -> None:
     from app.database import SessionLocal
     from app.execution import execute_task
     from app.models import Agent, Task, utcnow
+    from app.opencode import OpenCodeTurnTimeout
     from app.providers import SPEND_UNKNOWN, ModelProviderError
     from app.redact import public_error_text
     from app.webhooks import deliver_webhook
@@ -148,6 +149,32 @@ def execute_task_by_id(self, task_id: str) -> None:
                     task_status=task.status,
                     detail=str(exc)[:500],
                 )
+                return
+            if isinstance(exc, OpenCodeTurnTimeout):
+                # The turn budget elapsed with the runtime turn still open, so the vendor may already
+                # have been billed and tools may already have run. Absence of a first token proves
+                # nothing about the vendor having processed the request, so no automatic retry here.
+                logger.warning(
+                    "Task attempt hit the OpenCode turn budget; not retrying",
+                    extra={
+                        "task_id": task.id,
+                        "tenant_id": task.tenant_id,
+                        "agent_id": task.agent_id,
+                        "attempt": self.request.retries + 1,
+                        "max_attempts": attempts,
+                        "turn_budget_seconds": settings.opencode_turn_timeout_seconds,
+                    },
+                )
+                audit(
+                    "task_retry_suppressed_turn_timeout",
+                    task_id=task.id,
+                    tenant_id=task.tenant_id,
+                    agent_id=task.agent_id,
+                    attempt=self.request.retries + 1,
+                    turn_budget_seconds=settings.opencode_turn_timeout_seconds,
+                    detail=str(exc)[:500],
+                )
+                terminate(db, task, "timed_out", public_error_text(exc))
                 return
             if isinstance(exc, ModelProviderError) and exc.spend == SPEND_UNKNOWN:
                 # The request left this process and its outcome is unknown, so a further attempt

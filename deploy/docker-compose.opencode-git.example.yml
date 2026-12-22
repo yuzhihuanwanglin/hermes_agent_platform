@@ -1,0 +1,14 @@
+# Replace both runtime containers with the image that carries the version-control CLI.
+#
+# The diff endpoint is snapshot-based and silently returns an empty list without `git`; see
+# deploy/opencode-git.Dockerfile. Bring it up with the usual three files plus this one:
+#
+#     docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env \
+#       -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml \
+#       -f deploy/docker-compose.opencode-git.example.yml up -d opencode opencode-agent-2
+services:
+  opencode:
+    image: ${OPENCODE_GIT_IMAGE:-hermes-opencode:1.19.6-git}
+
+  opencode-agent-2:
+    image: ${OPENCODE_GIT_IMAGE:-hermes-opencode:1.19.6-git}

@@ -51,8 +51,10 @@ def session_id_for(tenant_id: str, agent_id: str, external_session_id: str = "de
     return _session_id(tenant_id, agent_id, external_session_id)
 
 
-def _message_id(task_id: str) -> str:
-    return f"msg_{hashlib.sha256(task_id.encode('utf-8')).hexdigest()[:32]}"
+def _message_id(task_id: str, task_attempt: int = 1, submission: int = 0) -> str:
+    """Prompt id for one submission of one attempt; the runtime treats an admitted id as durable."""
+    value = f"{task_id}\0{task_attempt}\0{submission}"
+    return f"msg_{hashlib.sha256(value.encode('utf-8')).hexdigest()[:32]}"
 
 
 def _model_reference(
@@ -226,10 +228,11 @@ def _prompt_with_events(
     cancelled_check: Callable[[], bool] | None,
     on_text_delta: Callable[[str], None] | None,
     deadline: float,
-) -> None:
+) -> set[str]:
     assistant_ids: set[str] = set()
     pending_deltas: dict[str, list[str]] = {}
     completed = False
+    message_completed = False
     timed_out = False
     last_cancel_check = time.monotonic()
 
@@ -283,10 +286,14 @@ def _prompt_with_events(
                             if on_text_delta:
                                 on_text_delta(delta)
                         event_time = info.get("time")
-                        completed = (
+                        # v1 `message.updated` carries no stop reason (AssistantMessage has no
+                        # `finish`), so a tool-call step reports time.completed too: keep it as a
+                        # candidate and let the idle/terminal events below end the turn.
+                        if (
                             isinstance(event_time, dict)
                             and event_time.get("completed") is not None
-                        )
+                        ):
+                            message_completed = True
                 elif event_type == "message.part.delta":
                     message_id = data.get("messageID")
                     delta = data.get("delta")
@@ -355,10 +362,11 @@ def _prompt_with_events(
 
     if timed_out:
         raise _turn_timeout_error(client, base_url, session_id)
-    if not completed:
+    if not completed and not message_completed:
         raise OpenCodeStreamFailure(
             "OpenCode event stream ended before the assistant response completed"
         )
+    return assistant_ids
 
 
 def _assistant_row(message: object) -> dict[str, object] | None:
@@ -381,6 +389,63 @@ def _assistant_row(message: object) -> dict[str, object] | None:
             "error": message.get("error"),
         }
     return None
+
+
+def _changes_from_tool_parts(
+    messages: list[object],
+    only_ids: set[str] | None = None,
+) -> list[dict[str, object]]:
+    """File changes recovered from assistant tool parts.
+
+    ``GET /session/{id}/diff`` is snapshot-based and answers with an empty list while the workspace is
+    outside version control, which is the normal state of a bound Hermes workspace. The write and edit
+    tool parts still name the file each call touched, so the change rows come from them. ``only_ids``
+    keeps the reading to the turn just run: every task of one Agent shares the runtime session, so the
+    fetched message window also holds earlier turns' edits.
+    """
+    changes: list[dict[str, object]] = []
+    seen: set[tuple[str, str]] = set()
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        info = message.get("info")
+        message_key = message.get("id") if isinstance(message.get("id"), str) else None
+        if isinstance(info, dict) and isinstance(info.get("id"), str):
+            message_key = info["id"]
+        if only_ids is not None and message_key not in only_ids:
+            continue
+        is_assistant = message.get("type") == "assistant" or (
+            isinstance(info, dict) and info.get("role") == "assistant"
+        )
+        if not is_assistant:
+            continue
+        parts = message.get("content") or message.get("parts") or []
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict) or part.get("type") != "tool":
+                continue
+            state = part.get("state") if isinstance(part.get("state"), dict) else {}
+            structured = state.get("structured") if isinstance(state.get("structured"), dict) else {}
+            tool_input = state.get("input") if isinstance(state.get("input"), dict) else {}
+            path = str(structured.get("target") or tool_input.get("path")
+                       or tool_input.get("filePath") or "").strip()
+            if not path:
+                continue
+            operation = str(structured.get("operation") or part.get("name") or "").strip()
+            if (operation, path) in seen:
+                continue
+            seen.add((operation, path))
+            changes.append(
+                {
+                    "path": path,
+                    "operation": operation,
+                    "tool": part.get("name"),
+                    "status": state.get("status"),
+                    "source": "tool-part",
+                }
+            )
+    return changes
 
 
 def _row_text(parts: object) -> str:
@@ -492,6 +557,7 @@ def opencode_completion(
     workspace: str | None = None,
     model: str | None = None,
     runtime_provider_ref: str | None = None,
+    task_attempt: int = 1,
 ) -> dict[str, object]:
     base_url = opencode_base_url.rstrip("/")
     session_id = _session_id(tenant_id, agent_id, external_session_id)
@@ -503,99 +569,112 @@ def opencode_completion(
 
     with _client() as client:
         try:
-            created = _json_payload(_request(
-                client,
-                "POST",
-                f"{base_url}/api/session",
-                json={
-                    "id": session_id,
-                    "title": f"Hermes Agent {agent_id}",
-                    "location": {"directory": directory},
-                    "model": model_reference,
-                },
-                timeout=_turn_read_timeout(deadline),
-            ))
-        except OpenCodeError as exc:
-            if _remaining_turn_seconds(deadline) <= 0:
-                raise OpenCodeTurnTimeout(
-                    f"{_turn_timeout_message()} before the prompt was submitted"
-                ) from exc
-            raise
-        if not isinstance(created.get("data"), dict):
-            raise OpenCodeError("OpenCode failed to create a session")
-        if cancelled_check and cancelled_check():
-            raise OpenCodeCancelled("OpenCode task was cancelled before prompt submission")
-        message_id = _message_id(task_id)
-        prompt_input: dict[str, object] = {"text": prompt}
-        if files:
-            prompt_input["files"] = files
-        prompt_payload: dict[str, object] = {
-            "id": message_id,
-            "prompt": prompt_input,
-            "delivery": "queue",
-        }
-        for attempt in range(settings.opencode_cold_start_retries + 1):
             try:
-                _prompt_with_events(
-                    client=client,
-                    base_url=base_url,
-                    session_id=session_id,
-                    prompt_id=message_id,
-                    prompt_payload=prompt_payload,
-                    cancelled_check=cancelled_check,
-                    on_text_delta=on_text_delta,
-                    deadline=deadline,
-                )
-                break
-            except OpenCodeModelFailure as exc:
-                retryable = COLD_START_MARKER in str(exc).lower() and not exc.turn_started
-                waits_left = (settings.opencode_cold_start_retries - attempt) * (
-                    settings.opencode_cold_start_retry_seconds + 1
-                )
-                if (
-                    not retryable
-                    or attempt >= settings.opencode_cold_start_retries
-                    or _remaining_turn_seconds(deadline) <= waits_left
-                ):
-                    raise
-                logger.warning(
-                    "OpenCode cold start retry %s/%s session=%s: %s",
-                    attempt + 1,
-                    settings.opencode_cold_start_retries,
-                    session_id,
-                    exc,
-                )
-                time.sleep(settings.opencode_cold_start_retry_seconds)
-        if cancelled_check and cancelled_check():
-            raise OpenCodeCancelled("OpenCode task was cancelled")
-        messages = _json_list_payload(
-            _request(
-                client,
-                "GET",
-                f"{base_url}/api/session/{session_id}/message",
-                params={"order": "desc", "limit": 50},
-                timeout=_post_read_timeout(started),
-            ),
-            detail="session message",
-        )
-        try:
-            changes = _json_list_payload(
+                created = _json_payload(_request(
+                    client,
+                    "POST",
+                    f"{base_url}/api/session",
+                    json={
+                        "id": session_id,
+                        "title": f"Hermes Agent {agent_id}",
+                        "location": {"directory": directory},
+                        "model": model_reference,
+                    },
+                    timeout=_turn_read_timeout(deadline),
+                ))
+            except OpenCodeError as exc:
+                if _remaining_turn_seconds(deadline) <= 0:
+                    raise OpenCodeTurnTimeout(
+                        f"{_turn_timeout_message()} before the prompt was submitted"
+                    ) from exc
+                raise
+            if not isinstance(created.get("data"), dict):
+                raise OpenCodeError("OpenCode failed to create a session")
+            if cancelled_check and cancelled_check():
+                raise OpenCodeCancelled("OpenCode task was cancelled before prompt submission")
+            prompt_input: dict[str, object] = {"text": prompt}
+            if files:
+                prompt_input["files"] = files
+            turn_ids: set[str] = set()
+            for attempt in range(settings.opencode_cold_start_retries + 1):
+                # The runtime keeps a prompt id once admitted and rejects or ignores it afterwards, so
+                # every resubmission needs a fresh id or the retry never runs.
+                message_id = _message_id(task_id, task_attempt, attempt)
+                prompt_payload: dict[str, object] = {
+                    "id": message_id,
+                    "prompt": prompt_input,
+                    "delivery": "queue",
+                }
+                try:
+                    turn_ids = _prompt_with_events(
+                        client=client,
+                        base_url=base_url,
+                        session_id=session_id,
+                        prompt_id=message_id,
+                        prompt_payload=prompt_payload,
+                        cancelled_check=cancelled_check,
+                        on_text_delta=on_text_delta,
+                        deadline=deadline,
+                    )
+                    break
+                except OpenCodeModelFailure as exc:
+                    retryable = COLD_START_MARKER in str(exc).lower() and not exc.turn_started
+                    waits_left = (settings.opencode_cold_start_retries - attempt) * (
+                        settings.opencode_cold_start_retry_seconds + 1
+                    )
+                    if (
+                        not retryable
+                        or attempt >= settings.opencode_cold_start_retries
+                        or _remaining_turn_seconds(deadline) <= waits_left
+                    ):
+                        raise
+                    logger.warning(
+                        "OpenCode cold start retry %s/%s session=%s: %s",
+                        attempt + 1,
+                        settings.opencode_cold_start_retries,
+                        session_id,
+                        exc,
+                    )
+                    time.sleep(settings.opencode_cold_start_retry_seconds)
+            if cancelled_check and cancelled_check():
+                raise OpenCodeCancelled("OpenCode task was cancelled")
+            messages = _json_list_payload(
                 _request(
                     client,
                     "GET",
-                    f"{base_url}/session/{session_id}/diff",
-                    params={"messageID": message_id},
+                    f"{base_url}/api/session/{session_id}/message",
+                    params={"order": "desc", "limit": 50},
                     timeout=_post_read_timeout(started),
                 ),
-                detail="session diff",
+                detail="session message",
             )
-        except OpenCodeError as exc:
-            changes = None
-            changes_warning = str(exc)
-        else:
-            changes_warning = None
+            try:
+                changes = _json_list_payload(
+                    _request(
+                        client,
+                        "GET",
+                        f"{base_url}/session/{session_id}/diff",
+                        params={"messageID": message_id},
+                        timeout=_post_read_timeout(started),
+                    ),
+                    detail="session diff",
+                )
+            except OpenCodeError as exc:
+                changes = None
+                changes_warning = str(exc)
+            else:
+                changes_warning = None
+        except OpenCodeCancelled as exc:
+            # A cancelled task must also stop the runtime-side turn, otherwise the model keeps
+            # spending tokens after the platform has already written the terminal status.
+            outcome = _interrupt_turn(client, base_url, session_id)
+            raise OpenCodeCancelled(f"{exc}; runtime turn interrupt {outcome}") from exc
 
     rows = [row for row in (_assistant_row(message) for message in messages) if row is not None]
+    if not changes:
+        derived = _changes_from_tool_parts(messages, turn_ids)
+        if derived:
+            changes = derived
     for row in rows:
         output = str(row["text"])
         if output:

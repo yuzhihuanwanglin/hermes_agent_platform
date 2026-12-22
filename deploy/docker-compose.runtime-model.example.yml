@@ -1,0 +1,21 @@
+# Runtime model wiring override: points each OpenCode container's model token at the vendor the
+# config volume's ``opencode.json`` declares. OpenCode 1.19.6 ignores ``OPENCODE_CONFIG_CONTENT``, so
+# the endpoint lives in the config volume and only the token is injected here.
+#
+# Use it when the runtime's model is a vendor key the platform already stores:
+#
+#     RUNTIME_MODEL_API_KEY="$(cat ~/.hermes-oc/runtime-model.env | cut -d= -f2-)" \
+#       docker compose -p hermes-oc --env-file ~/.hermes-oc/deploy.env \
+#       -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml \
+#       -f deploy/docker-compose.runtime-model.example.yml up -d
+#
+# Without the variable each service keeps whatever the base files already pass it, so this file alone
+# changes nothing. The token value never enters the repository.
+services:
+  opencode:
+    environment:
+      OPENAI_API_KEY: ${RUNTIME_MODEL_API_KEY-${OPENCODE_AGENT_DEFAULT_API_KEY:-}}
+
+  opencode-agent-2:
+    environment:
+      OPENAI_API_KEY: ${RUNTIME_MODEL_API_KEY-${OPENCODE_AGENT_2_API_KEY:-}}

@@ -1586,14 +1586,16 @@ def test_sync_task_reports_the_answering_vendor_after_a_failover(monkeypatch):
     assert _register_vendor(primary, fallback_providers=[backup]).status_code == 201
     api_key, agent_id = _vendor_agent("Chain Vendor", f"{REG}-chain-key-1", primary)
 
-    def fake_post(url, **kwargs):
-        if primary in url:
+    monkeypatch.setattr("app.providers.settings.model_provider_allow_private_networks", True)
+
+    def fake_send(request, **kwargs):
+        if primary in str(request.url):
             return httpx.Response(
                 500, text="vendor is down", request=httpx.Request("POST", "http://vendor.invalid:9/v1/chat/completions")
             )
         return _vendor_answer("m1", "answered by the backup")
 
-    with patch("app.providers.httpx.post", side_effect=fake_post) as post:
+    with patch("app.providers.httpx.Client.send", side_effect=fake_send) as send:
         task = client.post(
             "/v1/tasks",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -1620,7 +1622,7 @@ def test_sync_task_reports_the_answering_vendor_after_a_failover(monkeypatch):
         },
         {"provider": backup, "model": "m1", "outcome": "succeeded"},
     ]
-    assert [call.args[0] for call in post.call_args_list] == [
+    assert [str(call.args[0].url) for call in send.call_args_list] == [
         f"http://vendor.invalid:9/{primary}/v1/chat/completions",
         f"http://vendor.invalid:9/{backup}/v1/chat/completions",
     ]
@@ -1655,7 +1657,8 @@ def test_model_route_overrides_the_agents_vendor_for_one_task(monkeypatch):
         ),
     )
 
-    with patch("app.providers.httpx.post", return_value=_vendor_answer("m2", "routed answer")) as post:
+    monkeypatch.setattr("app.providers.settings.model_provider_allow_private_networks", True)
+    with patch("app.providers.httpx.Client.send", return_value=_vendor_answer("m2", "routed answer")) as send:
         task = client.post(
             "/v1/tasks",
             headers={"Authorization": f"Bearer {api_key}"},
@@ -1672,8 +1675,9 @@ def test_model_route_overrides_the_agents_vendor_for_one_task(monkeypatch):
     assert body["result"]["output"] == "routed answer"
     assert body["result"]["provider"] == selected
     # The routing rule's vendor is dialled with its own token, never the Agent's.
-    assert post.call_args.args[0] == f"http://vendor.invalid:9/{selected}/v1/chat/completions"
-    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {selected}-token"
+    sent = send.call_args.args[0]
+    assert str(sent.url) == f"http://vendor.invalid:9/{selected}/v1/chat/completions"
+    assert sent.headers["Authorization"] == f"Bearer {selected}-token"
     db = SessionLocal()
     try:
         snapshot = db.query(Task).filter(Task.id == body["id"]).one().config_snapshot
@@ -1697,7 +1701,7 @@ def test_task_without_any_vendor_token_is_refused_and_names_both_columns(monkeyp
     assert _register_vendor(keyless, api_token=None).status_code == 201
     api_key, agent_id = _vendor_agent("Keyless Vendor", f"{REG}-keyless-key-1", keyless)
 
-    with patch("app.providers.httpx.post", side_effect=AssertionError("must not dial")) as post:
+    with patch("app.providers.httpx.Client.send", side_effect=AssertionError("must not dial")) as post:
         task = client.post(
             "/v1/tasks",
             headers={"Authorization": f"Bearer {api_key}"},

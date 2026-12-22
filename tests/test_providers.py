@@ -37,6 +37,18 @@ from app.providers import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _vendor_stubs_stay_diallable(monkeypatch):
+    """The dial-time screen has its own cases; here the transport doubles must stay in charge.
+
+    Every stub vendor in this file is deliberately a loopback listener or a reserved hostname,
+    which the screen refuses before a byte leaves. Opening the escape switch keeps the doubles
+    authoritative without touching the two cases that grade the switch itself.
+    """
+
+    monkeypatch.setattr(settings, "model_provider_allow_private_networks", True)
+
+
 def test_chat_completion_calls_openai_compatible_api(monkeypatch):
     monkeypatch.setattr("app.providers.settings.openai_api_key", "test-key")
     monkeypatch.setattr("app.providers.settings.openai_api_base", "https://models.example/v1")
@@ -51,7 +63,7 @@ def test_chat_completion_calls_openai_compatible_api(monkeypatch):
         request=httpx.Request("POST", "https://models.example/v1/chat/completions"),
     )
 
-    with patch("app.providers.httpx.post", return_value=provider_response) as post:
+    with patch("app.providers.httpx.Client.send", return_value=provider_response) as send:
         result = chat_completion(
             model="test-model",
             prompt="Say hello",
@@ -67,7 +79,7 @@ def test_chat_completion_calls_openai_compatible_api(monkeypatch):
 
     assert result["output"] == "Hello from model"
     assert result["usage"]["total_tokens"] == 7
-    payload = post.call_args.kwargs["json"]
+    payload = json.loads(send.call_args.args[0].content)
     assert payload["model"] == "test-model"
     assert payload["messages"][-1]["content"] == "Say hello"
     assert payload["temperature"] == 0.2
@@ -92,7 +104,7 @@ def test_chat_completion_uses_selected_agent_provider_credentials(monkeypatch):
         api_key="agent-private-token",
     )
 
-    with patch("app.providers.httpx.post", return_value=provider_response) as post:
+    with patch("app.providers.httpx.Client.send", return_value=provider_response) as send:
         result = chat_completion(
             model="qwen-plus",
             prompt="Say hello",
@@ -100,10 +112,9 @@ def test_chat_completion_uses_selected_agent_provider_credentials(monkeypatch):
         )
 
     assert result["output"] == "Hello from Qwen"
-    assert post.call_args.args[0] == (
-        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
-    )
-    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer agent-private-token"
+    sent = send.call_args.args[0]
+    assert str(sent.url) == ("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
+    assert sent.headers["Authorization"] == "Bearer agent-private-token"
 
 
 def test_create_embedding_calls_openai_compatible_api(monkeypatch):
@@ -117,11 +128,11 @@ def test_create_embedding_calls_openai_compatible_api(monkeypatch):
         request=httpx.Request("POST", "https://models.example/v1/embeddings"),
     )
 
-    with patch("app.providers.httpx.post", return_value=provider_response) as post:
+    with patch("app.providers.httpx.Client.send", return_value=provider_response) as send:
         result = create_embedding("A stable user preference")
 
     assert result == vector
-    assert post.call_args.kwargs["json"] == {
+    assert json.loads(send.call_args.args[0].content) == {
         "model": "embedding-model",
         "input": "A stable user preference",
         "dimensions": 1536,
@@ -433,12 +444,14 @@ def test_failover_result_is_attributed_to_the_vendor_that_answered(db, caplog):
     chain = attempt_chain(db, credentials, "m1")
     called = []
 
-    def fake_post(url, **kwargs):
-        called.append(url)
-        return _refusal() if f"{TEST_VENDOR}slow" in url else _answer("m2", "answered by the fallback")
+    def fake_send(request, **kwargs):
+        called.append(str(request.url))
+        return (
+            _refusal() if f"{TEST_VENDOR}slow" in str(request.url) else _answer("m2", "answered by the fallback")
+        )
 
     caplog.set_level(logging.INFO, logger="hermes.audit")
-    with patch("app.providers.httpx.post", side_effect=fake_post):
+    with patch("app.providers.httpx.Client.send", side_effect=fake_send):
         result, ledger = chat_completion_with_failover(db, chain, prompt="hello")
 
     assert result["output"] == "answered by the fallback"
@@ -465,14 +478,14 @@ def test_every_attempt_failing_reports_each_attempt_once(db):
     first = _vendor(db, f"{TEST_VENDOR}p1", models=["m1"], api_key_encrypted=encrypt_credential("t1"),
                     fallback_providers=[f"{TEST_VENDOR}p2"])
     chain = attempt_chain(db, credentials_for_row(db, first), "m1")
-    with patch("app.providers.httpx.post", return_value=_refusal()) as post:
+    with patch("app.providers.httpx.Client.send", return_value=_refusal()) as send:
         with pytest.raises(ModelProviderError) as excinfo:
             chat_completion_with_failover(db, chain, prompt="hello")
     message = str(excinfo.value)
     assert "All 2 provider attempt(s) failed" in message
     assert f"{TEST_VENDOR}p1/m1=failed" in message
     assert f"{TEST_VENDOR}p2/m1=failed" in message
-    assert post.call_count == 2
+    assert send.call_count == 2
 
 
 def test_vendor_without_a_token_is_never_dialled(db):
@@ -480,10 +493,10 @@ def test_vendor_without_a_token_is_never_dialled(db):
     dialled = _vendor(db, f"{TEST_VENDOR}dial", models=["m1"], api_key_encrypted=encrypt_credential("t"),
                       fallback_providers=[f"{TEST_VENDOR}nokey"])
     chain = attempt_chain(db, credentials_for_row(db, dialled), "m1")
-    with patch("app.providers.httpx.post", return_value=_refusal()) as post:
+    with patch("app.providers.httpx.Client.send", return_value=_refusal()) as send:
         with pytest.raises(ModelProviderError, match="All 1 provider attempt"):
             chat_completion_with_failover(db, chain, prompt="hello")
-    assert post.call_count == 1
+    assert send.call_count == 1
 
 
 def test_stream_switches_vendors_only_before_the_first_chunk(db):

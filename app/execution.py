@@ -188,6 +188,7 @@ def execute_task(
                     workspace=agent.coding_workspace,
                     model=model,
                     runtime_provider_ref=credentials.runtime_provider_ref,
+                    task_attempt=attempt,
                 )
 
             if backend == "opencode":

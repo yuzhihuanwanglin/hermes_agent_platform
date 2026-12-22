@@ -8,6 +8,7 @@ import yaml
 
 from app.config import settings
 from app.opencode import (
+    OpenCodeCancelled,
     OpenCodeError,
     OpenCodeModelFailure,
     OpenCodeStreamFailure,
@@ -16,6 +17,7 @@ from app.opencode import (
     opencode_completion,
     opencode_interrupt,
     opencode_runtime_health,
+    session_id_for,
 )
 
 
@@ -105,8 +107,11 @@ class FakeClient:
         self.event_shape = "legacy"
         self.message_shape = "legacy"
         self.timeout_url_suffix = None
+        self.events_yielded = 0
 
     def events(self, session_id, prompt_id):
+        if self.event_shape == "v1_multistep":
+            return self._v1_multistep_events(session_id, prompt_id)
         if self.event_shape == "v2":
             return FakeEventResponse._v2_events(session_id, prompt_id)
         if self.event_shape == "v2_failed":
@@ -136,6 +141,24 @@ class FakeClient:
                 "sessionID": session_id,
                 "info": {**assistant, "time": {"created": 1, "completed": 2}}}},
         ]
+
+    def _v1_multistep_events(self, session_id, prompt_id):
+        """One turn whose first assistant message is a tool step: it reports time.completed early."""
+        base = {"sessionID": session_id}
+        step_row = {"id": "msg_step_one", "role": "assistant", "parentID": prompt_id}
+        final_row = {"id": "msg_step_two", "role": "assistant", "parentID": prompt_id}
+        events = [
+            {"type": "message.updated", "properties": {
+                **base, "info": {**step_row, "time": {"created": 1, "completed": 2}}}},
+            {"type": "message.part.delta", "properties": {
+                **base, "messageID": "msg_step_two", "field": "text", "delta": "Final answer"}},
+            {"type": "message.updated", "properties": {
+                **base, "info": {**final_row, "time": {"created": 3, "completed": 4}}}},
+            {"type": "session.idle", "properties": base},
+        ]
+        for event in events:
+            self.events_yielded += 1
+            yield event
 
     def v2_rows(self):
         return [
@@ -192,6 +215,22 @@ class FakeClient:
                         "finish": "error",
                         "error": {"type": "unknown", "message": "HTTP transport failed"},
                     }
+                return httpx.Response(200, json={"data": rows}, request=request)
+            if self.message_shape == "v1_multistep":
+                rows = [
+                    {
+                        "info": {"role": "assistant", "cost": 0.25,
+                                 "tokens": {"input": 12, "output": 8}},
+                        "parts": [{"type": "text", "text": "Final answer"}],
+                    },
+                    {
+                        "info": {"role": "assistant", "cost": 0.1,
+                                 "tokens": {"input": 6, "output": 3}},
+                        "parts": [{"type": "text", "text": "Reading the file."}],
+                    },
+                ]
+                if self.events_yielded < 3:
+                    rows = rows[1:]
                 return httpx.Response(200, json={"data": rows}, request=request)
             return httpx.Response(
                 200,
@@ -278,6 +317,33 @@ def test_opencode_completion_creates_idempotent_session_prompt_and_returns_text(
     )
     assert isinstance(client.diff_response_json, list), "OpenCode 1.19.6 returns the diff as a bare array"
     assert result["warnings"] == []
+
+
+def test_opencode_completion_waits_for_idle_after_an_intermediate_completed_step(monkeypatch):
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_model", "openai/gpt-4.1")
+    client = FakeClient()
+    client.event_shape = "v1_multistep"
+    client.message_shape = "v1_multistep"
+    text_deltas = []
+
+    with patch("app.opencode.httpx.Client", return_value=client):
+        result = opencode_completion(
+            tenant_id="tenant-1",
+            agent_id="agent-1",
+            external_session_id="session-1",
+            task_id="task-multistep",
+            prompt="Fix the bug",
+            opencode_base_url="http://opencode:4096/",
+            on_text_delta=text_deltas.append,
+        )
+
+    assert client.events_yielded == 4, (
+        "time.completed on the tool step must not close the stream; the turn ends on session.idle"
+    )
+    assert "".join(text_deltas) == "Final answer"
+    assert result["output"] == "Final answer"
+    assert result["cost"] == 0.25
 
 
 def test_opencode_completion_reads_v2_events_and_flat_assistant_row(monkeypatch):
@@ -766,3 +832,75 @@ def test_a_multi_segment_name_outside_the_registry_stays_one_bare_model(monkeypa
         "providerID": "hermes",
         "id": "a/b/c",
     }
+
+def _run_cancel_case(monkeypatch, *, interrupt_status, cancel_mid_stream):
+    """Drive one cancelled turn and return the fake client so the caller can read the call order."""
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_model", "openai/gpt-4.1")
+    monkeypatch.setattr(settings, "opencode_turn_timeout_seconds", 240)
+    monkeypatch.setattr(settings, "opencode_health_timeout_seconds", 5)
+    client = FakeClient()
+    client.interrupt_status = interrupt_status
+
+    def raise_when_streamed(delta):
+        if delta:
+            raise OpenCodeCancelled("OpenCode task was cancelled")
+
+    with patch("app.opencode.httpx.Client", return_value=client):
+        with pytest.raises(OpenCodeCancelled) as excinfo:
+            opencode_completion(
+                tenant_id="tenant-1",
+                agent_id="agent-1",
+                external_session_id="session-1",
+                task_id="task-cancel",
+                prompt="Fix the bug",
+                opencode_base_url="http://opencode:4096/",
+                cancelled_check=(lambda: False) if cancel_mid_stream else (lambda: True),
+                on_text_delta=raise_when_streamed if cancel_mid_stream else None,
+            )
+    return client, excinfo
+
+
+def test_a_cancel_seen_mid_stream_also_interrupts_the_runtime_turn(monkeypatch):
+    client, excinfo = _run_cancel_case(monkeypatch, interrupt_status=204, cancel_mid_stream=True)
+
+    assert [call[1].rsplit("/", 1)[-1] for call in client.calls] == ["session", "prompt", "interrupt"], (
+        "the cancelled turn must release the runtime side turn and stop before reading messages back"
+    )
+    assert "interrupt accepted" in str(excinfo.value)
+
+
+def test_a_cancel_seen_before_submission_still_releases_the_runtime_turn(monkeypatch):
+    client, excinfo = _run_cancel_case(monkeypatch, interrupt_status=200, cancel_mid_stream=False)
+
+    assert [call[1].rsplit("/", 1)[-1] for call in client.calls] == ["session", "interrupt"]
+    assert "before prompt submission" in str(excinfo.value)
+    assert "interrupt accepted" in str(excinfo.value)
+
+
+def test_an_uncancelled_turn_never_interrupts_the_runtime(monkeypatch):
+    # Negative control for the two cases above: without a cancel the interrupt route stays unused.
+    monkeypatch.setattr(settings, "opencode_password", "test-password")
+    monkeypatch.setattr(settings, "opencode_model", "openai/gpt-4.1")
+    monkeypatch.setattr(settings, "opencode_turn_timeout_seconds", 240)
+    client = FakeClient()
+    with patch("app.opencode.httpx.Client", return_value=client):
+        result = opencode_completion(
+            tenant_id="tenant-1",
+            agent_id="agent-1",
+            external_session_id="session-1",
+            task_id="task-no-cancel",
+            prompt="Fix the bug",
+            opencode_base_url="http://opencode:4096/",
+            cancelled_check=lambda: False,
+        )
+    assert result["output"] == "Implemented successfully"
+    assert not any(call[1].endswith("/interrupt") for call in client.calls)
+
+
+def test_two_agents_never_share_one_runtime_session():
+    first = session_id_for("tenant-1", "agent-1")
+    second = session_id_for("tenant-1", "agent-2")
+    other_tenant = session_id_for("tenant-2", "agent-1")
+    assert len({first, second, other_tenant}) == 3
+    assert session_id_for("tenant-1", "agent-1", "chat-9") not in {first, second, other_tenant}

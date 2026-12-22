@@ -143,6 +143,8 @@ Compose 默认固定到已验证的 OpenCode `1.19.6`；升级时应显式修改
 
 编程 SSE 连接 OpenCode 全局事件流并发送 `event: token` 增量，任务完成后发送 `event: result`；任务状态仍可通过任务 API 查询。工作区路径一致性不再依赖人工核对，由 `GET /v1/admin/agents/{agent_id}/coding-runtime` 的 `workspace_evidence` 给出两侧读数与判定结论；判定为 `unverified` 只表示该 Agent 还没有在 OpenCode 里创建过会话，跑过一次编程任务后即可复读到实际目录。
 
+部署后另有一次全量对账：`python scripts/check_workspace_mounts.py --project <compose 项目名>`（只读，不写库、不改容器）逐条比较登记的 `agents.coding_workspace` 与该 Agent 对应 OpenCode 容器的实际 bind mount 源目录，输出 `OK=<一致数> DRIFT=<不一致数> UNPROVEN=<无法取证数>`，只要 DRIFT 或 UNPROVEN 非零就退出码 1，可直接作为部署验收步骤；它按 compose 标签 `com.docker.compose.service` 与网络别名定位容器，不按容器名猜。
+
 ## 幂等、回调出网与数据完整性
 
 - 幂等键有数据库兜底：`Idempotency-Key` 写入 `tasks.idempotency_key`，迁移 `20261217_010` 建 `uq_tasks_tenant_idempotency` 部分唯一索引（同租户、键非空时唯一）。并发提交同一把键时，后到的插入被索引拒绝，接口回滚后按 `created_at, id` 取最早那条返回，不再抛 500，也不会产生两条同键任务。迁移前已存在的重复键，保留最早一条、其余置空键，任务行与结果都不删。

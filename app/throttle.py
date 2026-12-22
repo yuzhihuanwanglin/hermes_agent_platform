@@ -75,7 +75,6 @@ class SlidingWindow:
 
 
 _credential_failures = SlidingWindow()
-_credential_failures = SlidingWindow()
 
 # One sorted set per bucket; the member is the stamp itself, so a window is a count of distinct
 # rejections rather than a single key whose expiry cannot express "the last N seconds".

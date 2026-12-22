@@ -15,7 +15,7 @@ from app.model_ref import ModelRef
 from app.models import Agent, ModelProvider
 from app.observability import audit
 from app.redact import public_error_text, vendor_body
-from app.webhooks import url_is_publicly_routable
+from app.webhooks import pin_public_address, url_is_publicly_routable
 
 
 PLATFORM_PROVIDER_ID = "platform"
@@ -268,6 +268,54 @@ def _transport_failure(credentials: ProviderCredentials, exc: httpx.RequestError
         f"Model provider '{credentials.provider_id}' {kind}",
         spend=_spend_for_transport_error(exc),
     )
+
+
+def _dial_target(
+    url: str,
+    headers: dict[str, str],
+    credentials: ProviderCredentials,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Screen the vendor name when the call is actually made, and dial the address that passed.
+
+    ``validate_base_url`` reads only the text an administrator stored, so a name registered as
+    public and later pointed at a metadata address would still be dialled there. This is the
+    second leg of that screen: resolve once, refuse if the answer is internal, connect to the
+    address that was screened -- the same shape the webhook delivery leg uses. The hostname stays on
+    the wire as ``Host`` plus the TLS server-name, so the vendor still routes the request and the
+    certificate is still checked against the name it was issued for.
+
+    Returns ``(url, headers, request_extensions)``; a refusal happens before a byte is sent.
+    """
+    target, reason = pin_public_address(
+        url, allow_private=settings.model_provider_allow_private_networks
+    )
+    if target is None:
+        raise ProviderRefusal(
+            f"Model provider '{credentials.provider_id}' endpoint was refused before dialling: "
+            f"{reason}. The stored base_url is '{credentials.api_base}'; set "
+            "MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS=true only where the vendor is deliberately a "
+            "service inside this network."
+        )
+    extensions: dict[str, Any] = {}
+    if target.sni_hostname:
+        extensions["sni_hostname"] = target.sni_hostname
+    return target.url, {**headers, **target.headers}, extensions
+
+
+def _vendor_post(
+    url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any],
+    credentials: ProviderCredentials,
+) -> httpx.Response:
+    """One vendor POST, dialed at the screened address and read before the client closes."""
+    dial_url, dial_headers, extensions = _dial_target(url, headers, credentials)
+    with httpx.Client(timeout=settings.model_request_timeout_seconds) as client:
+        request = client.build_request("POST", dial_url, headers=dial_headers, json=payload)
+        request.extensions.update(extensions)
+        return client.send(request)
+
+
 def parameters_for_attempt(
     attempt: "ProviderAttempt",
     parameters: dict[str, Any] | None,
@@ -307,14 +355,14 @@ def _openai_chat(
     }
     url = f"{credentials.api_base.rstrip('/')}/chat/completions"
     try:
-        response = httpx.post(
+        response = _vendor_post(
             url,
-            headers={
+            {
                 "Authorization": f"Bearer {credentials.api_key}",
                 "Content-Type": "application/json",
             },
-            json=payload,
-            timeout=settings.model_request_timeout_seconds,
+            payload,
+            credentials,
         )
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -375,16 +423,22 @@ async def _openai_stream(
         # An OpenAI-compatible stream carries no counters unless the request asks for the
         # final usage frame, so a booked streamed call would always read back as zero tokens.
         payload["stream_options"] = {"include_usage": True}
+    dial_url, dial_headers, dial_extensions = _dial_target(
+        f"{credentials.api_base.rstrip('/')}/chat/completions",
+        {
+            "Authorization": f"Bearer {credentials.api_key}",
+            "Content-Type": "application/json",
+        },
+        credentials,
+    )
     try:
         async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
             async with client.stream(
                 "POST",
-                f"{credentials.api_base.rstrip('/')}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {credentials.api_key}",
-                    "Content-Type": "application/json",
-                },
+                dial_url,
+                headers=dial_headers,
                 json=payload,
+                extensions=dial_extensions,
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")
@@ -434,20 +488,20 @@ def _openai_embedding(
             f"configured (embedding endpoint: {credentials.api_base})"
         )
     try:
-        response = httpx.post(
+        response = _vendor_post(
             f"{credentials.api_base.rstrip('/')}/embeddings",
-            headers={
+            {
                 "Authorization": f"Bearer {credentials.api_key}",
                 "Content-Type": "application/json",
             },
-            json={
+            {
                 "model": model or settings.embedding_model,
                 "input": text,
                 # The pgvector column width is the contract, so pin it on the request
                 # instead of trusting the vendor's default output length.
                 "dimensions": settings.embedding_dimensions,
             },
-            timeout=settings.model_request_timeout_seconds,
+            credentials,
         )
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
@@ -588,12 +642,7 @@ def _anthropic_chat(
     payload = _anthropic_payload(model, prompt, system_prompt, parameters, context, stream=False)
     url = f"{credentials.api_base.rstrip('/')}/v1/messages"
     try:
-        response = httpx.post(
-            url,
-            headers=_anthropic_headers(credentials),
-            json=payload,
-            timeout=settings.model_request_timeout_seconds,
-        )
+        response = _vendor_post(url, _anthropic_headers(credentials), payload, credentials)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
         raise _provider_refusal(credentials, exc.response.status_code, exc.response.text) from exc
@@ -633,11 +682,18 @@ async def _anthropic_stream(
         )
     payload = _anthropic_payload(model, prompt, system_prompt, parameters, context, stream=True)
     url = f"{credentials.api_base.rstrip('/')}/v1/messages"
+    dial_url, dial_headers, dial_extensions = _dial_target(
+        url, _anthropic_headers(credentials), credentials
+    )
     completed = False
     try:
         async with httpx.AsyncClient(timeout=settings.model_request_timeout_seconds) as client:
             async with client.stream(
-                "POST", url, headers=_anthropic_headers(credentials), json=payload
+                "POST",
+                dial_url,
+                headers=dial_headers,
+                json=payload,
+                extensions=dial_extensions,
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", "replace")

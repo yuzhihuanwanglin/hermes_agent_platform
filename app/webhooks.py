@@ -55,45 +55,68 @@ def _literal_address(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Add
 
 
 def resolve_webhook_target(url: str) -> WebhookTarget | None:
+    """The webhook leg's view of :func:`pin_public_address`, gated by its own escape switch."""
+    target, _ = pin_public_address(url, allow_private=settings.webhook_allow_private_networks)
+    return target
+
+
+def pin_public_address(url: str, *, allow_private: bool = False) -> tuple[WebhookTarget | None, str]:
     """Resolve once, screen the answer, and return a target that dials that same address.
 
-    Returning the address rather than a boolean is what closes the rebinding window: the
-    worker never resolves twice, so a name that answers publicly to the checker and privately
-    to the connector cannot get through. The original hostname survives as ``Host`` plus the
+    Returning the address rather than a boolean is what closes the rebinding window: the caller
+    never resolves twice, so a name that answers publicly to the checker and privately to the
+    connector cannot get through. The original hostname survives as ``Host`` plus the
     ``sni_hostname`` extension, which is also what the certificate is verified against.
+
+    The second element names the screen that spoke, so a site that must report a refusal to an
+    operator quotes it instead of guessing. ``allow_private`` stays per call site: the webhook leg
+    and the vendor leg have separate keys and must not inherit each other's.
     """
     parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return None, f"scheme '{parsed.scheme or 'none'}' is not http or https"
+    if not parsed.hostname:
+        return None, "the URL has no host to dial"
     host = _parse_denied_host(url)
     if host is None:
-        return None
+        return None, f"host '{parsed.hostname}' names this machine"
     hostname, port, authority = host
-    if settings.webhook_allow_private_networks:
-        return WebhookTarget(url, {}, None)
+    if allow_private:
+        return WebhookTarget(url, {}, None), ""
     literal = _literal_address(hostname)
     if literal is not None:
-        return None if _is_denied_address(literal) else WebhookTarget(url, {}, None)
+        if _is_denied_address(literal):
+            return None, f"{literal} is a private, loopback, link-local or reserved address"
+        return WebhookTarget(url, {}, None), ""
     try:
         infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
-    except (socket.gaierror, OSError):
-        return None
+    except (socket.gaierror, OSError) as exc:
+        return None, f"'{hostname}' did not resolve ({exc.__class__.__name__})"
     addresses = []
     for info in infos:
         try:
             addresses.append(ipaddress.ip_address(info[4][0]))
         except ValueError:
-            return None
-    if not addresses or any(_is_denied_address(address) for address in addresses):
-        return None
+            return None, f"'{hostname}' resolved to an address this check cannot read"
+    if not addresses:
+        return None, f"'{hostname}' resolved to no address"
+    denied = [address for address in addresses if _is_denied_address(address)]
+    if denied:
+        listed = ", ".join(str(address) for address in denied[:3])
+        return None, f"'{hostname}' resolves to {listed}, which is inside this network"
     address = addresses[0]
     netloc = f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
     scheme = parsed.scheme
     path = parsed.path or "/"
     query = f"?{parsed.query}" if parsed.query else ""
     fragment = f"#{parsed.fragment}" if parsed.fragment else ""
-    return WebhookTarget(
-        f"{scheme}://{netloc}{path}{query}{fragment}",
-        {"Host": authority},
-        hostname if scheme == "https" else None,
+    return (
+        WebhookTarget(
+            f"{scheme}://{netloc}{path}{query}{fragment}",
+            {"Host": authority},
+            hostname if scheme == "https" else None,
+        ),
+        "",
     )
 
 

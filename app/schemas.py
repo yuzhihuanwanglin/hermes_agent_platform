@@ -39,6 +39,7 @@ class AgentCreate(BaseModel):
     description: str | None = None
     system_prompt: str = ""
     model: str = "gpt-4o-mini"
+    provider: str | None = Field(default=None, max_length=60)
     model_parameters: dict[str, Any] = Field(default_factory=dict)
     tools: list[str] = Field(default_factory=list)
     memory_mode: Literal["none", "session", "long_term"] = "session"
@@ -48,12 +49,20 @@ class AgentCreate(BaseModel):
     def validate_model(cls, value: str) -> str:
         return _normalize_model_text(value)
 
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value: str | None) -> str | None:
+        # A blank states nothing, exactly as if the key were absent; it must not read back as a
+        # provider named "" and then fail the catalog check with a name nobody typed.
+        return None if value is None or not value.strip() else value.strip()
+
 
 class AgentUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     description: str | None = None
     system_prompt: str | None = None
     model: str | None = None
+    provider: str | None = Field(default=None, max_length=60)
     model_parameters: dict[str, Any] | None = None
     tools: list[str] | None = None
     memory_mode: Literal["none", "session", "long_term"] | None = None
@@ -63,6 +72,11 @@ class AgentUpdate(BaseModel):
     @classmethod
     def validate_model(cls, value: str | None) -> str | None:
         return None if value is None else _normalize_model_text(value)
+
+    @field_validator("provider")
+    @classmethod
+    def validate_provider(cls, value: str | None) -> str | None:
+        return None if value is None or not value.strip() else value.strip()
 
 
 class AgentModelProviderUpdate(BaseModel):

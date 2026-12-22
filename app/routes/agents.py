@@ -87,11 +87,19 @@ def list_model_providers(db: Session = Depends(get_db)):
 
 @router.post("", response_model=AgentOut, status_code=201)
 def create_agent(payload: AgentCreate, db: Session = Depends(get_db), tenant: Tenant = Depends(get_tenant)):
-    provider_id, model = _normalize_model_input(db, payload.model, PLATFORM_PROVIDER_ID)
+    stated_provider = payload.provider
+    provider_id, model = _normalize_model_input(
+        db, payload.model, stated_provider or PLATFORM_PROVIDER_ID, selected_provider=stated_provider
+    )
     catalog_error = _model_catalog_error(db, model, provider_id)
     if catalog_error is not None:
         raise catalog_error
-    agent = Agent(tenant_id=tenant.id, **payload.model_dump(exclude={"model"}), model=model, model_provider=provider_id)
+    agent = Agent(
+        tenant_id=tenant.id,
+        **payload.model_dump(exclude={"model", "provider"}),
+        model=model,
+        model_provider=provider_id,
+    )
     db.add(agent)
     db.commit()
     db.refresh(agent)
@@ -214,13 +222,28 @@ def update_agent(agent_id: str, payload: AgentUpdate, db: Session = Depends(get_
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
     fields = payload.model_dump(exclude_unset=True)
+    stated_provider = fields.pop("provider", None)
     if "model" in fields:
-        provider_id, model = _normalize_model_input(db, fields["model"], agent.model_provider or PLATFORM_PROVIDER_ID)
+        provider_id, model = _normalize_model_input(
+            db,
+            fields["model"],
+            stated_provider or agent.model_provider or PLATFORM_PROVIDER_ID,
+            selected_provider=stated_provider,
+        )
         catalog_error = _model_catalog_error(db, model, provider_id)
         if catalog_error is not None:
             raise catalog_error
         fields["model"] = model
         fields["model_provider"] = provider_id
+    elif stated_provider is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "provider is applied only together with a model. To move an Agent to another vendor "
+                "under the same model id, use PUT /v1/agents/{agent_id}/model-provider: that route "
+                "also settles which token the new vendor answers with."
+            ),
+        )
     for key, value in fields.items():
         setattr(agent, key, value)
     db.commit()

@@ -14,7 +14,6 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
-from app.config import settings
 from app.database import get_db
 from app.marketplace import (
     MarketplaceError,
@@ -63,7 +62,6 @@ from app.schemas import (
     TenantUsageOut,
     UsageOverviewOut,
 )
-from app.security import api_key_hash
 
 admin_router = APIRouter(prefix="/v1/admin/model-products", tags=["marketplace"])
 admin_marketplace_router = APIRouter(prefix="/v1/admin/marketplace", tags=["marketplace"])
@@ -322,14 +320,14 @@ def tenant_offerings(db: Session = Depends(get_db), tenant: Tenant = Depends(get
 
 
 def _admin_principal() -> str:
-    """A stable non-secret identifier for the administrator key that decides an application.
+    """The attribution written to ``decided_by`` when the administrator decides an application.
 
-    The key itself must never reach a row, so the fingerprint of its hash is stored instead;
-    it changes whenever the administrator key is rotated.
+    A hash-derived fingerprint of the administrator key would travel with every tenant-readable
+    subscription read, and a short unsalted digest is an offline verifiable oracle for a key whose
+    entropy an attacker may guess. There is one administrator identity per deployment, so the
+    label states the role and nothing derivable from the secret.
     """
-    # ``require_admin`` has already compared against this key, so an unset value cannot reach here;
-    # the ``or`` keeps a decision attributable rather than raising mid-write if that ever changes.
-    return f"admin:{api_key_hash(settings.admin_api_key or '')[:12]}"
+    return "admin"
 
 
 def _subscription_rows(db: Session, rows: list[MarketplaceSubscription]) -> list[dict[str, Any]]:

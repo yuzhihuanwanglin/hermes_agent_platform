@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_tenant
 from app.database import get_db
-from app.models import Agent, Tenant
+from app.marketplace import OPEN_CALL_STATUSES
+from app.models import Agent, Task, Tenant
 from app.credentials import CredentialEncryptionError, active_key_version, encrypt_credential
 from app.config import settings
 from app.model_ref import ModelRefError, model_segments
@@ -81,7 +82,10 @@ def _model_catalog_error(db: Session, model: str, provider_id: str) -> HTTPExcep
 
 
 @router.get("/model-providers")
-def list_model_providers(db: Session = Depends(get_db)):
+def list_model_providers(
+    db: Session = Depends(get_db),
+    tenant: Tenant = Depends(get_tenant),
+):
     return {"providers": provider_options(db)}
 
 
@@ -256,5 +260,20 @@ def delete_agent(agent_id: str, db: Session = Depends(get_db), tenant: Tenant = 
     agent = db.query(Agent).filter(Agent.id == agent_id, Agent.tenant_id == tenant.id).first()
     if agent is None:
         raise HTTPException(status_code=404, detail="Agent not found")
+    open_tasks = db.query(Task).filter(
+        Task.agent_id == agent.id,
+        Task.status.in_(OPEN_CALL_STATUSES),
+    ).count()
+    if open_tasks:
+        # Task rows cascade on the agent foreign key, so deleting now would erase ledger rows --
+        # including calls still in flight -- without the tenant asking for it. The administrator
+        # surface guards its deletions the same way.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Agent has {open_tasks} queued or running task(s). Task rows are deleted together "
+                "with the Agent, so cancel those tasks first."
+            ),
+        )
     db.delete(agent)
     db.commit()

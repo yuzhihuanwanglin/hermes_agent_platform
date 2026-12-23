@@ -209,7 +209,7 @@ def list_admin_agents(request: Request, db: Session = Depends(get_db), authoriza
     ]
 
 
-def _workspace_evidence(agent: Agent) -> dict:
+def _workspace_evidence(db: Session, agent: Agent) -> dict:
     """Report every path a coding task can touch so the binding is provable, not assumed."""
     registered = agent.coding_workspace or ""
     root_text = settings.opencode_workspace_root
@@ -222,7 +222,21 @@ def _workspace_evidence(agent: Agent) -> dict:
         host_path = None
         host_exists = False
     expected_directory = session_directory_for(registered)
-    session_id = session_id_for(agent.tenant_id, agent.id)
+    # A coding run without an explicit conversation keys its runtime session on the task row, so
+    # the proof has to read back the session the newest coding task actually used; with no coding
+    # task yet there is nothing to observe, and the nominal key keeps the "not reported" wording.
+    session_source = None
+    for row in (
+        db.query(Task)
+        .filter(Task.agent_id == agent.id)
+        .order_by(Task.created_at.desc(), Task.id.desc())
+        .limit(20)
+        .all()
+    ):
+        if (row.config_snapshot or {}).get("execution_backend") in ("opencode", "hybrid"):
+            session_source = str(row.input.get("session_id") or row.id)
+            break
+    session_id = session_id_for(agent.tenant_id, agent.id, session_source or "default")
     evidence: dict = {
         "registered_workspace": registered or None,
         "workspace_root_configured": root_text,
@@ -287,7 +301,7 @@ def get_agent_coding_runtime(
             "opencode_url": agent.opencode_base_url,
             "status": "unconfigured",
             "detail": None,
-            "workspace_evidence": _workspace_evidence(agent),
+            "workspace_evidence": _workspace_evidence(db, agent),
         }
     try:
         opencode_runtime_health(agent.opencode_base_url)
@@ -304,7 +318,7 @@ def get_agent_coding_runtime(
         "opencode_url": agent.opencode_base_url,
         "status": status,
         "detail": detail,
-        "workspace_evidence": _workspace_evidence(agent),
+        "workspace_evidence": _workspace_evidence(db, agent),
     }
 
 

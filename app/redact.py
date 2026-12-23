@@ -2,9 +2,10 @@
 
 A rejected model call carries the vendor's response body, and that body can hold request
 identifiers, upstream URLs, echoed credentials, or an HTML error page from an intermediate proxy.
-Both exits that surface a failure -- ``tasks.error`` on the task row and the ``event: error`` frame
-of a streamed answer -- are fed from the same helpers, so redaction is one rule with two call sites
-instead of a filter that has to be remembered per route.
+The exits that surface a failure -- ``tasks.error`` on the task row, the ``event: error`` frame of
+a streamed answer, the ``warnings`` column of the published result, and the Webhook payload copied
+from those columns -- are fed from the same helpers, so redaction is one rule with a handful of
+call sites instead of a filter that has to be remembered per route.
 
 Nothing here is a general-purpose secret scanner. It exists for one shape of input: text a vendor
 returned about a call this platform made.

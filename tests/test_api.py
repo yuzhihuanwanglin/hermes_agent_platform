@@ -163,7 +163,10 @@ def test_agent_can_select_provider_model_and_store_token_encrypted(monkeypatch):
     )
     assert settings_response.json()["api_token_configured"] is True
     assert token not in settings_response.text
-    options = client.get("/v1/agents/model-providers").json()["providers"]
+    options = client.get(
+        "/v1/agents/model-providers",
+        headers={"Authorization": "Bearer byok-tenant-api-key-123"},
+    ).json()["providers"]
     qwen_options = next(option for option in options if option["id"] == "qwen")
     assert "qwen-plus" in qwen_options["models"]
 

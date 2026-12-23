@@ -126,6 +126,7 @@ def record_call_usage(
     provider_attempts: list[dict[str, Any]] | None,
     duration_ms: Any,
     charged_product_id: Any = None,
+    billable: bool = True,
 ) -> bool:
     """Book one ledger row for one model call; a failed write never fails the call itself.
 
@@ -134,6 +135,9 @@ def record_call_usage(
     which is why a failover is still a single row.
     ``charged_product_id`` is the product the admission gate judged; without it the row has no
     attribution beyond the answering vendor, so a failover would decrement the wrong ceiling.
+    ``billable=False`` books the call for the request-count ceiling without ever freezing a money
+    figure: a cancelled answer stays unbilled by the owner's rule, while the dial it already spent
+    stops reading as free traffic in the window.
     """
     counters = normalize_usage(usage)
     try:
@@ -147,7 +151,7 @@ def record_call_usage(
         # price computed from invented usage would read back as a call that cost nothing.
         cost = (
             cost_for_call(product, counters["input_tokens"], counters["output_tokens"])
-            if product is not None and counters["vendor_reported_usage"]
+            if billable and product is not None and counters["vendor_reported_usage"]
             else None
         )
         _insert_event(db, {
@@ -203,6 +207,7 @@ def record_usage_event(
     usage: Any,
     provider_attempts: list[dict[str, Any]] | None,
     duration_ms: Any,
+    billable: bool = True,
 ) -> bool:
     """``record_call_usage`` for a call made on behalf of a task row.
 
@@ -220,4 +225,5 @@ def record_usage_event(
         usage=usage,
         provider_attempts=provider_attempts,
         duration_ms=duration_ms,
+        billable=billable,
     )

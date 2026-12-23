@@ -26,7 +26,7 @@ from app.providers import (
 )
 from app.redact import public_error_text
 from app.routing import max_mixed_request_steps
-from app.usage import record_usage_event
+from app.usage import attempted_vendor_calls, record_usage_event
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +79,12 @@ def _opencode_attachments(db: Session, task: Task) -> list[dict[str, object]]:
     return attachments
 
 
+def _carried_attempts(exc: BaseException, collected: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Append what a stopped failover chain recorded to the attempts earlier steps already kept."""
+    carried = getattr(exc, "provider_attempts", None)
+    return collected + (carried if isinstance(carried, list) else [])
+
+
 def execute_task(
     db: Session,
     task: Task,
@@ -101,6 +107,43 @@ def execute_task(
     task.started_at = utcnow()
     task.progress = 10
     db.commit()
+
+    def cancellation_requested() -> bool:
+        db.refresh(task)
+        return task.status == "cancelled"
+
+    def book_cancelled_call(
+        attempts: list[dict[str, object]],
+        usage: object,
+        reported_provider: object,
+        *,
+        dial_confirmed: bool = False,
+    ) -> None:
+        """A cancelled call that already dialled a vendor keeps its quota spend.
+
+        The row books the vendor-reported counters and never a money figure, so the owner's rule
+        that a cancelled answer is not billed stands, while the dial that happened stops reading
+        as free traffic in the window. A cancel that fired before any dial touches the vendor
+        books nothing, which is what keeps the reservation refund for queued rows.
+        """
+        dialled = dial_confirmed or attempted_vendor_calls(attempts) > 0
+        if not dialled:
+            partial = task.result if isinstance(task.result, dict) else {}
+            dialled = bool(partial.get("partial_output"))
+        if not dialled:
+            return
+        record_usage_event(
+            db,
+            task,
+            reported_provider=reported_provider,
+            model_ref=model,
+            usage=usage,
+            provider_attempts=attempts,
+            duration_ms=round((time.monotonic() - started_clock) * 1000),
+            billable=False,
+        )
+        db.commit()
+
     tier_decisions = []
     provider_attempts: list[dict[str, object]] = []
     logger.info(
@@ -127,10 +170,6 @@ def execute_task(
                 or task.config_snapshot.get("coding_workspace") != agent.coding_workspace
             ):
                 raise ValueError("OpenCode runtime configuration changed after the task was queued")
-
-            def cancellation_requested() -> bool:
-                db.refresh(task)
-                return task.status == "cancelled"
 
             def persist_text_delta(delta: str) -> None:
                 if not delta:
@@ -184,7 +223,10 @@ def execute_task(
                 return opencode_completion(
                     tenant_id=task.tenant_id,
                     agent_id=agent.id,
-                    external_session_id=str(task.input.get("session_id") or "default"),
+                    # An explicit conversation keeps its runtime session; without one the row id
+                    # isolates this run, so a sibling task on the same Agent can neither have its
+                    # answer harvested early nor have its turn interrupted by this task's cancel.
+                    external_session_id=str(task.input.get("session_id") or task.id),
                     task_id=prompt_task_id or task.id,
                     prompt=contextual_prompt,
                     opencode_base_url=base_url,
@@ -225,6 +267,9 @@ def execute_task(
                 for step_index, step in enumerate(execution_plan, start=1):
                     db.refresh(task)
                     if task.status == "cancelled":
+                        book_cancelled_call(
+                            provider_attempts, usage, "hybrid", dial_confirmed=bool(outputs)
+                        )
                         return False
                     step_prompt = step["prompt"]
                     if outputs:
@@ -263,6 +308,7 @@ def execute_task(
                                 tier_decision,
                             ),
                             context=context,
+                            cancelled_check=cancellation_requested,
                         )
                         provider_attempts.extend(step_ledger.as_dict())
                     part_usage = part.get("usage")
@@ -314,12 +360,19 @@ def execute_task(
                     tier_decision,
                 ),
                 context=context,
+                cancelled_check=cancellation_requested,
             )
             provider_attempts = ledger.as_dict()
         else:
             raise ValueError(f"Unknown task execution backend: {backend}")
         db.refresh(task)
         if task.status == "cancelled":
+            book_cancelled_call(
+                provider_attempts,
+                result.get("usage") if isinstance(result, dict) else None,
+                result.get("provider") if isinstance(result, dict) else None,
+                dial_confirmed=True,
+            )
             return False
         task.progress = 100
         task.status = "succeeded"
@@ -383,6 +436,7 @@ def execute_task(
     except SoftTimeLimitExceeded as exc:
         db.refresh(task)
         if task.status == "cancelled":
+            book_cancelled_call(_carried_attempts(exc, provider_attempts), None, backend)
             return False
         task.status = "timed_out"
         task.error = (
@@ -414,6 +468,7 @@ def execute_task(
     except Exception as exc:
         db.refresh(task)
         if task.status == "cancelled":
+            book_cancelled_call(_carried_attempts(exc, provider_attempts), None, backend)
             return False
         # ``tasks.error`` is what a tenant polls and what a Webhook delivers, so it carries the
         # redacted text; the audit row keeps the vendor wording for whoever has to diagnose it.

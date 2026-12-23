@@ -9,6 +9,7 @@ import httpx
 from app.config import settings
 from app.model_ref import ModelRefError, model_segments
 from app.providers import builtin_ids
+from app.redact import vendor_body
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,9 @@ def _request(client: httpx.Client, method: str, url: str, **kwargs) -> httpx.Res
         response = client.request(method, url, **kwargs)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:500]
+        # Screened at the source: this excerpt travels into OpenCodeError text, which lands in
+        # tenant-visible warning rows and task error columns, not only in the operator log.
+        detail = vendor_body(exc.response.text)
         raise OpenCodeError(
             f"OpenCode returned HTTP {exc.response.status_code}: {detail}",
             status_code=exc.response.status_code,
@@ -345,7 +348,7 @@ def _prompt_with_events(
                 if completed:
                     break
     except httpx.HTTPStatusError as exc:
-        detail = exc.response.text[:500]
+        detail = vendor_body(exc.response.text)
         raise OpenCodeStreamFailure(
             f"OpenCode event stream returned HTTP {exc.response.status_code}: {detail}",
             status_code=exc.response.status_code,

@@ -128,6 +128,25 @@ def execute_task_by_id(self, task_id: str) -> None:
             db.refresh(task)
             if task.status == "cancelled":
                 return
+            if task.status == "failed" and self.request.retries + 1 >= attempts:
+                # The last attempt: execute_task already wrote and committed the failed row before
+                # re-raising, so the suppression below is the only branch left and the notification
+                # would never fire. terminate() skips the status write for an already-settled row
+                # and still delivers the Webhook, which is what the documented promise -- terminal
+                # delivery once attempts are exhausted -- needs on the real failure path.
+                logger.warning(
+                    "Final task attempt settled the row as failed before raising; delivering the "
+                    "notification without re-writing status",
+                    extra={
+                        "task_id": task.id,
+                        "tenant_id": task.tenant_id,
+                        "agent_id": task.agent_id,
+                        "attempt": self.request.retries + 1,
+                        "max_attempts": attempts,
+                    },
+                )
+                terminate(db, task, "failed", task.error)
+                return
             if task.status not in OPEN_CALL_STATUSES:
                 # The row already carries a terminal answer, so re-running the task would dial a
                 # vendor a second time for a result that is already published and already booked.

@@ -45,12 +45,22 @@ class ModelProviderError(RuntimeError):
     ``spend`` states whether the platform can prove the vendor was never paid for it. Anything
     raised before a byte is sent is ``SPEND_NONE``; a timeout, a truncation, a 5xx or an
     unparseable success body is ``SPEND_UNKNOWN`` and must not be re-dialled elsewhere.
+    ``provider_attempts`` carries the ledger as it stood when the chain stopped, so a caller
+    settling a cancelled task can tell a dialled vendor from a skipped one.
     """
 
-    def __init__(self, message: str, *, spend: str = SPEND_UNKNOWN, status_code: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        spend: str = SPEND_UNKNOWN,
+        status_code: int | None = None,
+        attempts: list[dict[str, Any]] | None = None,
+    ) -> None:
         super().__init__(message)
         self.spend = spend
         self.status_code = status_code
+        self.provider_attempts = attempts
 
 
 class ProviderRefusal(ModelProviderError):
@@ -290,9 +300,12 @@ def _dial_target(
         url, allow_private=settings.model_provider_allow_private_networks
     )
     if target is None:
+        # This text travels into the attempt ledger and the tenant-readable task error, so it names
+        # the row but never the stored endpoint; the registry on the administrator surface is where
+        # an operator reads the base_url itself.
         raise ProviderRefusal(
             f"Model provider '{credentials.provider_id}' endpoint was refused before dialling: "
-            f"{reason}. The stored base_url is '{credentials.api_base}'; set "
+            f"{reason}. Check the base_url registered for this provider, and set "
             "MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS=true only where the vendor is deliberately a "
             "service inside this network."
         )
@@ -625,6 +638,18 @@ def _anthropic_usage(usage: Any) -> dict[str, int]:
     }
 
 
+def _anthropic_messages_url(api_base: str) -> str:
+    """Join the Messages endpoint once, whichever base-url convention the row follows.
+
+    The vendor's canonical form is a bare host with the version segment appended here, while
+    consoles commonly publish the versioned prefix ending in ``/v1``; blindly appending to such a
+    base dials ``/v1/v1/messages``, and the resulting 404 is absorbed by the fallback chain instead
+    of surfacing the wiring mistake.
+    """
+    base = api_base.rstrip("/")
+    return f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
+
+
 def _anthropic_chat(
     model: str,
     prompt: str,
@@ -640,7 +665,7 @@ def _anthropic_chat(
             "token or the Agent token for this Messages-protocol vendor"
         )
     payload = _anthropic_payload(model, prompt, system_prompt, parameters, context, stream=False)
-    url = f"{credentials.api_base.rstrip('/')}/v1/messages"
+    url = _anthropic_messages_url(credentials.api_base)
     try:
         response = _vendor_post(url, _anthropic_headers(credentials), payload, credentials)
         response.raise_for_status()
@@ -681,7 +706,7 @@ async def _anthropic_stream(
             "token or the Agent token for this Messages-protocol vendor"
         )
     payload = _anthropic_payload(model, prompt, system_prompt, parameters, context, stream=True)
-    url = f"{credentials.api_base.rstrip('/')}/v1/messages"
+    url = _anthropic_messages_url(credentials.api_base)
     dial_url, dial_headers, dial_extensions = _dial_target(
         url, _anthropic_headers(credentials), credentials
     )
@@ -913,9 +938,9 @@ def model_catalog_refs(db: Session) -> list[ModelRef]:
 def provider_options(db: Session) -> list[dict[str, Any]]:
     """The vendors a tenant may choose, and nothing about how the platform reaches them.
 
-    This payload answers an unauthenticated catalog read, so it stops at the choice itself: the
-    endpoint, protocol, credential state and fallback chain belong to ``ModelProviderOut`` on the
-    administrator surface, where every route is key-gated.
+    The route serving this is key-gated like every other ``/v1`` surface, and the payload still
+    stops at the choice itself: the endpoint, protocol, credential state and fallback chain belong
+    to ``ModelProviderOut`` on the administrator surface, where every route is admin-gated.
     """
     return [
         {
@@ -1201,6 +1226,13 @@ def model_attempts(
     return credentials, attempt_chain(db, credentials, model)
 
 
+def _skip_remaining(pending: list[ProviderAttempt], start: int) -> None:
+    """Mark the un-dialled tail of a chain so the ledger shows why nothing after it ran."""
+    for attempt in pending[start:]:
+        attempt.outcome = "skipped"
+        attempt.detail = "not dialled because the task was cancelled before this point"
+
+
 def chat_completion_with_failover(
     db: Session,
     chain: list[ProviderAttempt],
@@ -1209,10 +1241,20 @@ def chat_completion_with_failover(
     system_prompt: str = "",
     parameters: dict[str, Any] | None = None,
     context: list[dict[str, str]] | None = None,
+    cancelled_check: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, Any], AttemptLedger]:
     ledger = AttemptLedger(list(chain))
     pending = [attempt for attempt in ledger.attempts if attempt.credentials is not None]
     for index, attempt in enumerate(pending):
+        if index and cancelled_check is not None and cancelled_check():
+            _skip_remaining(pending, index)
+            raise ModelProviderError(
+                f"The task was cancelled, so provider {index + 1}/{len(pending)} "
+                f"({attempt.provider_id}/{attempt.model}) and the rest of the chain were not "
+                f"dialled: {_summarise(ledger)}",
+                spend=SPEND_NONE,
+                attempts=ledger.as_dict(),
+            )
         try:
             result = chat_completion(
                 model=attempt.model,
@@ -1242,11 +1284,13 @@ def chat_completion_with_failover(
                     f"no further provider was dialled; the call may need reconciling against "
                     f"'{attempt.provider_id}': {_summarise(ledger)}",
                     spend=SPEND_UNKNOWN,
+                    attempts=ledger.as_dict(),
                 ) from exc
             if index + 1 >= len(pending):
                 raise ModelProviderError(
                     f"All {len(pending)} provider attempt(s) failed: {_summarise(ledger)}",
                     spend=exc.spend,
+                    attempts=ledger.as_dict(),
                 ) from exc
             audit(
                 "model_provider_failover",
@@ -1271,10 +1315,22 @@ async def chat_completion_stream_with_failover(
     context: list[dict[str, str]] | None = None,
     on_attempt: Callable[[AttemptLedger], None] | None = None,
     on_usage: Callable[[dict[str, Any]], None] | None = None,
+    cancelled_check: Callable[[], bool] | None = None,
 ) -> AsyncIterator[str]:
     ledger = AttemptLedger(list(chain))
     pending = [attempt for attempt in ledger.attempts if attempt.credentials is not None]
     for index, attempt in enumerate(pending):
+        if index and cancelled_check is not None and cancelled_check():
+            _skip_remaining(pending, index)
+            if on_attempt:
+                on_attempt(ledger)
+            raise ModelProviderError(
+                f"The task was cancelled, so provider {index + 1}/{len(pending)} "
+                f"({attempt.provider_id}/{attempt.model}) and the rest of the chain were not "
+                f"dialled: {_summarise(ledger)}",
+                spend=SPEND_NONE,
+                attempts=ledger.as_dict(),
+            )
         emitted = False
         try:
             async for chunk in chat_completion_stream(
@@ -1317,6 +1373,7 @@ async def chat_completion_stream_with_failover(
                     + stop_reason
                     + f": {_summarise(ledger)}",
                     spend=exc.spend,
+                    attempts=ledger.as_dict(),
                 ) from exc
             audit(
                 "model_provider_failover",

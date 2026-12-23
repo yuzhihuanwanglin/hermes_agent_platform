@@ -551,6 +551,187 @@ def test_the_meter_needs_no_increment_from_the_process_that_books():
     assert booked[world["cost"]] - before.get(world["cost"], 0.0) == 14.0
 
 
+def test_the_first_booked_row_wins_from_either_exit_order():
+    """A cancel exit and a redelivered answer race the same task row; the ledger keeps one line."""
+    agent_id = _seed_tenant_and_agent("usage-ledger-key-cxl02", "Race Ledger Tenant")
+    cancel_first = _ledger_task(agent_id)
+    db = SessionLocal()
+    try:
+        task = db.get(Task, cancel_first)
+        assert record_usage_event(
+            db,
+            task,
+            reported_provider="platform",
+            model_ref="gpt-4o-mini",
+            usage={"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3},
+            provider_attempts=[{"provider": "platform", "outcome": "failed"}],
+            duration_ms=5,
+            billable=False,
+        ) is True
+        db.commit()
+    finally:
+        db.close()
+    assert _book_once(cancel_first, tokens=9) is True
+    events = _events_for(cancel_first)
+    assert len(events) == 1, f"the two exits booked {len(events)} rows for one call"
+    assert events[0].total_tokens == 3, "the later exit must not rewrite the figures of the first row"
+
+    answer_first = _ledger_task(agent_id)
+    assert _book_once(answer_first, tokens=4) is True
+    db = SessionLocal()
+    try:
+        task = db.get(Task, answer_first)
+        assert record_usage_event(
+            db,
+            task,
+            reported_provider="platform",
+            model_ref="gpt-4o-mini",
+            usage={"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200},
+            provider_attempts=[{"provider": "platform", "outcome": "failed"}],
+            duration_ms=5,
+            billable=False,
+        ) is True
+        db.commit()
+    finally:
+        db.close()
+    events = _events_for(answer_first)
+    assert len(events) == 1, f"the two exits booked {len(events)} rows for one call"
+    assert events[0].total_tokens == 4, "the cancelled exit must not overwrite the answered row"
+
+
+def _set_task_cancelled(task_id: str) -> None:
+    local = SessionLocal()
+    try:
+        row = local.get(Task, task_id)
+        row.status = "cancelled"
+        local.commit()
+    finally:
+        local.close()
+
+
+def _run_worker_attempt(task_id: str, agent_id: str) -> bool:
+    db = SessionLocal()
+    try:
+        row = db.query(Task).filter(Task.id == task_id).one()
+        owner = db.query(Agent).filter(Agent.id == agent_id).one()
+        return execute_task(db, row, owner)
+    finally:
+        db.close()
+
+
+def _queue_async_task(api_key: str, agent_id: str, idempotency: str) -> str:
+    with patch("app.routes.tasks.execute_task_by_id.apply_async"):
+        created = client.post(
+            "/v1/tasks",
+            headers={"Authorization": f"Bearer {api_key}", "Idempotency-Key": idempotency},
+            json={"agent_id": agent_id, "input": {"prompt": "Hello"}, "mode": "async"},
+        )
+    assert created.status_code == 202, created.text
+    return created.json()["id"]
+
+
+def test_a_cancel_after_the_dial_books_one_uncosted_row_on_the_task_path():
+    """Worker path under the owner's 12-23 cancel rule: the answered dial spends its count, unbilled."""
+    api_key = "usage-ledger-key-cxl03"
+    agent_id = _seed_tenant_and_agent(api_key, "Worker Cancel Ledger Tenant")
+    answer = {
+        "output": "[gpt-4o-mini] Hi",
+        "model": "gpt-4o-mini",
+        "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+        "provider": "platform",
+    }
+    dialled = _queue_async_task(api_key, agent_id, "cancel-dialled")
+
+    def answer_then_cancel(**_kwargs):
+        _set_task_cancelled(dialled)
+        return answer
+
+    with patch("app.providers.chat_completion", side_effect=answer_then_cancel):
+        assert _run_worker_attempt(dialled, agent_id) is False
+    events = _events_for(dialled)
+    assert len(events) == 1, "the dial that happened must spend the request count"
+    assert events[0].cost_minor_units is None, "the cancelled answer is still not billed"
+    assert (events[0].input_tokens, events[0].output_tokens, events[0].total_tokens) == (3, 2, 5)
+    assert events[0].attempt_count == 1
+
+    queued = _queue_async_task(api_key, agent_id, "cancel-before-dial")
+    _set_task_cancelled(queued)
+    dials: list[str] = []
+    with patch(
+        "app.providers.chat_completion",
+        side_effect=lambda **_kw: dials.append("dialed") or answer,
+    ):
+        assert _run_worker_attempt(queued, agent_id) is False
+    assert dials == [], "a cancelled row must not be dialled at all"
+    assert _events_for(queued) == [], "no dial, no row: the queued refund stays a refund"
+
+
+def test_a_cancel_seen_as_an_error_books_from_the_ledger_the_chain_carried():
+    """The cancel landed as a stopped chain, not a checked exit: the error still names the dial."""
+    api_key = "usage-ledger-key-cxl04"
+    agent_id = _seed_tenant_and_agent(api_key, "Chain Cancel Tenant")
+    task_id = _queue_async_task(api_key, agent_id, "cancel-chain-stop")
+
+    def refuse_after_cancel(**_kwargs):
+        _set_task_cancelled(task_id)
+        raise ModelProviderError("upstream refused before serving", spend="no_spend")
+
+    with patch("app.providers.chat_completion", side_effect=refuse_after_cancel):
+        assert _run_worker_attempt(task_id, agent_id) is False
+    events = _events_for(task_id)
+    assert len(events) == 1, "the attempt that reached the vendor keeps its quota spend"
+    assert events[0].cost_minor_units is None
+    assert events[0].attempt_count == 1
+    assert events[0].vendor_reported_usage is False, "an unanswered refusal books no invented counters"
+
+
+def test_a_cancelled_dial_books_the_request_count_but_never_a_money_figure():
+    """The same priced call freezes 14 minor units when answered and nothing when cancelled."""
+    world = _metered_world("cancelbill")
+    db = SessionLocal()
+    try:
+        assert record_call_usage(
+            db,
+            tenant_id=world["tenant_id"],
+            task_id=None,
+            reported_provider=world["vendor_id"],
+            model_ref="metered-model",
+            usage={"prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10},
+            provider_attempts=[
+                {"provider": world["vendor_id"], "outcome": "failed"},
+                {"provider": world["vendor_id"], "outcome": "skipped"},
+            ],
+            duration_ms=5,
+            billable=False,
+        ) is True
+        db.commit()
+    finally:
+        db.close()
+    db = SessionLocal()
+    try:
+        row = db.query(UsageEvent).filter(UsageEvent.tenant_id == world["tenant_id"]).one()
+    finally:
+        db.close()
+    assert row.cost_minor_units is None, "a cancelled call may not freeze a money figure"
+    assert row.product_id == world["product_id"], "the attribution survives for reconciliation"
+    assert (row.input_tokens, row.output_tokens, row.total_tokens) == (6, 4, 10)
+    assert row.attempt_count == 1, "the skipped fallback is not booked as a second dial"
+
+    control = _metered_world("cancelbill-billed")
+    db = SessionLocal()
+    try:
+        assert _book(db, control) is True
+        db.commit()
+    finally:
+        db.close()
+    db = SessionLocal()
+    try:
+        billed = db.query(UsageEvent).filter(UsageEvent.tenant_id == control["tenant_id"]).one()
+    finally:
+        db.close()
+    assert billed.cost_minor_units == 14, "the switch must not silence the price of an answered call"
+
+
 def test_the_task_path_publishes_both_counter_families_and_the_type_headers():
     """No caller that books usage can skip the meter: the funnel is the only write path."""
     api_key = "usage-ledger-key-m5ctr1"

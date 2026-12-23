@@ -44,7 +44,7 @@ from app.providers import (
 )
 from app.redact import public_error_text
 from app.routing import classify_task, decompose_mixed_request, select_model_route
-from app.usage import record_usage_event
+from app.usage import attempted_vendor_calls, record_usage_event
 from app.schemas import TaskCreate, TaskOut
 from app.worker import execute_task_by_id
 from app.webhooks import validate_webhook_url
@@ -144,9 +144,13 @@ def _admit_task_call(db: Session, tenant: Tenant, provider_id: str, model: str) 
     and the row that makes this call visible have to be atomic. Locking the tenant row holds the
     reading until the insert commits; a second submission for this tenant then judges itself
     against a window that already contains the first call.
+
+    The stale sweep commits, so it runs above the lock: a commit while the lock is held ends the
+    transaction and drops it, and the capacity read and marketplace verdict below would then run
+    in a new unlocked transaction against a window a concurrent submission could still move.
     """
+    reap_stale_open_calls(db, tenant_id=tenant.id)
     db.query(Tenant).filter(Tenant.id == tenant.id).with_for_update().first()
-    reap_stale_open_calls(db)
     _assert_tenant_capacity(db, tenant)
     return _marketplace_gate(db, tenant, provider_id, model)
 
@@ -564,6 +568,12 @@ async def stream_task(
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 streamed_usage[name] = value
 
+    def stream_cancelled() -> bool:
+        # The failover chain consults this before dialling the next vendor, so a task cancelled
+        # mid-chain stops the remaining attempts instead of billing for an answer nobody reads.
+        db.refresh(chat_task)
+        return chat_task.status == "cancelled"
+
     async def event_stream():
         nonlocal published
         try:
@@ -586,12 +596,32 @@ async def stream_task(
                     context=memory_context,
                     on_attempt=capture_attempt_ledger,
                     on_usage=capture_usage,
+                    cancelled_check=stream_cancelled,
                 ):
                     output_chunks.append(chunk)
                     yield f"data: {chunk}\n\n"
             except ModelProviderError as exc:
                 logger.exception("Model provider stream failed for agent %s", agent.id)
                 published = True
+                db.refresh(chat_task)
+                if chat_task.status == "cancelled":
+                    # The chain stopped on a cancel, but a vendor that was already dialled keeps its
+                    # quota spend. Booked without a money figure, so the answer that was never
+                    # delivered stays unbilled.
+                    carried = getattr(exc, "provider_attempts", None)
+                    attempts_seen = streamed_attempts or (carried if isinstance(carried, list) else [])
+                    if attempted_vendor_calls(attempts_seen) > 0:
+                        record_usage_event(
+                            db,
+                            chat_task,
+                            reported_provider=model_credentials.provider_id,
+                            model_ref=model,
+                            usage=streamed_usage or None,
+                            provider_attempts=attempts_seen,
+                            duration_ms=round((time.monotonic() - stream_started) * 1000),
+                            billable=False,
+                        )
+                        db.commit()
                 reason = public_error_text(exc)
                 _settle_stream_call(chat_task.id, "failed", reason)
                 yield (
@@ -603,8 +633,22 @@ async def stream_task(
             duration_ms = round((time.monotonic() - stream_started) * 1000)
             db.refresh(chat_task)
             if chat_task.status == "cancelled":
-                # Cancelled while it ran: the cancel stays terminal and an answer the caller walked
-                # away from is not booked, which is the rule the worker path already applies.
+                # Cancelled while it ran: the cancel stays terminal, and under the owner's 12-23
+                # rule the call keeps its request-count spend -- booked with the vendor-reported
+                # counters and no money figure, so an answer the caller walked away from is
+                # unbilled while the dial it already spent stops reading as free traffic.
+                if streamed_attempts or output_chunks:
+                    record_usage_event(
+                        db,
+                        chat_task,
+                        reported_provider=model_credentials.provider_id,
+                        model_ref=model,
+                        usage=streamed_usage or None,
+                        provider_attempts=streamed_attempts,
+                        duration_ms=duration_ms,
+                        billable=False,
+                    )
+                    db.commit()
                 published = True
                 return
             chat_task.status = "succeeded"
@@ -823,7 +867,7 @@ def cancel_task(task_id: str, db: Session = Depends(get_db), tenant: Tenant = De
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status in ("queued", "running"):
-        if task.status == "running" and task.config_snapshot.get("execution_backend") == "opencode":
+        if task.status == "running" and task.config_snapshot.get("execution_backend") in ("opencode", "hybrid"):
             base_url = task.config_snapshot.get("opencode_base_url")
             if not base_url:
                 raise HTTPException(status_code=409, detail="OpenCode runtime is missing from this task")
@@ -831,11 +875,16 @@ def cancel_task(task_id: str, db: Session = Depends(get_db), tenant: Tenant = De
                 opencode_interrupt(
                     tenant_id=task.tenant_id,
                     agent_id=task.agent_id,
-                    external_session_id=str(task.input.get("session_id") or "default"),
+                    external_session_id=str(task.input.get("session_id") or task.id),
                     opencode_base_url=base_url,
                 )
             except OpenCodeError as exc:
-                raise HTTPException(status_code=502, detail=f"Could not interrupt OpenCode task: {exc}") from exc
+                # The runtime's body belongs to the operator log, not to the caller: it can carry
+                # internal paths and echoed request text.
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Could not interrupt OpenCode task: {public_error_text(exc)}",
+                ) from exc
         task.status = "cancelled"
         task.completed_at = utcnow()
         db.commit()

@@ -145,7 +145,7 @@ def test_approve_path_records_decider_and_refuses_a_second_decision():
     status, approved = _decide(created["id"], "approve")
     assert status == 200, approved
     assert approved["status"] == "approved"
-    assert approved["decided_by"].startswith("admin:") and len(approved["decided_by"]) == 18
+    assert approved["decided_by"] == "admin"
     assert approved["decided_at"]
 
     again_status, again = _decide(created["id"], "reject")
@@ -166,7 +166,7 @@ def test_reject_path_then_reapplication_reopens_the_same_row():
     _, first = _apply(tenant_key, product_id, reason="第一次申请")
     status, rejected = _decide(first["id"], "reject")
     assert status == 200, rejected
-    assert rejected["status"] == "rejected" and rejected["decided_by"].startswith("admin:")
+    assert rejected["status"] == "rejected" and rejected["decided_by"] == "admin"
 
     listed = [row for row in _mine(tenant_key) if row["id"] == first["id"]]
     assert len(listed) == 1 and listed[0]["status"] == "rejected"
@@ -307,7 +307,7 @@ def test_admin_key_stays_out_of_tenant_routes_and_tenant_key_out_of_admin_routes
     assert "archived" in detail and "pending" in detail and "approved" in detail and "rejected" in detail
 
 
-def test_the_decider_fingerprint_never_carries_the_admin_key():
+def test_the_decider_never_carries_the_admin_key():
     vendor = _vendor("mkt3-principal")
     product_id = _product(vendor)
     _publish(product_id, [{"audience": "all_tenants"}])
@@ -316,11 +316,13 @@ def test_the_decider_fingerprint_never_carries_the_admin_key():
 
     _, first = _apply(tenant_key, product_id)
     _, approved = _decide(first["id"], "approve")
-    assert approved["decided_by"].startswith("admin:")
+    # 2026-12-23 review H-1: the stamp is a fixed role word, so no key material of any shape
+    # (raw or hashed) can appear; the old "admin:<fingerprint>" form only ever invited that question.
+    assert approved["decided_by"] == "admin"
 
     body = json.dumps(approved, ensure_ascii=False)
     assert "change-me" not in body, "the response must not echo the administrator key"
-    assert "sha256" not in body and len(approved["decided_by"].split(":")[1]) == 12
+    assert "sha256" not in body and ":" not in approved["decided_by"]
 
     listed = [row for row in _admin_list("approved") if row["id"] == first["id"]]
     assert len(listed) == 1 and listed[0]["decided_by"] == approved["decided_by"]

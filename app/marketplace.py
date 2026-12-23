@@ -373,8 +373,8 @@ def open_calls_in_window(
     )
 
 
-def reap_stale_open_calls(db: Session, *, now: datetime | None = None) -> int:
-    """Settle task rows no live worker can still be running, so they stop spending the ceiling.
+def reap_stale_open_calls(db: Session, *, tenant_id: str, now: datetime | None = None) -> int:
+    """Settle one tenant's task rows no live worker can still be running, so they stop spending the ceiling.
 
     A queued row gets the whole attempt budget from creation; a running row gets the same budget
     from its last start, because each attempt re-stamps ``started_at``. Both bounds come from
@@ -383,12 +383,16 @@ def reap_stale_open_calls(db: Session, *, now: datetime | None = None) -> int:
     ``timed_out`` is the status the worker already uses for a row that ran past its limit, so no
     new task state is introduced here.
 
-    Runs only on the admission path, under the tenant row lock, and never from a read endpoint.
+    The sweep is scoped to the submitting tenant because the commit it issues must not touch a row
+    another tenant still owns: without the predicate, one admission during a shared queue backlog
+    past the budget would expire every tenant's legitimately queued rows in one pass.
+    Runs only on the admission path, before the tenant row lock (its commit would release the
+    lock), and never from a read endpoint.
     """
     moment = now or utcnow()
     budget = timedelta(seconds=settings.task_max_attempts_seconds)
     stale = db.query(Task).filter(
-        Task.tenant_id.is_not(None),
+        Task.tenant_id == tenant_id,
         Task.status.in_(OPEN_CALL_STATUSES),
         or_(
             and_(Task.status == "queued", Task.created_at < moment - budget),

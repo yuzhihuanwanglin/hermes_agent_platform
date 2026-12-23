@@ -595,7 +595,7 @@ def test_a_stream_whose_conversation_write_fails_is_still_booked_once():
     assert task.result["output"] == "a complete answer"
 
 
-def test_a_cancel_during_a_stream_leaves_the_cancel_terminal_and_books_nothing():
+def test_a_cancel_during_a_stream_leaves_the_cancel_terminal_and_books_the_dial():
     world = _setup("streamcancel")
 
     async def answer(**_kwargs):
@@ -616,11 +616,23 @@ def test_a_cancel_during_a_stream_leaves_the_cancel_terminal_and_books_nothing()
         )
     assert response.status_code == 200, _detail(response)
 
-    assert _events(world) == [], "an answer the caller cancelled is not booked"
+    events = _events(world)
+    assert len(events) == 1, "the dial that happened keeps its quota spend under the 12-23 rule"
+    event = events[0]
+    assert event.cost_minor_units is None, "the cancelled answer itself stays unbilled"
+    assert event.product_id == world["product_id"], "the row is still attributed for reconciliation"
+    assert event.vendor_reported_usage is False, "a stream that never sent counters books zero tokens"
     rows = _tasks(world)
     assert rows[0].status == "cancelled", "the cancel stays terminal over a stream that finished anyway"
     assert _put_quota(world, "day", max_requests=1).status_code in (200, 201)
-    assert _call(world).status_code == ACCEPTED, "a cancelled row spends neither the ledger nor the window"
+    refused = _call(world)
+    assert refused.status_code == 429, _detail(refused)
+    assert "already holds 1 request(s)" in _detail(refused), (
+        "the booked dial must now spend the request ceiling"
+    )
+    assert "booked in usage_events" not in _detail(refused), (
+        "the cancelled row left the in-flight set, so the single counted call is the booked row"
+    )
 
 
 def test_no_quota_row_at_all_leaves_the_approved_call_open():

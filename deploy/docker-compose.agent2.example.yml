@@ -1,0 +1,45 @@
+services:
+  api:
+    networks:
+      default: {}
+      opencode_agent_default: {}
+      opencode_agent_2: {}
+
+  worker:
+    networks:
+      default: {}
+      opencode_agent_default: {}
+      opencode_agent_2: {}
+    depends_on:
+      opencode-agent-2:
+        condition: service_started
+
+  opencode-agent-2:
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:1.19.6}
+    command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
+    environment:
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENAI_API_KEY: ${OPENCODE_AGENT_2_API_KEY:-}
+      # 同上：服务商端点由配置卷的 opencode.json 决定，`OPENCODE_CONFIG_CONTENT` 在 1.19.6 无效。
+    expose:
+      - "4096"
+    volumes:
+      - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:rw
+      - opencode_agent_2_data:/root/.local/share/opencode
+      - opencode_agent_2_config:/root/.config/opencode
+    # 与主件 opencode 服务同一组闸、同一组键，两个运行时容器不各立一套默认值。
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${OPENCODE_MEM_LIMIT:-1536m}
+    pids_limit: ${OPENCODE_PIDS_LIMIT:-256}
+    cpus: ${OPENCODE_CPU_LIMIT:-4.0}
+    networks:
+      - opencode_agent_2
+
+volumes:
+  opencode_agent_2_data:
+  opencode_agent_2_config:
+
+networks:
+  opencode_agent_2:
+    driver: bridge

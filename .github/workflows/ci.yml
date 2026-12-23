@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main, hermes-opencode]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgres]
+    # 库与向量扩展用现役同款镜像（`docker-compose.yml` 的 postgres 服务＝pgvector/pgvector:pg16），
+    # 否则 memory_entries.embedding 这类列在托管运行器上根本建不出来。
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: hermes
+          POSTGRES_USER: hermes
+          POSTGRES_PASSWORD: ci-postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hermes -d hermes"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # 两档各跑一次同一套用例：SQLite 档保住本地口径，PostgreSQL 档才让 FOR UPDATE 的行锁、
+      # 外键级联与部分唯一索引真正被判定——在 SQLite 上这些断言恒过（`with_for_update()` 不发语句）。
+      DATABASE_URL: ${{ matrix.db == 'postgres' && 'postgresql+psycopg://hermes:ci-postgres@localhost:5432/hermes' || 'sqlite+pysqlite:///./test.db' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install project and test extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]"
+      - name: Compile check
+        run: python -m compileall -q app scripts
+      - name: Apply migrations
+        # 只有 PostgreSQL 档跑：迁移件里有 CREATE EXTENSION vector 与 HNSW 索引，SQLite 撑不住。
+        # 本步骤把「head 迁移能否落库」变成常跑断言——此前迁移只在部署机上被 compose 的 migrate
+        # 作业执行过，仓内 0 条记录，新加的迁移件（如 20261219_017 的加列语句）从没有过一次自动复核。
+        # `migrations/parked/` 不在扫描路径内：那件按业主 12-20 裁定暂停，恢复需另行迁移授权。
+        if: matrix.db == 'postgres'
+        run: alembic upgrade head
+      - name: Unit and API tests
+        env:
+          ADMIN_API_KEY: change-me
+        run: pytest -q
+      - name: Routing classifier gate
+        run: python scripts/evaluate_routing.py --min-accuracy 0.9
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install and build admin console
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+  compose-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose files interpolate and parse
+        env:
+          ADMIN_API_KEY: ci-placeholder
+          OPENCODE_PASSWORD: ci-placeholder
+          POSTGRES_PASSWORD: ci-placeholder
+        run: |
+          docker compose -f docker-compose.yml config -q
+          docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml config -q
+          # 第三份＝公网云主机（ECS＝阿里云弹性计算服务）覆盖件，唯一能自动复核「库与缓存无端口发布」的闸门。
+          # `ports: !reset` 需 Docker Compose v2.24.4 及以上；托管运行器镜像内读数取
+          # Docker Compose 2.38.2（来源＝actions/runner-images 的 Ubuntu2404 Readme「Tools」节，本轮联网取到），
+          # 在该下限之上。`-q` 只做插值与解析校验，不校验语义，故本步不判端口形状——判据见方案件 §5.9 B-07-b。
+          docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml -f deploy/docker-compose.ecs.yml config -q
+          # 第四份＝运营后台静态服务覆盖件（本地前端通道，只绑 127.0.0.1、不公网发布）。
+          docker compose -f docker-compose.yml -f deploy/docker-compose.agent2.example.yml -f deploy/docker-compose.web.yml config -q
+      - name: Model catalog gate reconciliation
+        # 目录校验档位（ENFORCE_MODEL_CATALOG）曾只在仓外 env 里为 true、仓内各处写 false，
+        # 容器实际判读什么都读不出。本步＝台账 §23.14.6 号 5 缺的那件对账，期望值写死在脚本里。
+        # 部署机上同样可 replay：python3 scripts/check_catalog_gate.py .（会连带比对 ~/.hermes-oc/deploy.env）
+        run: python3 scripts/check_catalog_gate.py .

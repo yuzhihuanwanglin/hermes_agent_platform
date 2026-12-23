@@ -5,3 +5,6 @@ __pycache__/
 *.egg-info/
 web/node_modules/
 web/dist/
+docs/*
+!docs/phase-b-plan.md
+!docs/model-marketplace-plan.md

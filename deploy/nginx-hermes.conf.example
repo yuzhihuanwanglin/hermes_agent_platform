@@ -1,0 +1,94 @@
+# 反向代理（nginx＝Web 服务器与反向代理软件）与 TLS（传输层安全）模板（方案件 §5.7 文件落点第 3 份）。
+# 仓内此前无任何反代件（实测 `ls deploy/` 于本轮，仅 3 份 Compose／Provider 件），本件即第一份。
+#
+# 用法：
+#   cp deploy/nginx-hermes.conf.example /etc/nginx/conf.d/hermes.conf
+#   改三处占位：server_name 的域名、两枚证书路径；然后 nginx -t && systemctl reload nginx。
+#
+# 本件要满足的 §5.7 强制要求：
+#   第 3 条「不暴露公网」＝库与缓存由 `deploy/docker-compose.ecs.yml` 清掉端口发布，本件不给它们开转发；
+#   第 6 条「前端走 HTTPS、后端只让反代可达」＝回源地址写回环 127.0.0.1，与 `deploy/ecs.env.example`
+#     里 API_BIND_IP=127.0.0.1／API_PORT=18801 成对，公网网卡上只应出现 80／443 监听（§5.9 B-07-c 硬闸）。
+#   前端本身不由本件托管：Vercel 走项目自带 Git 集成发布（§5.6 裁定 ①），本机只出 API。
+
+upstream hermes_api {
+    server 127.0.0.1:18801;
+    keepalive 16;
+}
+
+# 80 端口：只做两件事——证书签发/续期的校验路径，以及把其余请求跳到 HTTPS。
+server {
+    listen 80;
+    listen [::]:80;
+    server_name api.__your_domain__;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name api.__your_domain__;
+
+    ssl_certificate     /etc/letsencrypt/live/api.__your_domain__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.__your_domain__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+
+    # 上传上限的推导，不由人凭感觉填：
+    # 后端两处上限（compose 转发）FILE_MAX_SIZE_BYTES=26214400（25 MiB）
+    #   ≥ OPENCODE_ATTACHMENT_MAX_BYTES=20971520（20 MiB），
+    # 故取略大于 25 MiB 的值；再小会把合法附件判成 413，再大等于放开后端自己会拒的体积。
+    client_max_body_size 26m;
+    client_body_buffer_size 1m;
+
+    # 事件流（SSE＝Server-Sent Events，服务端推送）路径：`app/routes/tasks.py:275/:361`
+    # 返回 media_type=text/event-stream。必须关缓冲并按最长一轮答复对齐读超时，否则首块会被攒住、
+    # 或长答复在 60 s（nginx 默认）被掐断，前端表现为「流没头」。
+    # 读超时推导：OPENCODE_TIMEOUT_SECONDS 默认 270 s（`docker-compose.yml:68`），
+    # 服务端每 15 s 发一次 `: keep-alive`（`app/routes/tasks.py:268`），取 270＋60 余量＝330 s。
+    location /v1/tasks/stream {
+        proxy_pass http://hermes_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;  # 覆盖而非追加：后端只信最后一跳
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 330s;
+        proxy_send_timeout 330s;
+        chunked_transfer_encoding on;
+    }
+
+    # 其余 API（`/health`、`/v1/*`：agents／tasks／files／memory／models／tools／admin）走常规超时。
+    # 注意任务本身可能跑满重试窗口（`app/config.py:81-89` 算式在默认值下为 1035 s），
+    # 因此客户端拿结果的正确方式是 `POST /v1/tasks` 取 202 后轮询 `GET /v1/tasks/{id}`，
+    # 不是把非流式请求的读超时调到千秒——这里保持 90 s，超时后由前端转轮询。
+    location / {
+        proxy_pass http://hermes_api;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;  # 覆盖而非追加：后端只信最后一跳
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 90s;
+        proxy_send_timeout 90s;
+    }
+}
+
+# 转发头的作用：让后端知道自己站在 TLS（传输层安全）终结之后（回源是明文 HTTP，协议由 X-Forwarded-Proto 声明）。
+# X-Forwarded-For 用 $remote_addr 覆盖而不是 $proxy_add_x_forwarded_for 追加：追加写法会把客户端自报的
+# 地址留在表头最前，任何人都能靠自称的地址换一枚新的限流桶。`app/throttle.py` 的 client_address() 取该表
+# 最后一个非空值，即「只信一跳」；若前面再加一层云负载均衡，需按可信跳数改取法，那一档本件未设计。
+# 跨域放行不看这些头，由 `deploy/ecs.env.example` 的 CORS_ALLOWED_ORIGINS 决定——两处都要设，缺一即前端取数失败。

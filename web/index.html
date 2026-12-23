@@ -3,10 +3,67 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hermes 运营后台</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%230f172a'/%3E%3C/svg%3E" />
+    <title>Hermes 后台入口</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+        color: #0f172a;
+        margin: 0;
+      }
+      main {
+        max-width: 960px;
+        margin: 40px auto;
+        padding: 0 20px;
+      }
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 16px;
+        margin-top: 24px;
+      }
+      .card {
+        border: 1px solid #ddd;
+        border-radius: 10px;
+        padding: 20px;
+      }
+      .card a {
+        display: inline-block;
+        margin-top: 12px;
+        padding: 10px 18px;
+        background: #0f172a;
+        color: #fff;
+        border-radius: 8px;
+        text-decoration: none;
+      }
+      .muted {
+        color: #64748b;
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
+    <main>
+      <h1>Hermes 后台入口</h1>
+      <p class="muted">
+        管理员后台与租户工作台是两个独立页面，各自只认自己的凭据，互不读取、也不互相跳转。模型广场是第三个入口，匿名只读、不需要任何凭据。这一页只是入口说明。
+      </p>
+      <div class="cards">
+        <section class="card">
+          <h2>管理员后台</h2>
+          <p class="muted">系统总览、租户管理、模型厂商、模型产品与发布、OpenCode 运行时、用量看板、订阅审批、配额上限。用管理员 API Key 登录，不含租户凭据输入。</p>
+          <a href="/admin/">进入管理员后台</a>
+        </section>
+        <section class="card">
+          <h2>租户工作台</h2>
+          <p class="muted">Agent 模型与 API Token、长期记忆、模型广场订阅申请、本租户的用量读数。用租户自己的 API Key 登录，不含管理员凭据输入。</p>
+          <a href="/tenant/">进入租户工作台</a>
+        </section>
+        <section class="card">
+          <h2>模型广场</h2>
+          <p class="muted">匿名只读目录：不填任何 Key 也能看已上架型号、上下文长度与价格；未定价与 0 价分开显示，厂商内部信息不出现。本页无下单入口。</p>
+          <a href="/marketplace/">进入模型广场</a>
+        </section>
+      </div>
+    </main>
   </body>
 </html>

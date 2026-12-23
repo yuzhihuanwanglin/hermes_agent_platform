@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermes 阶段B 进展看板</title>
+<meta name="description" content="从阶段B方案件与未完成需求清单逐行抽取的可筛选进展看板，条目带文件与行号出处。">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="brand">
+    <h1 class="wordmark">Hermes<span class="wordmark-sep">／</span>阶段B 进展看板</h1>
+    <p class="tagline">条目由脚本从两份 markdown 逐行抽取，状态一律沿用文档原词，未标注处不做推断。</p>
+  </div>
+  <dl class="provenance" id="provenance"></dl>
+</header>
+
+<section class="statstrip" id="statstrip" aria-label="汇总计数"></section>
+
+<main class="layout">
+  <aside class="rail" aria-label="筛选条件">
+    <div class="rail-inner">
+      <div class="filter-block">
+        <label class="field-label" for="q">全文检索</label>
+        <input id="q" type="search" placeholder="编号／标题／原句／落点" autocomplete="off">
+      </div>
+      <div class="filter-block">
+        <span class="field-label">出处文档</span>
+        <div class="chips" id="f-files"></div>
+      </div>
+      <div class="filter-block">
+        <span class="field-label">条目类别</span>
+        <div class="chips chips-tall" id="f-cats"></div>
+      </div>
+      <div class="filter-block">
+        <span class="field-label">状态归类</span>
+        <div class="chips chips-tall" id="f-buckets"></div>
+        <p class="rule-hint" id="bucket-rule"></p>
+      </div>
+      <div class="filter-block">
+        <span class="field-label">是否卡在业主</span>
+        <div class="chips" id="f-owner"></div>
+      </div>
+      <div class="filter-block">
+        <span class="field-label">归属层（文档内命中原词）</span>
+        <div class="chips chips-tall" id="f-layers"></div>
+        <p class="rule-hint" id="layer-rule"></p>
+      </div>
+      <div class="filter-block">
+        <span class="field-label">取证轮次</span>
+        <div class="chips chips-tall" id="f-times"></div>
+        <p class="rule-hint" id="time-rule"></p>
+      </div>
+      <div class="filter-block">
+        <label class="toggle"><input type="checkbox" id="f-open"><span>只看「前置未收敛」</span></label>
+        <p class="rule-hint" id="open-rule"></p>
+      </div>
+      <div class="filter-block">
+        <label class="toggle"><input type="checkbox" id="f-noted"><span>只看已写本机批注</span></label>
+      </div>
+      <button class="btn btn-ghost" id="reset" type="button">清空全部筛选</button>
+      <p class="rail-foot" id="rail-foot"></p>
+    </div>
+  </aside>
+
+  <section class="board" aria-label="条目列表">
+    <div class="board-bar">
+      <span id="result-count" class="result-count" role="status"></span>
+      <div class="board-tools">
+        <label class="field-label" for="sort">排序</label>
+        <select id="sort">
+          <option value="source">按出处行序</option>
+          <option value="cat">按类别</option>
+          <option value="status">按状态归类</option>
+          <option value="owner">卡在业主优先</option>
+        </select>
+        <label class="field-label" for="view">形态</label>
+        <select id="view">
+          <option value="rows">紧凑行</option>
+          <option value="cards">卡片</option>
+        </select>
+      </div>
+    </div>
+    <div id="list" class="list"></div>
+    <p id="empty" class="empty" hidden>当前筛选组合下没有条目。文档里没有的条目，看板不会造出来。</p>
+  </section>
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+<section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+  <div class="sheet-head">
+    <h2 id="sheet-title"></h2>
+    <button class="btn btn-close" id="sheet-close" type="button" aria-label="关闭详情">关闭</button>
+  </div>
+  <div class="sheet-body" id="sheet-body"></div>
+</section>
+
+<footer class="ledger-notes">
+  <details>
+    <summary>抽取口径与未纳入的表</summary>
+    <div class="notes-body" id="rules-note"></div>
+  </details>
+</footer>
+
+<script src="data/snapshot.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

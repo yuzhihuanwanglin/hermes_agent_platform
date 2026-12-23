@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermes × OpenCode 协同演示台</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#141b24; --panel2:#0f151d; --line:#233043;
+    --ink:#e6edf3; --dim:#8b98a9; --accent:#4da3ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,"Segoe UI","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+  header{padding:18px 22px 14px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,#131c27,#0d1117)}
+  h1{margin:0 0 4px;font-size:19px;letter-spacing:.3px}
+  .sub{color:var(--dim);font-size:12.5px}
+  .banner{margin-top:10px;padding:9px 12px;border:1px solid #6b3a12;border-left:4px solid var(--warn);
+    background:#241a0d;color:#f0d29a;font-size:12.5px;border-radius:4px}
+  .banner b{color:#ffd873}
+  main{display:grid;grid-template-columns:minmax(430px,1fr) minmax(520px,1.25fr);gap:14px;padding:14px 22px 30px}
+  @media (max-width:1080px){main{grid-template-columns:1fr}}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:13px 14px;margin-bottom:14px}
+  h2{margin:0 0 10px;font-size:13.5px;text-transform:uppercase;letter-spacing:.7px;color:var(--accent)}
+  h2 .n{display:inline-block;width:19px;height:19px;line-height:19px;text-align:center;background:#1d2b3d;
+    border:1px solid var(--line);border-radius:50%;color:var(--ink);font-size:11px;margin-right:7px}
+  label{display:block;font-size:11.5px;color:var(--dim);margin:9px 0 3px}
+  input,textarea,select{width:100%;background:var(--panel2);color:var(--ink);border:1px solid var(--line);
+    border-radius:4px;padding:7px 9px;font:12.5px var(--mono)}
+  textarea{min-height:74px;resize:vertical;line-height:1.55}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{background:#1d2b3d;color:var(--ink);border:1px solid #2f4258;border-radius:4px;padding:7px 12px;
+    font:12.5px/1 inherit;cursor:pointer}
+  button:hover{background:#27394f;border-color:var(--accent)}
+  button.primary{background:#12345c;border-color:#2a6db3;color:#cfe6ff}
+  button.danger{background:#3d1a1a;border-color:#7a2f2f;color:#ffd0d0}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .out{margin-top:9px;padding:8px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:4px;
+    font:12px var(--mono);white-space:pre-wrap;word-break:break-all;min-height:34px;color:var(--dim)}
+  .out b{color:var(--ink)}
+  table{width:100%;border-collapse:collapse;font:11.5px var(--mono)}
+  th,td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top}
+  th{color:var(--dim);font-weight:600;text-transform:uppercase;font-size:10.5px;letter-spacing:.4px}
+  #log{height:290px;overflow:auto;font:11.5px var(--mono);background:#0a0f16;border:1px solid var(--line);
+    border-radius:4px;padding:8px}
+  #log div{padding:1px 0;border-bottom:1px dotted #18222e}
+  .t{color:#5b6879}.ev-task{color:var(--accent)}.ev-progress{color:#8b98a9}.ev-token{color:#adbac7}
+  .ev-result{color:var(--ok)}.ev-error{color:var(--bad)}.ev-raw{color:#d29922}
+  .pill{display:inline-block;padding:1px 7px;border-radius:10px;font:11px var(--mono);border:1px solid var(--line)}
+  .p-ok{color:var(--ok);border-color:#1f4a2a;background:#0f2214}
+  .p-bad{color:var(--bad);border-color:#5a2020;background:#230f0f}
+  .p-warn{color:var(--warn);border-color:#5a4210;background:#22190a}
+  #final{font:11.5px var(--mono);white-space:pre-wrap;word-break:break-all;max-height:300px;overflow:auto;
+    background:#0a0f16;border:1px solid var(--line);border-radius:4px;padding:9px;margin:0;color:#adbac7}
+  .hint{font-size:11.5px;color:var(--dim);margin-top:6px}
+  .kv{display:grid;grid-template-columns:150px 1fr;gap:3px 10px;font-size:12px}
+  .kv span:first-child{color:var(--dim)}
+  footer{padding:0 22px 26px;color:var(--dim);font-size:11.5px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Hermes × OpenCode 协同演示台</h1>
+  <div class="sub">左栏按 1→5 顺序点，右栏看两条系统的对话。Hermes 侧（API 应用程序接口、Celery 队列、worker 工作进程、数据库、状态机）全部是仓内真代码；OpenCode 侧与模型侧由 <code>demo/mock_opencode.py</code>（仿真服务）代答。</div>
+  <div class="banner">⚠ <b>证据等级</b>：本页跑通的是<b>协同机制</b>，<b>不是</b>真实模型验收、<b>不是</b>真机端到端。真实 OpenCode 1.19.6 与非空 diff 仍登记 BLOCKED（缺供应商 Token），见 <code>demo/README.md</code> §证据等级。</div>
+</header>
+
+<main>
+<div>
+  <section>
+    <h2><span class="n">1</span>连上演示栈</h2>
+    <div class="kv">
+      <span>Hermes API</span><input id="api" value="http://127.0.0.1:18811">
+      <span>仿真 OpenCode</span><input id="mock" value="http://127.0.0.1:18891">
+      <span>管理员 Key</span><input id="admin" type="password" placeholder="demo/.env.demo 里的 ADMIN_API_KEY">
+    </div>
+    <div class="row">
+      <button id="b-health">探活 /health</button>
+      <button id="b-mock">探活 OpenCode 侧</button>
+    </div>
+    <div class="out" id="o-health">未探测。此处读数＝两个系统各自是否在线。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">2</span>建租户并领 Key</h2>
+    <label>租户名（写入 tenants.name，仅用于区分演示数据）</label>
+    <input id="tname" value="demo-tenant">
+    <div class="row"><button class="primary" id="b-tenant">POST /v1/admin/tenants</button></div>
+    <div class="out" id="o-tenant">未创建。返回体里的 api_key 只在创建那一次以明文给出，之后接口只回哈希前缀。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">3</span>注册 Agent</h2>
+    <label>Agent 名（agents.name）</label>
+    <input id="aname" value="coding-demo">
+    <label>模型标识（agents.model，仅作快照，真正决定调用的是 OPENCODE_MODEL）</label>
+    <input id="amodel" value="gpt-4.1">
+    <div class="row"><button class="primary" id="b-agent">POST /v1/agents</button></div>
+    <div class="out" id="o-agent">未创建。Agent 是 Hermes 与 OpenCode 的绑定点：一个 Agent 只能绑一个 OpenCode 实例。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">4</span>绑定 OpenCode 运行时</h2>
+    <label>工作区相对路径（须真实存在于 api 容器的 /workspace 下）</label>
+    <input id="ws" value="agent-a">
+    <label>OpenCode 地址（主机名须在 OPENCODE_RUNTIME_HOSTS 白名单内）</label>
+    <input id="ourl" value="http://opencode-mock:4096">
+    <div class="row">
+      <button class="primary" id="b-bind">PATCH coding-runtime</button>
+      <button id="b-read">GET coding-runtime</button>
+    </div>
+    <div class="out" id="o-bind">未绑定。GET 会给出 status（healthy/unavailable/unconfigured）与 workspace_evidence.consistency——后者证明 Hermes 请求的目录与 OpenCode 实际解析的目录一致。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">5</span>提交编程任务</h2>
+    <label>任务内容（OpenCode 会把它当作模型输入；mock 只回显前 40 字）</label>
+    <textarea id="prompt">在 demo/ 目录里写一个说明文件，解释这个任务是怎么从 Hermes 流到 OpenCode 的。</textarea>
+    <div class="row">
+      <select id="mode">
+        <option value="stream">流式：POST /v1/tasks/stream（SSE 服务器推送事件流）</option>
+        <option value="async">异步：POST /v1/tasks ＋ 轮询 GET /v1/tasks/{id}</option>
+      </select>
+      <select id="route">
+        <option value="coding">route=coding（强制走 OpenCode）</option>
+        <option value="auto">route=auto（由 app/routing.py 分类）</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="primary" id="b-submit">提交任务</button>
+      <button id="b-cancel">POST /v1/tasks/{id}/cancel</button>
+      <button id="b-again">换个 Idempotency-Key 重发</button>
+    </div>
+    <label>OpenCode 口令（填了才能跑下面那组 A-4 对照读数，值在 demo/.env.demo）</label>
+    <input id="opw" type="password" placeholder="OPENCODE_PASSWORD">
+    <div class="hint">取消按钮演示的是 Hermes→OpenCode 的 interrupt（中断）调用：运行中取消会真的打到 OpenCode 侧。</div>
+  </section>
+
+  <section>
+    <h2><span class="n">6</span>仿真 OpenCode 的场景开关</h2>
+    <div class="row" id="scenarios">
+      <button data-s="normal">normal 正常回复</button>
+      <button data-s="slow">slow 慢速流</button>
+      <button data-s="error">error 会话报错</button>
+      <button data-s="n1_hang">n1_hang 复现 N-1</button>
+      <button data-s="no_change">no_change 零改动</button>
+    </div>
+    <div class="row" id="switches">
+      <button data-a4="true">A-4 严格（bare diff 返回 []）</button>
+      <button data-a4="false">A-4 放开（bare diff 直接给）</button>
+      <button data-vcs="git">/path worktree=git</button>
+      <button data-vcs="none">/path worktree=/</button>
+    </div>
+    <div class="out" id="o-scenario">当前场景读数。</div>
+  </section>
+</div>
+
+<div>
+  <section>
+    <h2>实时事件流（Hermes → 浏览器）</h2>
+    <div id="log"><div class="t">等待提交任务。</div></div>
+  </section>
+
+  <section>
+    <h2>OpenCode 侧收到的调用序列（仿真服务记账）</h2>
+    <div class="row"><button id="b-reqs">刷新</button><button id="b-clear">清空记账</button><span class="sub" id="req-meta"></span></div>
+    <div id="reqs" style="max-height:230px;overflow:auto"><div class="hint">尚未刷新。这张表就是「两个系统在对话」的直接证据。</div></div>
+  </section>
+
+  <section>
+    <h2>终态读数（GET /v1/tasks/{id} 的 result）</h2>
+    <pre id="final">任务未提交。</pre>
+  </section>
+
+  <section>
+    <h2>A-4 对照：同一会话的三种 diff 取法</h2>
+    <div class="row"><button id="b-diff">跑一次对照</button></div>
+    <div id="diffbox"><div class="hint">跑完一轮 normal 任务后点它。三行分别是 Hermes 现在的取法（不带参数）、正确取法（带用户消息 id）、错误取法（带助手消息 id）。若上方场景设为「A-4 放开」，第一行会立刻非空——那就是修复后应有的效果。</div></div>
+  </section>
+</main>
+
+<footer>
+  演示数据落在独立 compose 栈（project 名 <code>hapdemo</code>，端口 18811/15444/6390/18891），现役 <code>hermes-oc</code> 六容器不受影响。
+  停栈：<code>bash demo/down.sh</code>。
+</footer>
+
+<!--BOOT-->
+<script src="app.js"></script>
+</body>
+</html>

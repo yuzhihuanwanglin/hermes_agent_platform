@@ -4,9 +4,9 @@ services:
     environment:
       POSTGRES_DB: hermes
       POSTGRES_USER: hermes
-      POSTGRES_PASSWORD: hermes
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -18,7 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${REDIS_BIND_IP:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -26,9 +26,13 @@ services:
       retries: 10
 
   migrate:
-    build: .
+    build:
+      context: .
+      args:
+        HERMES_UID: ${HERMES_UID:-10001}
+        HERMES_GID: ${HERMES_GID:-10001}
     environment:
-      DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/hermes
     command: ["alembic", "upgrade", "head"]
     depends_on:
       postgres:
@@ -36,31 +40,76 @@ services:
     restart: "no"
 
   api:
-    build: .
+    build:
+      context: .
+      args:
+        HERMES_UID: ${HERMES_UID:-10001}
+        HERMES_GID: ${HERMES_GID:-10001}
     environment:
-      DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
-      ADMIN_API_KEY: change-me
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/hermes
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?Set ADMIN_API_KEY in .env}
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_CREDENTIAL_ENCRYPTION_KEY: ${MODEL_CREDENTIAL_ENCRYPTION_KEY:-}
+      # 凭证加密键的版本号与旧钥表：换 KEY 而不带版本号会让存量 token 全部解不开，
+      # 所以轮换＝新钥置为当前版本、旧钥进 LEGACY 表（"2=<旧钥>,1=<更旧钥>"），存量行按各自版本解密。
+      MODEL_CREDENTIAL_KEY_VERSION: ${MODEL_CREDENTIAL_KEY_VERSION:-1}
+      MODEL_CREDENTIAL_LEGACY_KEYS: ${MODEL_CREDENTIAL_LEGACY_KEYS:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_BASE: ${EMBEDDING_API_BASE:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
       MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
       MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
+      OPENCODE_COLD_START_RETRIES: ${OPENCODE_COLD_START_RETRIES:-2}
+      OPENCODE_COLD_START_RETRY_SECONDS: ${OPENCODE_COLD_START_RETRY_SECONDS:-8}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_TURN_TIMEOUT_SECONDS: ${OPENCODE_TURN_TIMEOUT_SECONDS:-240}
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
+      OPENCODE_RUNTIME_CONCURRENCY_LIMIT: ${OPENCODE_RUNTIME_CONCURRENCY_LIMIT:-8}
       OPENCODE_WORKSPACE_ROOT: /workspace
       OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
+      MODEL_DEFAULT_MAX_TOKENS: ${MODEL_DEFAULT_MAX_TOKENS:-4096}
+      MODEL_STREAM_INCLUDE_USAGE: ${MODEL_STREAM_INCLUDE_USAGE:-true}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
       TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-5}
       FILE_STORAGE_ROOT: /data/files
       FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
+      OPENCODE_WORKSPACE_MOUNT: ${OPENCODE_WORKSPACE_MOUNT:-/workspace}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-true}
+      MARKETPLACE_GATE_ENABLED: ${MARKETPLACE_GATE_ENABLED:-true}
+      ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}
+      APP_NAME: ${APP_NAME:-Hermes Agent Platform}
+      # 这条是 Webhook 出站的 SSRF（服务端请求伪造）闸：只有置 true 才放行指向内网／回环地址的回调。
+      # 不透传的话，.env 里改了也进不了容器，开关只对本地直跑有效——按同一口径补上。
+      WEBHOOK_ALLOW_PRIVATE_NETWORKS: ${WEBHOOK_ALLOW_PRIVATE_NETWORKS:-false}
+      # 管理员登记厂商端点时的同一类 SSRF（服务端请求伪造）闸：置 false 时，指向内网／回环／保留地址
+      # 的 base_url 直接拒收。只有「厂商」本就是本网络内的服务（如测试假端点）才置 true。
+      MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS: ${MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS:-false}
+      # 鉴权失败限流（app/throttle.py）：同一客户端地址在窗口内被拒达到次数就回 429。
+      # 地址优先取 X-Forwarded-For，仅当 API 确实站在 deploy/nginx-hermes.conf.example 那个入口代理
+      # 后面时才可信；直连部署把 TRUST_FORWARDED_FOR 置 false，否则客户端能自称任意地址绕开分桶。
+      AUTH_FAIL_WINDOW_SECONDS: ${AUTH_FAIL_WINDOW_SECONDS:-60}
+      AUTH_ADMIN_FAIL_LIMIT: ${AUTH_ADMIN_FAIL_LIMIT:-10}
+      AUTH_TENANT_FAIL_LIMIT: ${AUTH_TENANT_FAIL_LIMIT:-30}
+      # 置了地址（如 redis://redis:6379/2）＝拒绝计数跨副本共用一份滑动窗口；留空＝各副本各算各的。
+      AUTH_FAIL_STORE_URL: ${AUTH_FAIL_STORE_URL:-}
+      TRUST_FORWARDED_FOR: ${TRUST_FORWARDED_FOR:-true}
+      TZ: ${TZ:-Asia/Shanghai}
     ports:
-      - "8000:8000"
+      - "${API_BIND_IP:-127.0.0.1}:${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,31 +120,72 @@ services:
     volumes:
       - file_storage:/data/files
       - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:ro
+    networks:
+      - default
+      - opencode_agent_default
 
   worker:
-    build: .
+    build:
+      context: .
+      args:
+        HERMES_UID: ${HERMES_UID:-10001}
+        HERMES_GID: ${HERMES_GID:-10001}
     environment:
-      DATABASE_URL: postgresql+psycopg://hermes:hermes@postgres:5432/hermes
+      DATABASE_URL: postgresql+psycopg://hermes:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/hermes
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND_URL: redis://redis:6379/1
       OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_CREDENTIAL_ENCRYPTION_KEY: ${MODEL_CREDENTIAL_ENCRYPTION_KEY:-}
+      # 凭证加密键的版本号与旧钥表：换 KEY 而不带版本号会让存量 token 全部解不开，
+      # 所以轮换＝新钥置为当前版本、旧钥进 LEGACY 表（"2=<旧钥>,1=<更旧钥>"），存量行按各自版本解密。
+      MODEL_CREDENTIAL_KEY_VERSION: ${MODEL_CREDENTIAL_KEY_VERSION:-1}
+      MODEL_CREDENTIAL_LEGACY_KEYS: ${MODEL_CREDENTIAL_LEGACY_KEYS:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_BASE: ${EMBEDDING_API_BASE:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
       MEMORY_AUTO_EXTRACT: ${MEMORY_AUTO_EXTRACT:-true}
       MEMORY_TTL_DAYS: ${MEMORY_TTL_DAYS:-90}
       MEMORY_MAX_LONG_TERM_ENTRIES: ${MEMORY_MAX_LONG_TERM_ENTRIES:-200}
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-openai/gpt-4.1}
+      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
+      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER:-}
+      OPENCODE_COLD_START_RETRIES: ${OPENCODE_COLD_START_RETRIES:-2}
+      OPENCODE_COLD_START_RETRY_SECONDS: ${OPENCODE_COLD_START_RETRY_SECONDS:-8}
       OPENCODE_TIMEOUT_SECONDS: ${OPENCODE_TIMEOUT_SECONDS:-270}
+      OPENCODE_TURN_TIMEOUT_SECONDS: ${OPENCODE_TURN_TIMEOUT_SECONDS:-240}
+      OPENCODE_ATTACHMENT_MAX_BYTES: ${OPENCODE_ATTACHMENT_MAX_BYTES:-20971520}
       MODEL_REQUEST_TIMEOUT_SECONDS: ${MODEL_REQUEST_TIMEOUT_SECONDS:-60}
+      MODEL_DEFAULT_MAX_TOKENS: ${MODEL_DEFAULT_MAX_TOKENS:-4096}
+      MODEL_STREAM_INCLUDE_USAGE: ${MODEL_STREAM_INCLUDE_USAGE:-true}
       TASK_MAX_RUNTIME_SECONDS: ${TASK_MAX_RUNTIME_SECONDS:-300}
       TASK_RETRY_LIMIT: ${TASK_RETRY_LIMIT:-3}
       TASK_RETRY_BACKOFF_SECONDS: ${TASK_RETRY_BACKOFF_SECONDS:-5}
       FILE_STORAGE_ROOT: /data/files
       FILE_MAX_SIZE_BYTES: ${FILE_MAX_SIZE_BYTES:-26214400}
+      OPENCODE_WORKSPACE_MOUNT: ${OPENCODE_WORKSPACE_MOUNT:-/workspace}
+      OPENCODE_RUNTIME_HOSTS: ${OPENCODE_RUNTIME_HOSTS:-opencode}
+      OPENCODE_HEALTH_TIMEOUT_SECONDS: ${OPENCODE_HEALTH_TIMEOUT_SECONDS:-5}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      ENFORCE_MODEL_CATALOG: ${ENFORCE_MODEL_CATALOG:-true}
+      MARKETPLACE_GATE_ENABLED: ${MARKETPLACE_GATE_ENABLED:-true}
+      ROUTING_RULES_FILE: ${ROUTING_RULES_FILE:-}
+      APP_NAME: ${APP_NAME:-Hermes Agent Platform}
+      # 这条是 Webhook 出站的 SSRF（服务端请求伪造）闸：只有置 true 才放行指向内网／回环地址的回调。
+      # 不透传的话，.env 里改了也进不了容器，开关只对本地直跑有效——按同一口径补上。
+      WEBHOOK_ALLOW_PRIVATE_NETWORKS: ${WEBHOOK_ALLOW_PRIVATE_NETWORKS:-false}
+      # 管理员登记厂商端点时的同一类 SSRF（服务端请求伪造）闸：置 false 时，指向内网／回环／保留地址
+      # 的 base_url 直接拒收。只有「厂商」本就是本网络内的服务（如测试假端点）才置 true。
+      MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS: ${MODEL_PROVIDER_ALLOW_PRIVATE_NETWORKS:-false}
+      TZ: ${TZ:-Asia/Shanghai}
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info", "--concurrency=16"]
     volumes:
       - file_storage:/data/files
+    networks:
+      - default
+      - opencode_agent_default
     depends_on:
       postgres:
         condition: service_healthy
@@ -107,21 +197,35 @@ services:
         condition: service_started
 
   opencode:
-    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:latest}
+    image: ${OPENCODE_IMAGE:-ghcr.io/anomalyco/opencode:1.19.6}
     command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
     environment:
-      OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:-change-me-opencode}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_BASE_URL: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_PASSWORD:?Set OPENCODE_PASSWORD in .env}
+      OPENAI_API_KEY: ${OPENCODE_AGENT_DEFAULT_API_KEY:-}
+      # OpenCode 1.19.6 不读 OPENCODE_CONFIG_CONTENT，服务商只认配置卷里的 opencode.json。
     expose:
       - "4096"
     volumes:
-      - ${OPENCODE_AGENT_WORKSPACE_HOST_PATH:-./workspaces/default}:/workspace:rw
+      - ${OPENCODE_HOST_WORKSPACE_ROOT:-./workspaces}:/workspace:rw
       - opencode_data:/root/.local/share/opencode
       - opencode_config:/root/.config/opencode
+    # 这个容器以 root 跑第三方供应商返回的指令，且挂载了可写的共用工作区，所以加三道闸：
+    # 不许再提权、内存与进程数封顶。上限按 12-20 实测的空闲驻留 222 MiB／13 进程放大留量得出，
+    # 是天花板不是预留；调它们只改 .env 里的这三个键，两个运行时容器共用同一组值。
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${OPENCODE_MEM_LIMIT:-1536m}
+    pids_limit: ${OPENCODE_PIDS_LIMIT:-256}
+    cpus: ${OPENCODE_CPU_LIMIT:-4.0}
+    networks:
+      - opencode_agent_default
 
 volumes:
   postgres_data:
   file_storage:
   opencode_data:
   opencode_config:
+
+networks:
+  opencode_agent_default:
+    driver: bridge

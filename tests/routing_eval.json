@@ -1,0 +1,22 @@
+[
+  {"prompt": "Hello, can you help me plan a trip?", "expected": "assistant"},
+  {"prompt": "Explain Python to a beginner", "expected": "assistant"},
+  {"prompt": "Fix the bug in app/routes/tasks.py", "expected": "coding"},
+  {"prompt": "Please implement an API endpoint for agent routing", "expected": "coding"},
+  {"prompt": "Fix the failing tests", "expected": "coding"},
+  {"prompt": "Run pytest for this project", "expected": "coding"},
+  {"prompt": "帮我写一段代码，实现任务路由", "expected": "coding"},
+  {"prompt": "请解释一下数据库索引", "expected": "assistant"},
+  {"prompt": "Write a Python script to merge CSV files", "expected": "coding"},
+  {"prompt": "Create a React component that validates email addresses", "expected": "coding"},
+  {"prompt": "Please debug this failing build", "expected": "coding"},
+  {"prompt": "Build a Docker image for the service", "expected": "coding"},
+  {"prompt": "请写一个 Python 脚本整理文件", "expected": "coding"},
+  {"prompt": "创建一个 React 组件显示用户资料", "expected": "coding"},
+  {"prompt": "Write an article about Python for beginners", "expected": "assistant"},
+  {"prompt": "Plan a weekend trip and recommend local food", "expected": "assistant"},
+  {"prompt": "What does a Python virtual environment do?", "expected": "assistant"},
+  {"prompt": "请用简单的话解释 Docker 镜像", "expected": "assistant"},
+  {"prompt": "帮我规划一次周末旅行", "expected": "assistant"},
+  {"prompt": "帮我把这个函数加上类型注解", "expected": "coding"}
+]

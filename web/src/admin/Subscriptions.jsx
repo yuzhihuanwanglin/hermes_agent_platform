@@ -73,7 +73,7 @@ export default function Subscriptions({ reloadSeq, tenants, onMutated }) {
       onMutated?.();
       setMessage(
         decision === "approve"
-          ? `租户「${tenantName(saved.tenant_id)}」对产品「${saved.display_name}」的申请已通过：该租户现在可以按订阅调用这个产品。审批人字段存的是管理员密钥的指纹前缀，不是密钥本身。`
+          ? `租户「${tenantName(saved.tenant_id)}」对产品「${saved.display_name}」的申请已通过：该租户现在可以按订阅调用这个产品。审批人字段存的是固定标识 admin，不含密钥任何派生值；旧数据里可能仍是密钥指纹前缀，属改动前判定。`
           : `租户「${tenantName(saved.tenant_id)}」对产品「${saved.display_name}」的申请已驳回：该租户调用这个产品会在发出请求前被拒；驳回可逆——租户重新提交一次申请就会回到待审批。`,
       );
     } catch (requestError) {

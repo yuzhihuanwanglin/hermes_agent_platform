@@ -523,11 +523,9 @@ dl dd:last-of-type {
   }
 
   .rail-list {
-    grid-auto-flow: column;
-    grid-auto-columns: max-content;
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
-    padding-bottom: 4px;
   }
 
   .rail-list a {
@@ -542,7 +540,7 @@ dl dd:last-of-type {
     border-color: var(--accent);
   }
 
-  /* 窄屏：模块导航退化为顶部横向胶囊条，内容列占满宽度 */
+  /* 窄屏：模块导航退化为顶部折行胶囊条，内容列占满宽度 */
   .modnav {
     position: static;
     order: -1;
@@ -550,11 +548,9 @@ dl dd:last-of-type {
   }
 
   .modnav-list {
-    grid-auto-flow: column;
-    grid-auto-columns: max-content;
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
-    overflow-x: auto;
-    padding-bottom: 4px;
   }
 
   .modnav-item {

@@ -34,8 +34,8 @@ function call(path, options) {
 
 export const tenantApi = {
   listAgents: () => call("/v1/agents"),
-  // 服务商与型号候选项是公开目录，不需要任何凭据
-  listProviderOptions: () => send("/v1/agents/model-providers"),
+  // 服务商与型号候选项与其他 /v1 接口同样要租户密钥（2026-12-23 起不再匿名可读）
+  listProviderOptions: () => call("/v1/agents/model-providers"),
   getModelProvider: (agentId) => call(`/v1/agents/${encodeURIComponent(agentId)}/model-provider`),
   saveModelProvider: (agentId, body) =>
     call(`/v1/agents/${encodeURIComponent(agentId)}/model-provider`, { method: "PUT", body }),

@@ -176,7 +176,7 @@ export default function Marketplace({ reloadSeq }) {
                   <Hint>
                     这条申请建于 {existing.created_at || "（接口未回时间）"}（后端按 UTC 存、不带时区后缀）；
                     {existing.decided_at
-                      ? `判定于 ${existing.decided_at}，审批人指纹 ${existing.decided_by || "未记录"}。`
+                      ? `判定于 ${existing.decided_at}，审批人 ${existing.decided_by || "未记录"}（固定标识，不含密钥派生值；旧行可能是改动前的密钥指纹）。`
                       : "还没有判定。"}
                   </Hint>
                 )}

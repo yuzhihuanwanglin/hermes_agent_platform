@@ -186,29 +186,10 @@ export function KeyBar({ value, onChange, onSubmit, submitLabel, placeholder, hi
  * 实心点＝本页正在读取的模块，空心＝未挂载（不发请求）。
  */
 function ModuleNav({ modules, active, onSelect, ready }) {
-  const listRef = useRef(null);
-
-  // 窄屏时模块条横向滚动，选中的行可能落在可见区外；选中与视口变化后都把它滚进来。
-  useEffect(() => {
-    const sync = () => {
-      const list = listRef.current;
-      const el = list && list.querySelector('[data-active="true"]');
-      if (!list || !el) return;
-      const r = el.getBoundingClientRect();
-      const lr = list.getBoundingClientRect();
-      if (r.left < lr.left || r.right > lr.right) {
-        list.scrollBy({ left: r.left - lr.left, behavior: "smooth" });
-      }
-    };
-    sync();
-    window.addEventListener("resize", sync);
-    return () => window.removeEventListener("resize", sync);
-  }, [active]);
-
   return (
     <nav className="modnav" aria-label="模块导航">
       <p className="modnav-title">模块</p>
-      <ol className="modnav-list" ref={listRef}>
+      <ol className="modnav-list">
         {modules.map((item) => (
           <li key={item.key}>
             <button
